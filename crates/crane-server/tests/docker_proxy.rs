@@ -785,3 +785,64 @@ async fn compatible_endpoint_create_and_delete() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn compose_stack_from_file_upload() {
+    let dir = tempfile::tempdir().unwrap();
+    let url = mock_engine(dir.path()).await;
+    let pw = dir.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let config = Config::parse_from([
+        "container-crane",
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+        "--data",
+        dir.path().join("data").to_str().unwrap(),
+        "--docker-bin",
+        "/bin/true",
+    ]);
+    let store = crane_store::Store::in_memory().await.unwrap();
+    let state =
+        AppState::from_parts(config, store, crane_store::crypto::SecretBox::new(&[2u8; 32]).unwrap()).await.unwrap();
+    let router = crane_server::api::router(state);
+    let admin = login(&router, "admin", "admin-password-123").await;
+    let (_, env) = call(
+        &router,
+        Method::POST,
+        "/api/crane/environments",
+        &admin,
+        Some(json!({"name": "local", "kind": "docker", "url": url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let post = |fields: Vec<(&'static str, &'static str)>| {
+        let router = router.clone();
+        let admin = admin.clone();
+        async move {
+            let (ct, body) = multipart(&fields);
+            let req = Request::post(format!("/api/stacks/create/standalone/file?endpointId={id}"))
+                .header("Authorization", format!("Bearer {admin}"))
+                .header(header::CONTENT_TYPE, ct)
+                .body(Body::from(body))
+                .unwrap();
+            let res = router.oneshot(req).await.unwrap();
+            let status = res.status();
+            let bytes = res.into_body().collect().await.unwrap().to_bytes();
+            (status, serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+        }
+    };
+    let (s, _) = post(vec![("Name", "web")]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "file is required");
+    let (s, _) = post(vec![("Name", "web"), ("Env", "nope"), ("file", "services: {}")]).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "Env must be JSON");
+    let (s, stack) = post(vec![
+        ("Name", "web"),
+        ("Env", r#"[{"name":"A","value":"1"}]"#),
+        ("file", "services:\n  w:\n    image: nginx\n"),
+    ])
+    .await;
+    assert_eq!(s, StatusCode::OK, "{stack}");
+    assert_eq!(stack["Env"][0]["value"], "1");
+    let (_, f) = call(&router, Method::GET, &format!("/api/stacks/{}/file", stack["Id"]), &admin, None).await;
+    assert!(f["StackFileContent"].as_str().unwrap().contains("nginx"));
+}

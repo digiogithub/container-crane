@@ -83,6 +83,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stacks/create/standalone/string", post(stacks::create_standalone_string))
         .route("/api/stacks/create/kubernetes/string", post(stacks::create_kubernetes_string))
         .route("/api/stacks/create/standalone/repository", post(stacks::create_repository_standalone))
+        .route("/api/stacks/create/standalone/file", post(stacks::create_standalone_file))
         .route("/api/stacks/create/kubernetes/repository", post(stacks::create_repository_kubernetes))
         .route("/api/stacks/{id}/git", post(stacks::git_update))
         .route("/api/stacks/{id}/git/redeploy", put(stacks::git_redeploy))

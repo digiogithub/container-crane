@@ -227,6 +227,42 @@ pub async fn create_standalone_string(
     create_compose(state, auth, id, parse_body(&body)?).await
 }
 
+/// `POST /api/stacks/create/standalone/file?endpointId=`: multipart with `Name`, `Env`
+/// (JSON array of `{name, value}`) and the compose file in part `file`.
+pub async fn create_standalone_file(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<EndpointQuery>,
+    mut form: axum::extract::Multipart,
+) -> ApiResult<Json<Stack>> {
+    let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
+    let mut p = StackCreateString {
+        name: String::new(),
+        stackname: String::new(),
+        stackfilecontent: String::new(),
+        env: vec![],
+        swarmid: None,
+        namespace: None,
+    };
+    while let Some(field) = form.next_field().await.map_err(|e| ApiError::bad_request(e.body_text()))? {
+        let name = field.name().unwrap_or_default().to_ascii_lowercase();
+        let value = field.text().await.map_err(|e| ApiError::bad_request(e.body_text()))?;
+        match name.as_str() {
+            "name" => p.name = value.trim().to_owned(),
+            "env" if !value.trim().is_empty() => {
+                p.env = serde_json::from_str(&value)
+                    .map_err(|_| ApiError::bad_request("Env must be a JSON array of {name, value}"))?;
+            }
+            "file" => p.stackfilecontent = value,
+            _ => {}
+        }
+    }
+    if p.stackfilecontent.trim().is_empty() {
+        return Err(ApiError::bad_request("The stack file (part \"file\") is required"));
+    }
+    create_compose(state, auth, id, p).await
+}
+
 /// Legacy `POST /api/stacks?type=&method=&endpointId=` (removed upstream in 2.27, still
 /// used by older CI actions). Only compose stacks from a string for now.
 pub async fn create_legacy(

@@ -32,8 +32,6 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/users` | ✅ | admin only; empty password = SSO-only user | `docker_proxy.rs::rbac_limits_standard_users` |
 | GET | `/api/users` | ✅ | non-admins see only themselves | `http.rs::users_list_and_last_admin_protection` |
 | DELETE | `/api/users/{id}` | ✅ | 409 for the last administrator | `http.rs::users_list_and_last_admin_protection` |
-| GET/PUT | `/api/users/{id}` | ⬜ M2 | | |
-| PUT | `/api/users/{id}/passwd` | ⬜ M2 | | |
 | GET/POST | `/api/users/{id}/tokens` | ✅ | create only for oneself, not with an API key, password re-check | `http.rs::api_key_lifecycle` |
 | DELETE | `/api/users/{id}/tokens/{keyID}` | ✅ | | `http.rs::api_key_lifecycle` |
 | GET/POST | `/api/teams` | ✅ | non-admins see their own teams; `TeamLeaders` on create | `docker_proxy.rs::teams_and_leader_managed_memberships` |
@@ -78,7 +76,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/stacks/{id}/git` | ✅ | settings and `AutoUpdate` (interval ≥ 1m, webhook UUID) without redeploy | `git_stacks.rs::*` |
 | POST | `/api/stacks/webhooks/{uuid}` | ✅ | unauthenticated; redeploys with the permissions of the user who last deployed | `git_stacks.rs::git_stack_create_webhook_redeploy_and_auto_update` |
 | — | auto-update polling | ✅ | `git ls-remote` every interval, redeploy on change | `git_stacks.rs::git_stack_create_webhook_redeploy_and_auto_update` |
-| POST | `/api/stacks/create/standalone/file` | ⬜ M2 | | |
+| POST | `/api/stacks/create/standalone/file` | ✅ | multipart `Name`, `Env` (JSON), `file` | `docker_proxy.rs::compose_stack_from_file_upload` |
 | POST | `/api/stacks/create/kubernetes/string`, `/api/stacks?type=3&method=string` | ✅ | server-side apply, prune on update | `kube_stacks.rs` (ignored, needs k3s) |
 | * | swarm stacks, migrate, stack file webhooks for non-git stacks | ⬜ M2/M3 | | |
 
