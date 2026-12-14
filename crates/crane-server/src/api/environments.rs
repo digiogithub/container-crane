@@ -398,6 +398,7 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     }
     state.store().delete_environment(id).await?;
     state.forget_engine(id);
+    let _ = std::fs::remove_dir_all(super::groups::tls_upload_dir(&state, id));
     Ok(StatusCode::NO_CONTENT)
 }
 

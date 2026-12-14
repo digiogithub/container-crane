@@ -56,6 +56,39 @@ impl Store {
         Ok(id)
     }
 
+    /// Replaces, in one transaction, the bindings of one subject kind (`user` or
+    /// `team`, from the subjects given) on `scope` with `bindings`.
+    pub async fn replace_scope_bindings(
+        &self,
+        scope: Scope,
+        teams: bool,
+        bindings: &[(i64, BuiltinRole)],
+    ) -> Result<()> {
+        let (sc, scid) = scope_parts(scope);
+        let sk = if teams { "team" } else { "user" };
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("DELETE FROM role_bindings WHERE scope_kind = ? AND scope_id = ? AND subject_kind = ?")
+            .bind(sc)
+            .bind(scid)
+            .bind(sk)
+            .execute(&mut *tx)
+            .await?;
+        for (sid, role) in bindings {
+            sqlx::query(
+                "INSERT INTO role_bindings (subject_kind, subject_id, scope_kind, scope_id, role_id) VALUES (?, ?, ?, ?, ?)",
+            )
+            .bind(sk)
+            .bind(sid)
+            .bind(sc)
+            .bind(scid)
+            .bind(role.id())
+            .execute(&mut *tx)
+            .await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub async fn delete_role_binding(&self, id: i64) -> Result<()> {
         let r = sqlx::query("DELETE FROM role_bindings WHERE id = ?").bind(id).execute(&self.pool).await?;
         if r.rows_affected() == 0 {

@@ -46,6 +46,9 @@ pub struct GroupCreatePayload {
     pub associatedendpoints: Vec<i64>,
 }
 
+/// `{"<user or team id>": {"RoleId": n}}` (after case folding: `roleid`).
+pub type AccessPolicies = BTreeMap<String, serde_json::Value>;
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub struct GroupUpdatePayload {
@@ -55,6 +58,10 @@ pub struct GroupUpdatePayload {
     pub description: Option<String>,
     #[serde(default)]
     pub tagids: Option<Vec<i64>>,
+    #[serde(default)]
+    pub useraccesspolicies: Option<AccessPolicies>,
+    #[serde(default)]
+    pub teamaccesspolicies: Option<AccessPolicies>,
 }
 
 /// `PUT /api/endpoints/{id}` (subset: the fields that do not need re-validation of
@@ -72,6 +79,17 @@ pub struct EndpointUpdatePayload {
     pub groupid: Option<i64>,
     #[serde(default)]
     pub tagids: Option<Vec<i64>>,
+    #[serde(default)]
+    pub useraccesspolicies: Option<AccessPolicies>,
+    #[serde(default)]
+    pub teamaccesspolicies: Option<AccessPolicies>,
+    /// TLS to a Docker API: files come from `/api/upload/tls/*?folder=<id>`.
+    #[serde(default)]
+    pub tls: Option<bool>,
+    #[serde(default)]
+    pub tlsskipverify: Option<bool>,
+    #[serde(default)]
+    pub tlsskipclientverify: Option<bool>,
 }
 
 #[cfg(test)]

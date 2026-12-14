@@ -950,3 +950,97 @@ async fn standard_users_only_reach_their_own_resources() {
     .await;
     assert_eq!(s, StatusCode::OK, "the old control is gone");
 }
+
+#[tokio::test]
+async fn endpoint_update_sets_access_policies_and_tls() {
+    let dir = tempfile::tempdir().unwrap();
+    let pw = dir.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let data = dir.path().join("data");
+    let config = Config::parse_from([
+        "container-crane",
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+        "--data",
+        data.to_str().unwrap(),
+    ]);
+    let store = crane_store::Store::in_memory().await.unwrap();
+    let state =
+        AppState::from_parts(config, store, crane_store::crypto::SecretBox::new(&[2u8; 32]).unwrap()).await.unwrap();
+    let router = crane_server::api::router(state);
+    let admin = login(&router, "admin", "admin-password-123").await;
+    let (_, env) = call(
+        &router,
+        Method::POST,
+        "/api/crane/environments",
+        &admin,
+        Some(json!({"name": "remote", "kind": "docker", "url": "tcp://127.0.0.1:2376"})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (_, u) = call(
+        &router,
+        Method::POST,
+        "/api/users",
+        &admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let uid = u["Id"].as_i64().unwrap();
+    let dev = login(&router, "dev", "dev-password-123").await;
+    let visible = |v: &Value| v.as_array().unwrap().iter().any(|e| e["Id"].as_i64() == Some(id));
+
+    // Access policies replace the environment's user bindings.
+    let ep = format!("/api/endpoints/{id}");
+    let (s, e) =
+        call(&router, Method::PUT, &ep, &admin, Some(json!({"UserAccessPolicies": {uid.to_string(): {"RoleId": 0}}})))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert!(visible(&call(&router, Method::GET, "/api/endpoints", &dev, None).await.1));
+    let (_, e) = call(&router, Method::GET, &ep, &admin, None).await;
+    assert!(e["UserAccessPolicies"][uid.to_string()]["RoleId"].is_i64(), "{e}");
+    let (s, _) =
+        call(&router, Method::PUT, &ep, &admin, Some(json!({"UserAccessPolicies": {"999": {"RoleId": 0}}}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "unknown user");
+    call(&router, Method::PUT, &ep, &admin, Some(json!({"UserAccessPolicies": {}}))).await;
+    assert!(!visible(&call(&router, Method::GET, "/api/endpoints", &dev, None).await.1));
+    // Group policies too.
+    let (s, _) = call(
+        &router,
+        Method::PUT,
+        "/api/endpoint_groups/1",
+        &admin,
+        Some(json!({"UserAccessPolicies": {uid.to_string(): {"RoleId": 0}}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(visible(&call(&router, Method::GET, "/api/endpoints", &dev, None).await.1));
+
+    // TLS: upload a CA for the environment, then switch TLS on and off.
+    let ca = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap().cert.pem();
+    let upload = |kind: &str, folder: &str, content: &str| {
+        let body = format!(
+            "--XB\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f.pem\"\r\n\r\n{content}\r\n--XB--\r\n"
+        );
+        Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/upload/tls/{kind}?folder={folder}"))
+            .header(header::AUTHORIZATION, format!("Bearer {admin}"))
+            .header(header::CONTENT_TYPE, "multipart/form-data; boundary=XB")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let send = |req: Request<Body>| async { router.clone().oneshot(req).await.unwrap().status() };
+    assert_eq!(send(upload("ca", &id.to_string(), &ca)).await, StatusCode::NO_CONTENT);
+    assert_eq!(send(upload("other", &id.to_string(), &ca)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(send(upload("ca", "../x", &ca)).await, StatusCode::BAD_REQUEST);
+    assert_eq!(send(upload("ca", &id.to_string(), "not pem")).await, StatusCode::BAD_REQUEST);
+    let tls_of =
+        |v: &Value| v.as_array().unwrap().iter().find(|e| e["id"].as_i64() == Some(id)).unwrap()["tls_enabled"].clone();
+    let (s, e) = call(&router, Method::PUT, &ep, &admin, Some(json!({"TLS": true, "TLSSkipClientVerify": true}))).await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert_eq!(tls_of(&call(&router, Method::GET, "/api/crane/environments", &admin, None).await.1), true);
+    assert!(!data.join(format!("tls/{id}")).exists(), "uploads are consumed");
+    call(&router, Method::PUT, &ep, &admin, Some(json!({"TLS": false}))).await;
+    assert_eq!(tls_of(&call(&router, Method::GET, "/api/crane/environments", &admin, None).await.1), false);
+}

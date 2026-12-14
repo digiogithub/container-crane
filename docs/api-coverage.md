@@ -67,7 +67,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/endpoints` | 🟡 | filtered by access; `start`/`limit`, `search`, `types`, `groupIds`, `tagIds` (+`tagsPartialMatch`), `endpointIds`, `excludeIds`; `X-Total-Count`/`X-Total-Available`; `User/TeamAccessPolicies` from role bindings (admins only) | `docker_proxy.rs::*` |
 | GET | `/api/endpoints/{id}` | ✅ | | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | POST | `/api/endpoints` (multipart) | 🟡 | `EndpointCreationType` 1 (socket or tcp, TLS file parts), 2 (Docker agent; Kubernetes agents not detected yet), 5; Azure/Edge refused | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
-| PUT | `/api/endpoints/{id}` | 🟡 | Name, URL (Docker), PublicURL, GroupID, TagIDs; TLS/credentials via the native API | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
+| PUT | `/api/endpoints/{id}` | 🟡 | Name, URL (Docker), PublicURL, GroupID, TagIDs, `UserAccessPolicies`/`TeamAccessPolicies` (replace the environment's bindings; `RoleId` 0 = Standard user), `TLS`/`TLSSkipVerify`/`TLSSkipClientVerify` with files from `/api/upload/tls`; kubeconfig via the native API | `docker_proxy.rs::groups_tags_and_endpoint_updates`, `endpoint_update_sets_access_policies_and_tls` |
+| POST | `/api/upload/tls/{ca,cert,key}?folder=<environment id>` | ✅ | admin; multipart `file` (PEM); consumed by the next `PUT /api/endpoints/{id}` with `TLS: true` | `docker_proxy.rs::endpoint_update_sets_access_policies_and_tls` |
 | DELETE | `/api/endpoints/{id}` | ✅ | stored secrets removed too | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; resource ownership for Standard users (lists filtered, per-resource checks, creations owned; ADR 0007); no hijacked attach | `docker_proxy.rs::*` |
@@ -76,7 +77,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET (ws) | `/api/websocket/kubernetes-shell?endpointId=` | ✅ | kubectl shell in a per-user pod with RBAC generated from the user's access (ADR 0007) | `kubectl_shell.rs::kubectl_shell_has_the_users_rights_only` (ignored, k3s) |
 | GET | `/api/kubernetes/config?ids[]=` | ✅ | kubeconfig pointing at our Kubernetes proxy with the caller's own credential (JWT or API key; API keys also accepted as bearer); HTTPS only, since kubectl drops tokens over HTTP | `kubeconfig.rs::kubectl_through_the_proxy_with_user_rights` (ignored, real kubectl + k3s) |
 | GET/POST | `/api/endpoint_groups` | ✅ | `AssociatedEndpoints` moves environments; access policies via role bindings | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
-| GET/PUT/DELETE | `/api/endpoint_groups/{id}` | ✅ | Unassigned (1) cannot be deleted; members go back to it | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
+| GET/PUT/DELETE | `/api/endpoint_groups/{id}` | ✅ | Unassigned (1) cannot be deleted; members go back to it; PUT takes access policies | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | PUT/DELETE | `/api/endpoint_groups/{id}/endpoints/{endpointId}` | ✅ | | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | GET/POST | `/api/tags` | ✅ | `Endpoints`/`EndpointGroups` maps | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | DELETE | `/api/tags/{id}` | ✅ | | |

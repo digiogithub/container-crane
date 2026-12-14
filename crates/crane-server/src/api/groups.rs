@@ -6,7 +6,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use crane_compat::endpoints::Endpoint;
 use crane_compat::groups::{
-    EndpointGroup, EndpointUpdatePayload, GroupCreatePayload, GroupUpdatePayload, Tag, TagCreatePayload,
+    AccessPolicies, EndpointGroup, EndpointUpdatePayload, GroupCreatePayload, GroupUpdatePayload, Tag, TagCreatePayload,
 };
 use crane_core::model::EnvironmentKind;
 use crane_store::{EnvironmentUpdate, GroupRecord, StoreError, TagRecord};
@@ -45,6 +45,39 @@ fn with_policies(
     g.user_access_policies = u.into_iter().collect();
     g.team_access_policies = t.into_iter().collect();
     g
+}
+
+/// Replaces the bindings on `scope` with compatible access policies (`RoleId` 0, the
+/// only value the reference CE edition uses, means Standard user).
+async fn apply_policies(
+    state: &AppState,
+    scope: crane_core::rbac::Scope,
+    users: Option<AccessPolicies>,
+    teams: Option<AccessPolicies>,
+) -> ApiResult<()> {
+    for (is_team, policies) in [(false, users), (true, teams)] {
+        let Some(policies) = policies else { continue };
+        let mut bindings = Vec::new();
+        for (id, v) in policies {
+            let id: i64 =
+                id.parse().map_err(|_| ApiError::bad_request(format!("Invalid id {id} in access policies")))?;
+            let role_id = v.get("roleid").and_then(serde_json::Value::as_i64).unwrap_or(0);
+            let role = if role_id == 0 {
+                crane_core::rbac::BuiltinRole::StandardUser
+            } else {
+                crane_core::rbac::BuiltinRole::from_id(role_id)
+                    .ok_or_else(|| ApiError::bad_request(format!("Unknown RoleId {role_id}")))?
+            };
+            if is_team {
+                state.store().team(id).await.map_err(|_| ApiError::bad_request(format!("Unknown team {id}")))?;
+            } else {
+                state.store().user(id).await.map_err(|_| ApiError::bad_request(format!("Unknown user {id}")))?;
+            }
+            bindings.push((id, role));
+        }
+        state.store().replace_scope_bindings(scope, is_team, &bindings).await?;
+    }
+    Ok(())
 }
 
 fn name(n: &str) -> ApiResult<&str> {
@@ -115,6 +148,9 @@ pub async fn update_group(
         Some(n) => Some(name(n)?),
         None => None,
     };
+    state.store().group(id).await?;
+    apply_policies(&state, crane_core::rbac::Scope::EnvironmentGroup(id), p.useraccesspolicies, p.teamaccesspolicies)
+        .await?;
     let g = state.store().update_group(id, n, p.description.as_deref(), p.tagids.as_deref()).await?;
     Ok(Json(group(g)))
 }
@@ -182,6 +218,12 @@ pub async fn update_endpoint(
     if let Some(g) = p.groupid {
         state.store().group(g).await?;
     }
+    if let Some(tls) = p.tls {
+        set_tls(&state, &current, tls, p.tlsskipverify.unwrap_or(false), p.tlsskipclientverify.unwrap_or(false))
+            .await?;
+    }
+    apply_policies(&state, crane_core::rbac::Scope::Environment(id), p.useraccesspolicies, p.teamaccesspolicies)
+        .await?;
     let n = match &p.name {
         Some(n) => Some(name(n)?.to_owned()),
         None => None,
@@ -201,4 +243,126 @@ pub async fn update_endpoint(
         .await?;
     state.forget_engine(id);
     Ok(Json(super::environments::endpoint_dto(&state, env).await?))
+}
+
+/// Directory of TLS files uploaded for environment `id` (`/api/upload/tls`).
+pub(crate) fn tls_upload_dir(state: &AppState, id: i64) -> std::path::PathBuf {
+    state.config().data.join("tls").join(id.to_string())
+}
+
+/// Turns TLS on (from the uploaded files, or keeping the stored ones) or off.
+async fn set_tls(
+    state: &AppState,
+    env: &crane_core::model::Environment,
+    on: bool,
+    skip_verify: bool,
+    skip_client_verify: bool,
+) -> ApiResult<()> {
+    if env.kind != EnvironmentKind::Docker {
+        return Err(ApiError::bad_request("TLS settings apply to Docker API environments"));
+    }
+    let mut config = state.store().environment_config(env.id).await?;
+    let old = config.get("tls_secret").and_then(serde_json::Value::as_i64);
+    if !on {
+        if let Some(obj) = config.as_object_mut() {
+            obj.remove("tls_secret");
+        }
+        state.store().set_environment_config(env.id, &config).await?;
+        if let Some(sid) = old {
+            let _ = state.store().delete_secret(sid).await;
+        }
+        return Ok(());
+    }
+    let mut m = match old {
+        Some(sid) => {
+            let plain = state.secrets().decrypt(&state.store().secret(sid).await?).map_err(ApiError::internal)?;
+            serde_json::from_slice(&plain).map_err(ApiError::internal)?
+        }
+        None => crane_docker::engine::TlsMaterial::default(),
+    };
+    let dir = tls_upload_dir(state, env.id);
+    let read = |name: &str| std::fs::read_to_string(dir.join(name)).ok();
+    if let Some(ca) = read("ca.pem") {
+        m.ca_pem = Some(ca);
+    }
+    if let Some(c) = read("cert.pem") {
+        m.cert_pem = Some(c);
+    }
+    if let Some(k) = read("key.pem") {
+        m.key_pem = Some(k);
+    }
+    if skip_client_verify {
+        (m.cert_pem, m.key_pem) = (None, None);
+    }
+    m.skip_verify = skip_verify;
+    let crane_docker::engine::EngineAddr::Tcp { host, .. } =
+        crane_docker::engine::EngineAddr::parse(&env.url).map_err(|e| ApiError::bad_request(e.to_string()))?
+    else {
+        return Err(ApiError::bad_request("TLS applies to tcp:// engines only"));
+    };
+    crane_docker::engine::EngineTls::new(&m, &host).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let ct =
+        state.secrets().encrypt(&serde_json::to_vec(&m).map_err(ApiError::internal)?).map_err(ApiError::internal)?;
+    let sid = state.store().put_secret("docker_tls", &ct).await?;
+    if let Some(obj) = config.as_object_mut() {
+        obj.insert("tls_secret".into(), sid.into());
+    } else {
+        config = serde_json::json!({ "tls_secret": sid });
+    }
+    state.store().set_environment_config(env.id, &config).await?;
+    if let Some(sid) = old {
+        let _ = state.store().delete_secret(sid).await;
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(())
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct UploadQuery {
+    #[serde(default)]
+    folder: String,
+}
+
+/// `POST /api/upload/tls/{ca|cert|key}?folder=<environment id>` (admin): multipart `file`;
+/// applied by the next `PUT /api/endpoints/{id}` with `TLS: true`.
+pub async fn upload_tls(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(kind): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<UploadQuery>,
+    mut form: axum::extract::Multipart,
+) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    if !matches!(kind.as_str(), "ca" | "cert" | "key") {
+        return Err(ApiError::bad_request("certificate must be ca, cert or key"));
+    }
+    let id: i64 = q.folder.parse().map_err(|_| ApiError::bad_request("folder must be an environment id"))?;
+    state.store().environment(id).await?;
+    let mut content = None;
+    while let Some(field) = form.next_field().await.map_err(|e| ApiError::bad_request(e.body_text()))? {
+        if field.name().is_some_and(|n| n.eq_ignore_ascii_case("file")) {
+            content = Some(field.text().await.map_err(|e| ApiError::bad_request(e.body_text()))?);
+        }
+    }
+    let content = content
+        .filter(|c| c.contains("-----BEGIN"))
+        .ok_or_else(|| ApiError::bad_request("A PEM file (part \"file\") is required"))?;
+    let dir = tls_upload_dir(&state, id);
+    std::fs::create_dir_all(&dir).map_err(ApiError::internal)?;
+    write_private(&dir.join(format!("{kind}.pem")), content.as_bytes()).map_err(ApiError::internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(unix)]
+fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    f.write_all(data)
+}
+
+#[cfg(not(unix))]
+fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    std::fs::write(path, data)
 }
