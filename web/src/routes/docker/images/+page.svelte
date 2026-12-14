@@ -120,6 +120,7 @@
 	<div class="btn-row">
 		<LiveIndicator state={live} />
 		<button class="btn" type="button" onclick={load}>Refresh</button>
+		<a class="btn" href="/docker/images/build">Build image</a>
 		<button class="btn primary" type="button" onclick={openPull}>Pull image</button>
 	</div>
 </div>
@@ -170,6 +171,10 @@
 	.fill {
 		flex: 1;
 		min-height: 0;
+	}
+	a.btn {
+		text-decoration: none;
+		color: var(--fg);
 	}
 	.progress {
 		margin-top: 12px;

@@ -101,6 +101,8 @@
 		{:else}
 			<button class="btn" type="button" disabled={busy || !info} onclick={() => act('start')}>Start</button>
 		{/if}
+		<a class="btn" href="/docker/containers/new?from={encodeURIComponent(id)}" class:disabled={!info} title="Create a new container with the same settings">Duplicate</a>
+		<a class="btn" href="/docker/containers/new?from={encodeURIComponent(id)}&mode=edit" class:disabled={!info} title="Recreate this container with changed settings">Edit</a>
 		<button class="btn" type="button" disabled={busy || !info} onclick={remove}>Remove</button>
 	</div>
 </div>
@@ -205,6 +207,14 @@
 		color: var(--fg-muted);
 		text-decoration: none;
 		font-weight: normal;
+	}
+	a.btn {
+		text-decoration: none;
+		color: var(--fg);
+	}
+	a.btn.disabled {
+		opacity: 0.55;
+		pointer-events: none;
 	}
 	.panel {
 		flex: 1;

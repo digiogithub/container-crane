@@ -106,7 +106,8 @@ export function docker(env: number) {
 		base,
 		containers: (options?: RequestOptions) => http.get<ContainerSummary[]>(`${base}/containers/json`, { ...options, query: { all: 1 } }),
 		inspect: (id: string, options?: RequestOptions) => http.get<ContainerInspect>(`${base}/containers/${encodeURIComponent(id)}/json`, options),
-		action: (id: string, action: ContainerAction) => http.post<null>(`${base}/containers/${encodeURIComponent(id)}/${action}`, undefined, { timeout: 60_000 }),
+		action: (id: string, action: ContainerAction, options?: RequestOptions) =>
+			http.post<null>(`${base}/containers/${encodeURIComponent(id)}/${action}`, undefined, { timeout: 60_000, ...options }),
 		remove: (id: string, force = false, volumes = false) =>
 			http.delete(`${base}/containers/${encodeURIComponent(id)}`, { query: { force: force ? 1 : undefined, v: volumes ? 1 : undefined }, timeout: 60_000 }),
 		/** Opens the log stream (raw response: multiplexed when the container has no TTY). */
@@ -125,6 +126,14 @@ export function docker(env: number) {
 				Tty: true,
 				Cmd: cmd
 			}),
+		/** `POST /containers/create`; `body` comes from `buildContainerCreate`. */
+		createContainer: (name: string, body: unknown) =>
+			http.post<{ Id: string; Warnings?: string[] | null }>(`${base}/containers/create`, body, { query: { name: name || undefined }, timeout: 60_000 }),
+		rename: (id: string, name: string) => http.post<null>(`${base}/containers/${encodeURIComponent(id)}/rename`, undefined, { query: { name } }),
+		/** Image `Config` (defaults) and metadata; quiet: a missing image is an expected answer. */
+		inspectImage: (ref: string) => http.get<{ Id: string; Config?: Record<string, unknown> | null }>(`${base}/images/${encodeURIComponent(ref)}/json`, { quiet: true }),
+		/** `POST /build` path for a query from `buildQuery`. */
+		buildPath: (query: string) => `${base}/build?${query}`,
 		images: (options?: RequestOptions) => http.get<ImageSummary[]>(`${base}/images/json`, options),
 		removeImage: (id: string, force = false) => http.delete<unknown>(`${base}/images/${encodeURIComponent(id)}`, { query: { force: force ? 1 : undefined }, timeout: 60_000 }),
 		volumes: (options?: RequestOptions) => http.get<{ Volumes: Volume[] | null }>(`${base}/volumes`, options),

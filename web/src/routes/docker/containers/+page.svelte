@@ -85,6 +85,7 @@
 	<div class="btn-row">
 		<LiveIndicator state={live} />
 		<button class="btn" type="button" onclick={load}>Refresh</button>
+		<a class="btn primary" href="/docker/containers/new">Add container</a>
 	</div>
 </div>
 
@@ -142,5 +143,9 @@
 	}
 	.disabled {
 		opacity: 0.35;
+	}
+	a.btn.primary {
+		text-decoration: none;
+		color: var(--accent-fg);
 	}
 </style>

@@ -12,8 +12,10 @@
 		label?: string;
 		/** CSS height of the editor. */
 		height?: string;
+		/** Syntax highlighting: YAML (default) or none. */
+		language?: 'yaml' | 'plain';
 	}
-	let { value = $bindable(''), readonly = false, label = 'YAML editor', height = '360px' }: Props = $props();
+	let { value = $bindable(''), readonly = false, label = 'YAML editor', height = '360px', language = 'yaml' }: Props = $props();
 
 	let host: HTMLDivElement;
 	let handle: EditorHandle | null = null;
@@ -24,7 +26,7 @@
 		import('./codemirror.ts')
 			.then(({ createEditor }) => {
 				if (disposed) return;
-				handle = createEditor(host, value, { readOnly: readonly, label, onChange: (text) => (value = text) });
+				handle = createEditor(host, value, { readOnly: readonly, label, language, onChange: (text) => (value = text) });
 				// Lets tests and automation set the content: element.craneEditor.setValue(text).
 				(host as HTMLDivElement & { craneEditor?: EditorHandle }).craneEditor = handle;
 				loaded = true;

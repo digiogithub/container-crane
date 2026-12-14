@@ -20,6 +20,12 @@ export const dockerNav: NavItem[] = [
 	{ id: 'networks', label: 'Networks', href: '/docker/networks', keys: 'g n', icon: DOT }
 ];
 
+/** Docker creation pages, offered in the command palette when a Docker environment is selected. */
+export const dockerActions: NavItem[] = [
+	{ id: 'container-new', label: 'Add container', href: '/docker/containers/new', icon: DOT },
+	{ id: 'image-build', label: 'Build image', href: '/docker/images/build', icon: DOT }
+];
+
 export const kubeNav: NavItem[] = [
 	{ id: 'pods', label: 'Pods', href: '/kubernetes/pods', keys: 'g p', icon: DOT },
 	{ id: 'deployments', label: 'Deployments', href: '/kubernetes/deployments', keys: 'g d', icon: DOT },

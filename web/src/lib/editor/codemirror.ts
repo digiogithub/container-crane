@@ -21,7 +21,7 @@ const theme = EditorView.theme({
 	'.cm-cursor': { borderLeftColor: 'var(--fg)' }
 });
 
-export function createEditor(parent: HTMLElement, doc: string, options: { readOnly: boolean; onChange: (text: string) => void; label: string }): EditorHandle {
+export function createEditor(parent: HTMLElement, doc: string, options: { readOnly: boolean; onChange: (text: string) => void; label: string; language?: 'yaml' | 'plain' }): EditorHandle {
 	const extensions: Extension[] = [
 		lineNumbers(),
 		foldGutter(),
@@ -32,7 +32,7 @@ export function createEditor(parent: HTMLElement, doc: string, options: { readOn
 		indentOnInput(),
 		bracketMatching(),
 		syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-		yaml(),
+		options.language === 'plain' ? [] : yaml(),
 		keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
 		EditorState.tabSize.of(2),
 		EditorState.readOnly.of(options.readOnly),
