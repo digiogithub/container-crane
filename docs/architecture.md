@@ -152,3 +152,8 @@ DaemonSet); compose file for standalone Docker.
 3. Name/brand in UI and image (`container-crane`, `ghcr.io/<org>/container-crane`?) and
    where the repo will be published (affects chart/image references).
 4. Whether migration (M2) should move into the MVP (M1) for an early real swap test.
+5. Running the reference product's public image in local Docker (throwaway) to generate
+   import fixtures and verify the encryption/agent details marked unverified in the
+   feature analysis (recommended; no data leaves the machine).
+6. Edge tunnel in M4 via the upstream chisel binary as a managed sidecar (MIT) before a
+   native implementation (recommended).

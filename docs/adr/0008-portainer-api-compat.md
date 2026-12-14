@@ -13,7 +13,8 @@ surface and its priorities are inventoried in `docs/portainer-feature-analysis.m
 ## Decision
 
 - **One router, two faces**:
-  - `/api/*` — the compatible API, implemented in `crane-compat` with its own DTOs
+  - `/api/*` — the compatible API: DTOs and conversions in `crane-compat` (pure),
+    handlers in `crane-server/src/api/`. DTOs
     (`#[serde(rename_all = "PascalCase")]` plus explicit renames such as `Id`, `URL`,
     `TLSConfig`) and the same numeric enums (endpoint types, stack types, roles,
     resource-control types). Handlers convert DTOs ⇄ `crane-core` domain types; no
@@ -21,6 +22,20 @@ surface and its priorities are inventoried in `docs/portainer-feature-analysis.m
   - `/api/crane/*` — our native API, designed freely (snake_case, cursor pagination,
     SSE/websocket live updates), documented with OpenAPI. The web UI uses the native API
     plus the proxies.
+- **Case-insensitive input**: the reference server decodes JSON case-insensitively and
+  real clients depend on it (e.g. `stackFileContent`, `swarmID`). Compat DTOs accept any
+  casing of field names on input (custom deserialiser: keys are matched
+  case-insensitively against the DTO's fields) and always answer in the reference casing,
+  including its documented exceptions (`jwt`, tag `ID`, create payloads with
+  `GroupID`/`TagIDs` vs read models with `GroupId`/`TagIds`).
+- **Stacks**: current create paths
+  `/api/stacks/create/{standalone|swarm|kubernetes}/{string|file|repository|url}?endpointId=`
+  plus an alias for the legacy `POST /api/stacks?type=&method=&endpointId=` (removed
+  upstream in 2.27 but still called by older CI actions). Docker stack create/update/
+  redeploy are asynchronous since 2.41 (response with `Status = 3` "deploying", 409 on a
+  concurrent operation); we follow that.
+- **Setup token**: fresh instances since 2.43 require `X-Setup-Token` for the initial
+  admin creation; we implement the same first-run protection.
 - **Proxies kept byte-compatible**: `/api/endpoints/{id}/docker/*` and
   `/api/endpoints/{id}/kubernetes/*` forward to the target engine/cluster (directly, via
   agent, or via tunnel) after RBAC checks, with list filtering for non-admin users and

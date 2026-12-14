@@ -35,7 +35,7 @@ repository (zlib, `develop`, 2.45.0):
    `AGENT_SECRET`, TLS without verification but **with certificate pinning** on first
    contact (better than the reference behaviour). Supported agent versions pinned and
    covered by contract tests against agent containers in local Docker. For an imported
-   environment, we import the source's private key so agents that pinned the old key keep
+   environment, we import the source's private key (`/data/portainer.key`) so agents that pinned the old key keep
    trusting us (no TOFU reset needed). The per-request signing (2.45+) is implemented
    when we target the Kubernetes agent features that require it.
 2. **M4 — edge agents.** Implement the polling/stack endpoints in `crane-compat` and the

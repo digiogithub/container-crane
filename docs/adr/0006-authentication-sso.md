@@ -30,9 +30,13 @@ are rejected and **never auto-provisioned**. Existing tooling authenticates with
   API clients receive it in the JSON body (`{"jwt": "..."}`) and send
   `Authorization: Bearer`. Cookie-authenticated mutating requests require a CSRF
   header (`X-CSRF-Token`, double-submit).
-- **API keys**: random 32-byte keys with a recognisable prefix, shown once, stored as
-  SHA-256 digests, sent as `X-API-Key`. Imported keys from the reference product keep
-  working if their stored digest format is compatible (see ADR 0009).
+- **API keys**: random 32-byte keys with a recognisable prefix (`ccr_` for ours), shown
+  once, stored as SHA-256 digests, sent as `X-API-Key`. The reference product's keys are
+  `ptr_` + base64(32 random bytes) stored as base64(SHA-256(key)); we store the same digest
+  form, so imported keys keep working unchanged (ADR 0009).
+- The reference UI uses an httpOnly cookie plus Origin / `Sec-Fetch-Site` checks for
+  CSRF; we use the same Origin/`Sec-Fetch-Site` checks in addition to SameSite=Strict
+  (the double-submit header is then optional).
 
 ### SSO (OAuth2 / OIDC)
 - **Google**: OpenID Connect (`openidconnect` crate), authorization code + PKCE + nonce.
