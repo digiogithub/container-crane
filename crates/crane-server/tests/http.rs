@@ -259,6 +259,43 @@ async fn mutations_are_recorded_in_the_activity_log() {
     );
 }
 
+#[tokio::test]
+async fn logs_filter_and_export_as_csv() {
+    let a = app().await;
+    let jwt = a.admin_jwt().await;
+    let bearer = format!("Bearer {jwt}");
+    assert_eq!(a.login("admin", "wrong-password").await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let del = Request::delete("/api/users/1").header("Authorization", &bearer).body(Body::empty()).unwrap();
+    a.call(del).await;
+    let mut entries = Value::Null;
+    for _ in 0..50 {
+        entries = a.get("/api/crane/activity?user=admin&search=users", Some(("Authorization", &bearer))).await.body;
+        if entries.as_array().is_some_and(|e| !e.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(entries[0]["target"], "/api/users/1");
+    let none = a.get("/api/crane/activity?user=nobody", Some(("Authorization", &bearer))).await.body;
+    assert_eq!(none, json!([]));
+
+    let fails = a.get("/api/crane/auth-log?search=failure", Some(("Authorization", &bearer))).await;
+    assert_eq!(fails.status, StatusCode::OK);
+    assert_eq!(fails.body.as_array().unwrap().len(), 1, "{}", fails.body);
+    assert_eq!(fails.body[0]["username"], "admin");
+
+    let req = Request::get("/api/crane/activity/export").header("Authorization", &bearer).body(Body::empty()).unwrap();
+    let res = a.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.headers()["content-type"], "text/csv; charset=utf-8");
+    let csv = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let mut lines = csv.lines();
+    assert_eq!(lines.next(), Some("time,user,action,target,environment,result"));
+    assert!(lines.any(|l| l.ends_with(",admin,DELETE,/api/users/1,,409")), "{csv}");
+    let req = Request::get("/api/crane/auth-log/export").header("Authorization", &bearer).body(Body::empty()).unwrap();
+    let csv = a.router.clone().oneshot(req).await.unwrap().into_body().collect().await.unwrap().to_bytes();
+    assert!(String::from_utf8_lossy(&csv).contains(",admin,"));
+}
+
 impl App {
     async fn put(&self, path: &str, bearer: &str, body: Value) -> Res {
         let req = Request::put(path)

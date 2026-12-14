@@ -127,6 +127,9 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/crane/environments/{id}/nodes/{node}/{action}", post(environments::node_action))
         .route("/api/crane/activity", get(activity::list))
+        .route("/api/crane/activity/export", get(activity::export))
+        .route("/api/crane/auth-log", get(activity::auth_log))
+        .route("/api/crane/auth-log/export", get(activity::auth_log_export))
         .route(
             "/api/crane/environments/{id}/namespaces/{ns}/access",
             get(environments::get_namespace_access).put(environments::put_namespace_access),

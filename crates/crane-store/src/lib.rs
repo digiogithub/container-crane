@@ -28,7 +28,7 @@ use std::str::FromStr;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
-pub use activity::{ActivityEntry, NewActivity};
+pub use activity::{ActivityEntry, AuthLogEntry, LogFilter, MAX_PAGE as LOG_MAX_PAGE, NewActivity};
 pub use apikeys::ApiKeyRecord;
 pub use environments::NewEnvironment;
 pub use groups::{EnvironmentUpdate, GroupRecord, TagRecord};

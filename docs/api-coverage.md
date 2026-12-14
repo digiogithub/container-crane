@@ -168,7 +168,9 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/crane/teams` | admin | |
 | GET/POST/DELETE | `/api/crane/sso/identities[/{id}]` | admin allow-list | `sso.rs::*` |
 | GET | `/api/crane/auth/providers` | public | `sso.rs::*` |
-| GET | `/api/crane/activity?before=&limit=` | admin | `http.rs::mutations_are_recorded_in_the_activity_log` |
+| GET | `/api/crane/activity?before=&limit=&user=&environmentId=&since=&until=&search=` | admin; newest first, `limit` ≤ 1000 | `http.rs::mutations_are_recorded_in_the_activity_log`, `http.rs::logs_filter_and_export_as_csv` |
+| GET | `/api/crane/activity/export` | admin; same filters, CSV (RFC 3339 times, formula-safe fields), up to 200k rows | `http.rs::logs_filter_and_export_as_csv` |
+| GET | `/api/crane/auth-log[/export]` | admin; sign-in attempts (user, origin, method, result, reason), same filters, JSON or CSV | `http.rs::logs_filter_and_export_as_csv` |
 | GET | `/api/crane/system/info` | | |
 
 ## Websockets

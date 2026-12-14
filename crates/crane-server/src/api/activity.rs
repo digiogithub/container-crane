@@ -5,10 +5,10 @@ use std::sync::{Arc, Mutex};
 
 use axum::Json;
 use axum::extract::{Query, Request, State};
-use axum::http::Method;
+use axum::http::{HeaderValue, Method, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use crane_store::{ActivityEntry, NewActivity};
+use crane_store::{ActivityEntry, AuthLogEntry, LogFilter, NewActivity};
 use serde::Deserialize;
 
 use super::auth::Auth;
@@ -73,25 +73,140 @@ pub async fn record(State(state): State<AppState>, mut req: Request, next: Next)
     res
 }
 
-#[derive(Debug, Deserialize)]
+/// Query of the log endpoints: `before`, `limit` (≤ 1000), `user`, `environmentId`,
+/// `since`/`until` (unix seconds), `search`.
+#[derive(Debug, Default, Deserialize)]
 pub struct Page {
     before: Option<i64>,
     limit: Option<i64>,
+    user: Option<String>,
+    #[serde(rename = "environmentId")]
+    environment_id: Option<i64>,
+    since: Option<i64>,
+    until: Option<i64>,
+    search: Option<String>,
 }
 
-/// `GET /api/crane/activity?before=&limit=` (admin).
+impl Page {
+    fn filter(&self, limit: i64) -> LogFilter {
+        let text = |s: &Option<String>| s.as_ref().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+        LogFilter {
+            before: self.before,
+            limit,
+            user: text(&self.user),
+            environment_id: self.environment_id,
+            since: self.since,
+            until: self.until,
+            search: text(&self.search),
+        }
+    }
+}
+
+/// Rows an export may hold.
+const EXPORT_MAX: usize = 200_000;
+
+/// `GET /api/crane/activity` (admin).
 pub async fn list(
     State(state): State<AppState>,
     auth: Auth,
     Query(p): Query<Page>,
 ) -> ApiResult<Json<Vec<ActivityEntry>>> {
     auth.require_admin()?;
-    Ok(Json(state.store().activity(p.before, p.limit.unwrap_or(100)).await?))
+    let f = p.filter(p.limit.unwrap_or(100).clamp(1, 1000));
+    Ok(Json(state.store().activity_filtered(&f).await?))
+}
+
+/// `GET /api/crane/auth-log` (admin): sign-in attempts.
+pub async fn auth_log(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(p): Query<Page>,
+) -> ApiResult<Json<Vec<AuthLogEntry>>> {
+    auth.require_admin()?;
+    let f = p.filter(p.limit.unwrap_or(100).clamp(1, 1000));
+    Ok(Json(state.store().auth_log(&f).await?))
+}
+
+/// A CSV field: quoted when needed, and with a leading `'` when a spreadsheet would
+/// read it as a formula.
+fn csv_field(s: &str) -> String {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_owned() };
+    if s.contains([',', '"', '\n', '\r']) { format!("\"{}\"", s.replace('"', "\"\"")) } else { s }
+}
+
+fn csv_line(fields: &[&str]) -> String {
+    let mut l = fields.iter().map(|f| csv_field(f)).collect::<Vec<_>>().join(",");
+    l.push_str("\r\n");
+    l
+}
+
+fn rfc3339(ts: i64) -> String {
+    time::OffsetDateTime::from_unix_timestamp(ts)
+        .ok()
+        .and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok())
+        .unwrap_or_default()
+}
+
+fn csv_response(name: &str, body: String) -> Response {
+    let mut res = Response::new(axum::body::Body::from(body));
+    let h = res.headers_mut();
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
+    if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
+        h.insert(header::CONTENT_DISPOSITION, v);
+    }
+    res
+}
+
+/// `GET /api/crane/activity/export` (admin): the matching activity as CSV.
+pub async fn export(State(state): State<AppState>, auth: Auth, Query(p): Query<Page>) -> ApiResult<Response> {
+    auth.require_admin()?;
+    let mut f = p.filter(crane_store::LOG_MAX_PAGE);
+    let mut out = csv_line(&["time", "user", "action", "target", "environment", "result"]);
+    let mut n = 0;
+    loop {
+        let page = state.store().activity_filtered(&f).await?;
+        for a in &page {
+            let env = a.environment_id.map(|e| e.to_string()).unwrap_or_default();
+            out.push_str(&csv_line(&[&rfc3339(a.ts), &a.username, &a.action, &a.target, &env, &a.result]));
+        }
+        n += page.len();
+        match page.last() {
+            Some(last) if page.len() as i64 == f.limit && n < EXPORT_MAX => f.before = Some(last.id),
+            _ => break,
+        }
+    }
+    Ok(csv_response("activity.csv", out))
+}
+
+/// `GET /api/crane/auth-log/export` (admin).
+pub async fn auth_log_export(State(state): State<AppState>, auth: Auth, Query(p): Query<Page>) -> ApiResult<Response> {
+    auth.require_admin()?;
+    let mut f = p.filter(crane_store::LOG_MAX_PAGE);
+    let mut out = csv_line(&["time", "user", "origin", "method", "result", "reason"]);
+    let mut n = 0;
+    loop {
+        let page = state.store().auth_log(&f).await?;
+        for a in &page {
+            out.push_str(&csv_line(&[&rfc3339(a.ts), &a.username, &a.origin, &a.method, &a.result, &a.reason]));
+        }
+        n += page.len();
+        match page.last() {
+            Some(last) if page.len() as i64 == f.limit && n < EXPORT_MAX => f.before = Some(last.id),
+            _ => break,
+        }
+    }
+    Ok(csv_response("auth-log.csv", out))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn csv_escaping() {
+        assert_eq!(csv_line(&["a", "b,c", "say \"hi\"", "=1+1", ""]), "a,\"b,c\",\"say \"\"hi\"\"\",'=1+1,\r\n");
+        assert_eq!(rfc3339(0), "1970-01-01T00:00:00Z");
+    }
 
     #[test]
     fn what_is_recorded() {
