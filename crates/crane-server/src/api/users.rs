@@ -136,3 +136,23 @@ mod subtle_eq {
         a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
     }
 }
+
+/// `GET /api/users`: administrators see every user, others only themselves.
+pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<UserDto>>> {
+    if auth.principal.is_admin() {
+        Ok(Json(state.store().users().await?.iter().map(dto).collect()))
+    } else {
+        Ok(Json(vec![dto(&auth.user)]))
+    }
+}
+
+/// `DELETE /api/users/{id}` (admin; the last administrator cannot be removed).
+pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    let target = state.store().user(id).await?;
+    if target.user.role == GlobalRole::Admin && state.store().count_admins().await? <= 1 {
+        return Err(ApiError::conflict("Cannot remove the last administrator"));
+    }
+    state.store().delete_user(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

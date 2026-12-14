@@ -223,3 +223,14 @@ async fn api_key_lifecycle() {
     assert_eq!(a.call(del).await.status, StatusCode::NO_CONTENT);
     assert_eq!(a.get("/api/users/me", Some(("X-API-Key", &raw))).await.status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn users_list_and_last_admin_protection() {
+    let a = app().await;
+    let jwt = a.admin_jwt().await;
+    let bearer = format!("Bearer {jwt}");
+    let r = a.get("/api/users", Some(("Authorization", &bearer))).await;
+    assert_eq!(r.body.as_array().unwrap().len(), 1);
+    let del = Request::delete("/api/users/1").header("Authorization", &bearer).body(Body::empty()).unwrap();
+    assert_eq!(a.call(del).await.status, StatusCode::CONFLICT);
+}
