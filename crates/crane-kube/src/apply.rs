@@ -1,0 +1,184 @@
+//! Manifest stacks: parse multi-document YAML and apply it with server-side apply
+//! (field manager `container-crane`), or delete what a manifest created.
+
+use kube::api::{Api, DeleteParams, DynamicObject, Patch, PatchParams};
+use kube::core::GroupVersionKind;
+use kube::discovery::{ApiCapabilities, ApiResource, Scope};
+use serde::Deserialize;
+
+/// Field manager recorded on applied fields.
+pub const FIELD_MANAGER: &str = "container-crane";
+/// Label added to every object of a stack.
+pub const STACK_LABEL: &str = "crane.dev/stack";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApplyError {
+    #[error("document {index}: {message}")]
+    Invalid { index: usize, message: String },
+    #[error("{kind} {name}: {message}")]
+    Kube { kind: String, name: String, message: String },
+}
+
+/// One object of a manifest, as identified for apply and delete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub api_version: String,
+    pub kind: String,
+    pub name: String,
+    /// Namespace given in the manifest, if any.
+    pub namespace: Option<String>,
+}
+
+/// Parsed object plus its identity.
+#[derive(Debug, Clone)]
+pub struct ManifestObject {
+    pub target: Target,
+    pub object: serde_json::Value,
+}
+
+/// Splits and validates multi-document YAML. Empty documents are skipped; `List`
+/// objects are expanded.
+pub fn parse(yaml: &str) -> Result<Vec<ManifestObject>, ApplyError> {
+    let mut out = Vec::new();
+    for (index, doc) in serde_yaml_ng::Deserializer::from_str(yaml).enumerate() {
+        let value =
+            serde_json::Value::deserialize(doc).map_err(|e| ApplyError::Invalid { index, message: e.to_string() })?;
+        if value.is_null() {
+            continue;
+        }
+        let items = if value.get("kind").and_then(|k| k.as_str()).is_some_and(|k| k.ends_with("List")) {
+            value.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default()
+        } else {
+            vec![value]
+        };
+        for object in items {
+            let s = |k: &str| object.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+            let meta =
+                |k: &str| object.get("metadata").and_then(|m| m.get(k)).and_then(|v| v.as_str()).map(str::to_owned);
+            let invalid = |m: &str| ApplyError::Invalid { index, message: m.to_owned() };
+            let target = Target {
+                api_version: s("apiVersion").ok_or_else(|| invalid("apiVersion is required"))?,
+                kind: s("kind").ok_or_else(|| invalid("kind is required"))?,
+                name: meta("name").ok_or_else(|| invalid("metadata.name is required"))?,
+                namespace: meta("namespace"),
+            };
+            out.push(ManifestObject { target, object });
+        }
+    }
+    if out.is_empty() {
+        return Err(ApplyError::Invalid { index: 0, message: "the manifest holds no object".into() });
+    }
+    Ok(out)
+}
+
+fn gvk(t: &Target) -> GroupVersionKind {
+    let (group, version) = t.api_version.rsplit_once('/').unwrap_or(("", t.api_version.as_str()));
+    GroupVersionKind::gvk(group, version, &t.kind)
+}
+
+fn kube_err(t: &Target, e: impl std::fmt::Display) -> ApplyError {
+    ApplyError::Kube { kind: t.kind.clone(), name: t.name.clone(), message: e.to_string() }
+}
+
+/// Resolves each object's resource and scope, and the namespace it will land in.
+pub async fn resolve(
+    client: &kube::Client,
+    objects: &[ManifestObject],
+    default_namespace: &str,
+) -> Result<Vec<(ApiResource, Option<String>)>, ApplyError> {
+    let mut out = Vec::new();
+    for o in objects {
+        let (ar, caps): (ApiResource, ApiCapabilities) =
+            kube::discovery::pinned_kind(client, &gvk(&o.target)).await.map_err(|e| kube_err(&o.target, e))?;
+        let ns = match caps.scope {
+            Scope::Namespaced => Some(o.target.namespace.clone().unwrap_or_else(|| default_namespace.to_owned())),
+            Scope::Cluster => None,
+        };
+        out.push((ar, ns));
+    }
+    Ok(out)
+}
+
+fn api(client: &kube::Client, ar: &ApiResource, ns: Option<&str>) -> Api<DynamicObject> {
+    match ns {
+        Some(ns) => Api::namespaced_with(client.clone(), ns, ar),
+        None => Api::all_with(client.clone(), ar),
+    }
+}
+
+/// Applies every object (labelled with the stack name), in manifest order.
+pub async fn apply(
+    client: &kube::Client,
+    objects: &[ManifestObject],
+    resolved: &[(ApiResource, Option<String>)],
+    stack: &str,
+) -> Result<(), ApplyError> {
+    let params = PatchParams::apply(FIELD_MANAGER).force();
+    for (o, (ar, ns)) in objects.iter().zip(resolved) {
+        let mut obj = o.object.clone();
+        if let Some(meta) = obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
+            if let Some(ns) = ns {
+                meta.insert("namespace".into(), ns.clone().into());
+            }
+            let labels = meta.entry("labels").or_insert_with(|| serde_json::json!({}));
+            if let Some(l) = labels.as_object_mut() {
+                l.insert(STACK_LABEL.into(), stack.into());
+            }
+        }
+        api(client, ar, ns.as_deref())
+            .patch(&o.target.name, &params, &Patch::Apply(&obj))
+            .await
+            .map_err(|e| kube_err(&o.target, e))?;
+    }
+    Ok(())
+}
+
+/// Deletes the objects in reverse order; objects already gone are ignored.
+pub async fn delete(
+    client: &kube::Client,
+    objects: &[ManifestObject],
+    resolved: &[(ApiResource, Option<String>)],
+) -> Result<(), ApplyError> {
+    for (o, (ar, ns)) in objects.iter().zip(resolved).rev() {
+        match api(client, ar, ns.as_deref()).delete(&o.target.name, &DeleteParams::background()).await {
+            Ok(_) => {}
+            Err(kube::Error::Api(s)) if s.code == 404 => {}
+            Err(e) => return Err(kube_err(&o.target, e)),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_multi_document_manifests() {
+        let y = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n---\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: x\n";
+        let objs = parse(y).unwrap();
+        assert_eq!(objs.len(), 2);
+        assert_eq!(
+            objs[1].target,
+            Target {
+                api_version: "apps/v1".into(),
+                kind: "Deployment".into(),
+                name: "web".into(),
+                namespace: Some("x".into())
+            }
+        );
+        let g = gvk(&objs[1].target);
+        assert_eq!((g.group.as_str(), g.version.as_str()), ("apps", "v1"));
+        assert_eq!(gvk(&objs[0].target).group, "");
+    }
+
+    #[test]
+    fn expands_lists_and_rejects_bad_documents() {
+        let list = "apiVersion: v1\nkind: List\nitems:\n- apiVersion: v1\n  kind: Secret\n  metadata: {name: s}\n";
+        assert_eq!(parse(list).unwrap()[0].target.kind, "Secret");
+        assert!(matches!(parse("kind: ConfigMap\nmetadata: {name: a}\n"), Err(ApplyError::Invalid { .. })));
+        assert!(matches!(parse("apiVersion: v1\nkind: ConfigMap\n"), Err(ApplyError::Invalid { .. })));
+        assert!(matches!(parse("a: [unclosed"), Err(ApplyError::Invalid { .. })));
+        assert!(parse("---\n").is_err());
+    }
+}

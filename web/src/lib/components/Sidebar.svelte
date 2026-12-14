@@ -22,6 +22,17 @@
 					<Icon path={item.icon} />
 					<span>{item.label}</span>
 				</a>
+				{#if item.children}
+					<ul class="sub">
+						{#each item.children as child (child.id)}
+							<li>
+								<a href={child.href} aria-current={active(child) ? 'page' : undefined} title={child.keys ? `${child.label} (${formatKeys(child.keys)})` : child.label}>
+									<span>{child.label}</span>
+								</a>
+							</li>
+						{/each}
+					</ul>
+				{/if}
 			</li>
 		{/each}
 	</ul>
@@ -82,6 +93,13 @@
 		background: var(--accent-soft);
 		color: var(--fg);
 		font-weight: 600;
+	}
+	.sub {
+		margin: 2px 0 4px;
+	}
+	.sub a {
+		padding: 4px 10px 4px 38px;
+		font-size: 13px;
 	}
 	.group {
 		margin: 16px 10px 4px;

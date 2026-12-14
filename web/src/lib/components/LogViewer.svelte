@@ -1,26 +1,35 @@
 <script lang="ts" module>
-	/** A log source: receives a push function, returns an unsubscribe function. */
-	export type LogSource = (push: (chunk: string) => void) => () => void;
+	/**
+	 * A log source: receives a push function (text, or raw bytes decoded in the worker
+	 * according to `framing`) and an `end` callback; returns an unsubscribe function.
+	 */
+	export type LogSource = (push: (chunk: string | Uint8Array) => void, end: () => void) => () => void;
 </script>
 
 <script lang="ts">
 	import { onMount, untrack } from 'svelte';
 	import { createVirtualizer } from '@tanstack/svelte-virtual';
-	import { startLogWorker, type LogWorker, type SearchQuery } from '#lib/workers/logs-client.ts';
+	import { startLogWorker, type Framing, type LogWorker, type SearchQuery } from '#lib/workers/logs-client.ts';
 
 	interface Props {
 		source: LogSource;
 		maxLines?: number;
 		/** Milliseconds between flushing buffered chunks to the worker. */
 		flushInterval?: number;
+		/** Framing of byte chunks: Docker multiplexed frames, plain bytes, or detected. */
+		framing?: Framing;
+		/** Status text shown next to the line counts (e.g. stream state). */
+		status?: string;
 	}
 
-	let { source, maxLines = 1_000_000, flushInterval = 300 }: Props = $props();
+	let { source, maxLines = 1_000_000, flushInterval = 300, framing = 'auto', status = '' }: Props = $props();
 
 	const LEVEL_NAMES = ['', 'debug', 'info', 'warn', 'error'] as const;
 	const ROW_HEIGHT = 20;
 
-	let worker = $state<LogWorker | null>(null);
+	// Not $state: Svelte's dev-mode proxy tagging would call into the comlink proxy.
+	let worker: LogWorker | null = null;
+	let ready = $state(false);
 	let loadError = $state<string | null>(null);
 	let text = $state('');
 	let regex = $state(false);
@@ -39,6 +48,8 @@
 
 	let scrollEl = $state<HTMLDivElement | null>(null);
 	let pending = '';
+	let pendingBytes: Uint8Array[] = [];
+	let ended = false;
 	let searchSeq = 0;
 	let windowSeq = 0;
 
@@ -82,14 +93,31 @@
 			.then((w) => {
 				if (disposed) return w.terminate();
 				worker = w;
-				stop = source((chunk) => (pending += chunk));
-				timer = setInterval(async () => {
-					if (!pending) return;
-					const chunk = pending;
+				ready = true;
+				const flush = async () => {
+					if (!pending && !pendingBytes.length && !ended) return;
+					const chunks = pendingBytes;
+					const text = pending;
+					const end = ended;
+					pendingBytes = [];
 					pending = '';
-					await w.api.push(chunk);
+					ended = false;
+					if (chunks.length) await w.api.pushBytes(concat(chunks));
+					if (text) await w.api.push(text);
+					if (end) await w.api.end();
 					await runSearch();
-				}, flushInterval);
+				};
+				void w.api.setFraming(untrack(() => framing)).then(() => {
+					if (disposed) return;
+					stop = source(
+						(chunk) => {
+							if (typeof chunk === 'string') pending += chunk;
+							else pendingBytes.push(chunk);
+						},
+						() => (ended = true)
+					);
+					timer = setInterval(() => void flush(), flushInterval);
+				});
 			})
 			.catch((e: unknown) => {
 				loadError = `Could not start the log worker: ${String(e)}`;
@@ -105,7 +133,7 @@
 	// Re-run the search whenever the query changes (debounced for typing).
 	$effect(() => {
 		void query;
-		if (!worker) return;
+		if (!ready) return;
 		const t = setTimeout(() => void runSearch(), 120);
 		return () => clearTimeout(t);
 	});
@@ -132,6 +160,17 @@
 		if (!scrollEl) return;
 		const atBottom = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight < ROW_HEIGHT * 2;
 		if (follow !== atBottom) follow = atBottom;
+	}
+
+	function concat(chunks: Uint8Array[]): Uint8Array {
+		if (chunks.length === 1) return chunks[0]!;
+		const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+		let offset = 0;
+		for (const c of chunks) {
+			out.set(c, offset);
+			offset += c.length;
+		}
+		return out;
 	}
 
 	async function clear() {
@@ -163,7 +202,9 @@
 		{:else if searchError}
 			<span class="error">{searchError}</span>
 		{:else}
-			{matches.length.toLocaleString()} matching of {total.toLocaleString()} lines{dropped ? ` (${dropped.toLocaleString()} evicted)` : ''} · search {searchMs.toFixed(1)} ms
+			{matches.length.toLocaleString()} matching of {total.toLocaleString()} lines{dropped ? ` (${dropped.toLocaleString()} evicted)` : ''} · search {searchMs.toFixed(1)} ms{status
+				? ` · ${status}`
+				: ''}
 		{/if}
 	</p>
 	<div class="lines" bind:this={scrollEl} {onscroll} role="log" aria-label="Log lines" tabindex="-1">

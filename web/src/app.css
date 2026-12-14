@@ -156,6 +156,166 @@ kbd {
 	color: var(--fg-muted);
 }
 
+
+.btn:disabled {
+	opacity: 0.55;
+	cursor: not-allowed;
+}
+.btn.danger {
+	background: var(--danger);
+	border-color: var(--danger);
+	color: #fff;
+}
+.btn.small {
+	padding: 2px 8px;
+	font-size: 12px;
+}
+.btn-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+}
+textarea.input {
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+	resize: vertical;
+}
+
+/* Stacked form: label above control. */
+.form {
+	display: grid;
+	gap: 12px;
+}
+.form label {
+	display: grid;
+	gap: 4px;
+	font-weight: 600;
+	font-size: 13px;
+}
+.form label.inline {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	font-weight: normal;
+}
+.form .hint {
+	font-weight: normal;
+	font-size: 12px;
+	color: var(--fg-muted);
+}
+.form-error {
+	margin: 0;
+	color: var(--danger);
+	overflow-wrap: anywhere;
+}
+
+/* Sub-navigation tabs (links or buttons). */
+.tabs {
+	display: flex;
+	gap: 2px;
+	margin-bottom: 14px;
+	border-bottom: 1px solid var(--border);
+	overflow-x: auto;
+}
+.tabs a,
+.tabs button {
+	padding: 8px 14px;
+	border: 0;
+	border-bottom: 2px solid transparent;
+	background: none;
+	color: var(--fg-muted);
+	text-decoration: none;
+	cursor: pointer;
+	white-space: nowrap;
+}
+.tabs a:hover,
+.tabs button:hover {
+	color: var(--fg);
+}
+.tabs [aria-current='page'],
+.tabs [aria-selected='true'] {
+	border-bottom-color: var(--accent);
+	color: var(--fg);
+	font-weight: 600;
+}
+
+.mono {
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+}
+pre.json {
+	margin: 0;
+	padding: 12px;
+	overflow: auto;
+	border: 1px solid var(--border);
+	border-radius: var(--radius);
+	background: var(--bg-muted);
+	font-family: var(--font-mono);
+	font-size: 12.5px;
+}
+dl.props {
+	display: grid;
+	grid-template-columns: max-content 1fr;
+	gap: 4px 16px;
+	margin: 0;
+}
+dl.props dt {
+	color: var(--fg-muted);
+}
+dl.props dd {
+	margin: 0;
+	overflow-wrap: anywhere;
+}
+/* Small static tables (settings). */
+table.simple {
+	width: 100%;
+	border-collapse: collapse;
+}
+table.simple th,
+table.simple td {
+	padding: 6px 10px;
+	border-bottom: 1px solid var(--border);
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+table.simple th {
+	font-size: 12px;
+	color: var(--fg-muted);
+	font-weight: 600;
+}
+
+/* Row actions inside DataTable cells. */
+.row-actions {
+	display: inline-flex;
+	gap: 4px;
+}
+.icon-btn {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+	border: 1px solid transparent;
+	border-radius: 6px;
+	background: none;
+	color: var(--fg-muted);
+	cursor: pointer;
+}
+.icon-btn:hover:not(:disabled) {
+	border-color: var(--border);
+	background: var(--bg-hover);
+	color: var(--fg);
+}
+.icon-btn.danger:hover:not(:disabled) {
+	color: var(--danger);
+}
+.icon-btn:disabled {
+	opacity: 0.35;
+	cursor: not-allowed;
+}
+
 @media (prefers-reduced-motion: reduce) {
 	* {
 		transition: none !important;

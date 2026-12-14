@@ -1,40 +1,100 @@
 <script lang="ts">
+	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
 	import ThemeSelect from '#lib/components/ThemeSelect.svelte';
 	import { settings } from '#lib/stores/settings.svelte.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import ApiKeys from './ApiKeys.svelte';
+	import Users from './Users.svelte';
+	import SsoAllowList from './SsoAllowList.svelte';
+	import Access from './Access.svelte';
+
+	const TABS = [
+		{ id: 'general', label: 'General', admin: false },
+		{ id: 'keys', label: 'API keys', admin: false },
+		{ id: 'users', label: 'Users', admin: true },
+		{ id: 'sso', label: 'Single sign-on', admin: true },
+		{ id: 'access', label: 'Access control', admin: true }
+	] as const;
+	type Tab = (typeof TABS)[number]['id'];
+
+	const visible = $derived(TABS.filter((t) => !t.admin || session.isAdmin));
+	const tab = $derived<Tab>((visible.find((t) => t.id === page.url.searchParams.get('tab'))?.id ?? 'general') as Tab);
+
+	function selectTab(t: Tab) {
+		const url = new URL(page.url.href);
+		if (t === 'general') url.searchParams.delete('tab');
+		else url.searchParams.set('tab', t);
+		void goto(url, { replace: true, reset: false });
+	}
 </script>
 
 <svelte:head><title>Settings · container-crane</title></svelte:head>
 
 <div class="page-header"><h1>Settings</h1></div>
 
-<section class="card">
-	<h2>Appearance</h2>
-	<div class="field">
-		<label for="settings-theme">Theme</label>
-		<ThemeSelect id="settings-theme" />
-	</div>
-</section>
+<div class="tabs" role="tablist" aria-label="Settings">
+	{#each visible as t (t.id)}
+		<button type="button" role="tab" aria-selected={tab === t.id} onclick={() => selectTab(t.id)}>{t.label}</button>
+	{/each}
+</div>
 
-<section class="card">
-	<h2>Terminal</h2>
-	<div class="field">
-		<input
-			id="ghostty"
-			type="checkbox"
-			checked={settings.terminalEngine === 'ghostty'}
-			onchange={(e) => (settings.terminalEngine = e.currentTarget.checked ? 'ghostty' : 'xterm')}
-		/>
-		<label for="ghostty">Experimental terminal engine (ghostty-web)</label>
-	</div>
-	<p class="muted">The default engine is xterm.js. ghostty-web is pre-1.0: some keyboard shortcuts and copy/paste may misbehave, and in-terminal search is unavailable.</p>
-</section>
+<div class="panel" role="tabpanel">
+	{#if tab === 'general'}
+		<section class="card">
+			<h2>Appearance</h2>
+			<div class="field">
+				<label for="settings-theme">Theme</label>
+				<ThemeSelect id="settings-theme" />
+			</div>
+		</section>
+
+		<section class="card">
+			<h2>Terminal</h2>
+			<div class="field">
+				<input
+					id="ghostty"
+					type="checkbox"
+					checked={settings.terminalEngine === 'ghostty'}
+					onchange={(e) => (settings.terminalEngine = e.currentTarget.checked ? 'ghostty' : 'xterm')}
+				/>
+				<label for="ghostty">Experimental terminal engine (ghostty-web)</label>
+			</div>
+			<p class="muted">
+				The default engine is xterm.js. ghostty-web is pre-1.0: some keyboard shortcuts and copy/paste may misbehave, and in-terminal search is unavailable.
+			</p>
+		</section>
+
+		{#if session.user}
+			<section class="card">
+				<h2>Account</h2>
+				<dl class="props">
+					<dt>Username</dt>
+					<dd>{session.user.Username}</dd>
+					<dt>Role</dt>
+					<dd>{session.isAdmin ? 'Administrator' : 'User'}</dd>
+					<dt>User ID</dt>
+					<dd>{session.user.Id}</dd>
+				</dl>
+			</section>
+		{/if}
+	{:else if tab === 'keys'}
+		<ApiKeys />
+	{:else if tab === 'users'}
+		<Users />
+	{:else if tab === 'sso'}
+		<SsoAllowList />
+	{:else}
+		<Access />
+	{/if}
+</div>
 
 <style>
-	section {
+	.panel :global(section) {
 		margin-bottom: 16px;
-		max-width: 720px;
+		max-width: 860px;
 	}
-	h2 {
+	.panel :global(h2) {
 		margin: 0 0 12px;
 		font-size: 15px;
 	}

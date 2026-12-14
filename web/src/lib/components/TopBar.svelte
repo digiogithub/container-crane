@@ -1,14 +1,19 @@
 <script lang="ts">
 	import { formatKeys } from '#lib/commands/shortcuts.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import EnvSwitcher from './EnvSwitcher.svelte';
 	import ThemeSelect from './ThemeSelect.svelte';
+	import Icon from './Icon.svelte';
+	import { ICONS } from './icons.ts';
 
 	interface Props {
 		online: boolean;
 		onpalette: () => void;
 		onhelp: () => void;
 		onmenu: () => void;
+		onlogout: () => void;
 	}
-	let { online, onpalette, onhelp, onmenu }: Props = $props();
+	let { online, onpalette, onhelp, onmenu, onlogout }: Props = $props();
 </script>
 
 <header class="topbar">
@@ -17,12 +22,19 @@
 		<span>Search or run a command…</span>
 		<kbd>{formatKeys('mod+k')}</kbd>
 	</button>
+	<EnvSwitcher />
 	<div class="right">
 		{#if !online}
 			<span class="offline" role="status">Offline</span>
 		{/if}
 		<button class="btn" type="button" onclick={onhelp} aria-label="Keyboard shortcuts" aria-keyshortcuts="?">?</button>
 		<ThemeSelect id="topbar-theme" />
+		{#if session.user}
+			<span class="user" title={session.isAdmin ? 'Administrator' : 'User'}>
+				{session.user.Username}{#if session.isAdmin}<span class="role">admin</span>{/if}
+			</span>
+			<button class="btn" type="button" onclick={onlogout} title="Sign out" aria-label="Sign out"><Icon path={ICONS.logout} size={16} /></button>
+		{/if}
 	</div>
 </header>
 
@@ -63,12 +75,31 @@
 		font-size: 12px;
 		font-weight: 600;
 	}
+	.user {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		font-weight: 600;
+	}
+	.role {
+		padding: 0 6px;
+		border-radius: 999px;
+		background: var(--accent-soft);
+		font-size: 11px;
+		font-weight: 600;
+	}
 	.menu {
 		display: none;
 	}
 	@media (max-width: 800px) {
 		.menu {
 			display: inline-flex;
+		}
+		.search span {
+			display: none;
+		}
+		.user {
+			display: none;
 		}
 	}
 </style>

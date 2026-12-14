@@ -1,5 +1,295 @@
 <script lang="ts">
-	import Placeholder from '#lib/components/Placeholder.svelte';
+	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
+	import Badge from '#lib/components/Badge.svelte';
+	import Modal from '#lib/components/Modal.svelte';
+	import ErrorState from '#lib/components/ErrorState.svelte';
+	import { environments as envApi } from '#lib/api/crane.ts';
+	import type { EndpointSnapshot, Environment, EnvironmentKind } from '#lib/api/types.ts';
+	import { envs } from '#lib/stores/environments.svelte.ts';
+	import { envFamily, envStatus, kindLabel, latestSnapshot } from '#lib/stores/environments.ts';
+	import { session } from '#lib/stores/session.svelte.ts';
+	import { confirmer } from '#lib/stores/confirm.svelte.ts';
+	import { toasts } from '#lib/stores/toast.svelte.ts';
+	import { validateYaml, type YamlReport } from '#lib/workers/yaml-client.ts';
+	import { bytes, dateTime } from '#lib/format.ts';
+
+	type Mode = 'docker_socket' | 'docker_tcp' | 'kubeconfig' | 'kubernetes_local';
+
+	let createOpen = $state(false);
+	let mode = $state<Mode>('docker_socket');
+	let name = $state('');
+	let url = $state('unix:///var/run/docker.sock');
+	let kubeconfig = $state('');
+	let yamlReport = $state<YamlReport | null>(null);
+	let formError = $state<string | null>(null);
+	let saving = $state(false);
+	let refreshing = $state<Record<number, boolean>>({});
+
+	onMount(() => {
+		void envs.refresh();
+	});
+
+	function setMode(m: Mode) {
+		mode = m;
+		if (m === 'docker_socket') url = 'unix:///var/run/docker.sock';
+		else if (m === 'docker_tcp') url = 'tcp://';
+		else url = '';
+	}
+
+	function openCreate() {
+		name = '';
+		kubeconfig = '';
+		yamlReport = null;
+		formError = null;
+		setMode('docker_socket');
+		createOpen = true;
+	}
+
+	// Validate the kubeconfig in the YAML worker as the user types.
+	$effect(() => {
+		const text = kubeconfig;
+		if (mode !== 'kubeconfig' || !text.trim()) {
+			yamlReport = null;
+			return;
+		}
+		const t = setTimeout(async () => {
+			const report = await validateYaml(text);
+			if (text === kubeconfig) yamlReport = report;
+		}, 250);
+		return () => clearTimeout(t);
+	});
+
+	function kubeconfigProblem(text: string, report: YamlReport | null): string | null {
+		if (!text.trim()) return 'Paste a kubeconfig.';
+		if (report && !report.ok) {
+			const d = report.diagnostics[0];
+			return d ? `YAML error${d.line ? ` at line ${d.line}, column ${d.column}` : ''}: ${d.message}` : 'Invalid YAML.';
+		}
+		if (!/^\s*clusters\s*:/m.test(text)) return 'This does not look like a kubeconfig (no "clusters:" section).';
+		return null;
+	}
+
+	function urlProblem(): string | null {
+		if (mode === 'docker_socket' && !/^unix:\/\/\/.+/.test(url)) return 'Use unix:///path/to/docker.sock.';
+		if (mode === 'docker_tcp' && !/^tcp:\/\/[^/:]+:\d+\/?$/.test(url)) return 'Use tcp://host:port.';
+		return null;
+	}
+
+	async function create(e: SubmitEvent) {
+		e.preventDefault();
+		formError = null;
+		if (!name.trim()) return void (formError = 'Give the environment a name.');
+		let kind: EnvironmentKind = 'docker';
+		let config: string | undefined;
+		if (mode === 'kubeconfig') {
+			const report = await validateYaml(kubeconfig);
+			yamlReport = report;
+			const problem = kubeconfigProblem(kubeconfig, report);
+			if (problem) return void (formError = problem);
+			kind = 'kubernetes_kubeconfig';
+			config = kubeconfig;
+		} else if (mode === 'kubernetes_local') {
+			kind = 'kubernetes_local';
+		} else {
+			const problem = urlProblem();
+			if (problem) return void (formError = problem);
+		}
+		saving = true;
+		const r = await envApi.create({ name: name.trim(), kind, url: url.trim(), ...(config ? { kubeconfig: config } : {}) });
+		saving = false;
+		if (!r.ok) return void (formError = r.error.text);
+		createOpen = false;
+		toasts.success(`Environment “${name.trim()}” added.`);
+		await envs.refresh();
+		if (r.data?.id != null) {
+			envs.select(r.data.id);
+			void snapshot(r.data);
+		}
+	}
+
+	async function snapshot(env: Environment) {
+		refreshing = { ...refreshing, [env.id]: true };
+		const r = await envApi.snapshot(env.id);
+		refreshing = { ...refreshing, [env.id]: false };
+		if (r.ok) await envs.refresh();
+	}
+
+	async function remove(env: Environment) {
+		const ok = await confirmer.confirm({
+			title: 'Remove environment',
+			message: `Remove “${env.name}”? Containers and clusters are not touched; only this instance forgets the environment.`,
+			confirmLabel: 'Remove',
+			danger: true
+		});
+		if (!ok) return;
+		const r = await envApi.remove(env.id);
+		if (r.ok) {
+			toasts.success(`Environment “${env.name}” removed.`);
+			await envs.refresh();
+		}
+	}
+
+	function containerSummary(snap: EndpointSnapshot): string {
+		const parts = [`${snap.RunningContainerCount ?? 0} running`, `${snap.StoppedContainerCount ?? 0} stopped`];
+		if (snap.HealthyContainerCount || snap.UnhealthyContainerCount) parts.push(`${snap.HealthyContainerCount ?? 0} healthy`, `${snap.UnhealthyContainerCount ?? 0} unhealthy`);
+		return parts.join(' · ');
+	}
+
+	function open(env: Environment) {
+		envs.select(env.id);
+		void goto(envFamily(env.kind) === 'kubernetes' ? '/kubernetes/pods' : '/docker/containers');
+	}
 </script>
 
-<Placeholder title="Environments" description="Docker, Swarm and Kubernetes endpoints managed by this instance." />
+<svelte:head><title>Environments · container-crane</title></svelte:head>
+
+<div class="page-header">
+	<h1>Environments</h1>
+	<div class="btn-row">
+		<button class="btn" type="button" onclick={() => envs.refresh()} disabled={envs.loading}>{envs.loading ? 'Refreshing…' : 'Refresh'}</button>
+		{#if session.isAdmin}
+			<button class="btn primary" type="button" onclick={openCreate}>Add environment</button>
+		{/if}
+	</div>
+</div>
+
+{#if envs.error}
+	<ErrorState error={envs.error} onretry={() => envs.refresh()} />
+{/if}
+
+{#if envs.loaded && envs.list.length === 0}
+	<div class="card">
+		<p>No environments yet.</p>
+		{#if session.isAdmin}
+			<p class="muted">Add the local Docker daemon (<code>unix:///var/run/docker.sock</code>), a remote Docker API, or a Kubernetes cluster from a kubeconfig.</p>
+		{:else}
+			<p class="muted">An administrator has to give you access to an environment.</p>
+		{/if}
+	</div>
+{/if}
+
+<div class="grid">
+	{#each envs.list as env (env.id)}
+		{@const endpoint = envs.endpoints[env.id]}
+		{@const status = envStatus(endpoint)}
+		{@const snap = latestSnapshot(endpoint)}
+		{@const family = envFamily(env.kind)}
+		<article class="card env" class:selected={env.id === envs.selectedId}>
+			<header>
+				<h2><button type="button" class="link" onclick={() => open(env)}>{env.name}</button></h2>
+				<Badge tone={status === 'up' ? 'ok' : status === 'down' ? 'danger' : 'muted'}>{status}</Badge>
+			</header>
+			<p class="muted kind">{kindLabel(env.kind)}{env.url ? ` · ${env.url}` : ''}</p>
+			{#if snap}
+				<dl class="props">
+					{#if family === 'docker'}
+						<dt>Containers</dt>
+						<dd>{containerSummary(snap)}</dd>
+						<dt>Images / volumes</dt>
+						<dd>{snap.ImageCount ?? 0} / {snap.VolumeCount ?? 0}</dd>
+						{#if snap.DockerVersion}<dt>Docker</dt><dd>{snap.DockerVersion}</dd>{/if}
+					{:else}
+						{#if snap.KubernetesVersion}<dt>Kubernetes</dt><dd>{snap.KubernetesVersion}</dd>{/if}
+						{#if snap.NodeCount != null}<dt>Nodes</dt><dd>{snap.NodeCount}</dd>{/if}
+					{/if}
+					{#if snap.TotalCPU}<dt>CPU / memory</dt><dd>{snap.TotalCPU} CPU · {bytes(snap.TotalMemory)}</dd>{/if}
+					{#if snap.Time}<dt>Snapshot</dt><dd>{dateTime(snap.Time)}</dd>{/if}
+				</dl>
+			{:else}
+				<p class="muted">No snapshot yet.</p>
+			{/if}
+			<footer class="btn-row">
+				<button class="btn" type="button" onclick={() => open(env)}>Open</button>
+				<button class="btn" type="button" onclick={() => snapshot(env)} disabled={refreshing[env.id]}>{refreshing[env.id] ? 'Refreshing…' : 'Refresh snapshot'}</button>
+				{#if session.isAdmin}
+					<button class="btn" type="button" onclick={() => remove(env)}>Remove</button>
+				{/if}
+			</footer>
+		</article>
+	{/each}
+</div>
+
+<Modal bind:open={createOpen} title="Add environment" wide={mode === 'kubeconfig'}>
+	<form id="env-create" class="form" onsubmit={create}>
+		<label>Name <input class="input" required bind:value={name} placeholder="local" /></label>
+		<fieldset class="modes">
+			<legend class="sr-only">Type</legend>
+			<label class="inline"><input type="radio" name="mode" checked={mode === 'docker_socket'} onchange={() => setMode('docker_socket')} /> Docker (local socket)</label>
+			<label class="inline"><input type="radio" name="mode" checked={mode === 'docker_tcp'} onchange={() => setMode('docker_tcp')} /> Docker (TCP API)</label>
+			<label class="inline"><input type="radio" name="mode" checked={mode === 'kubeconfig'} onchange={() => setMode('kubeconfig')} /> Kubernetes (kubeconfig)</label>
+			<label class="inline"><input type="radio" name="mode" checked={mode === 'kubernetes_local'} onchange={() => setMode('kubernetes_local')} /> Kubernetes (in-cluster)</label>
+		</fieldset>
+		{#if mode === 'docker_socket' || mode === 'docker_tcp'}
+			<label
+				>URL <span class="hint">{mode === 'docker_socket' ? 'Path of the Docker socket on the server host.' : 'Docker API without TLS, e.g. tcp://10.0.0.5:2375.'}</span>
+				<input class="input mono" required bind:value={url} />
+			</label>
+		{:else if mode === 'kubeconfig'}
+			<label
+				>Kubeconfig <span class="hint">Stored encrypted on the server. The current context is used.</span>
+				<textarea class="input" rows="14" spellcheck="false" bind:value={kubeconfig} placeholder="apiVersion: v1&#10;kind: Config&#10;clusters: …"></textarea>
+			</label>
+			{#if yamlReport}
+				{@const problem = kubeconfigProblem(kubeconfig, yamlReport)}
+				<p class={problem ? 'form-error' : 'muted'} aria-live="polite">{problem ?? `Valid YAML (${yamlReport.documents} document${yamlReport.documents === 1 ? '' : 's'}).`}</p>
+			{/if}
+		{:else}
+			<p class="muted">Uses the service account of the pod this server runs in.</p>
+		{/if}
+		{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
+	</form>
+	{#snippet actions()}
+		<button class="btn" type="button" onclick={() => (createOpen = false)}>Cancel</button>
+		<button class="btn primary" type="submit" form="env-create" disabled={saving}>{saving ? 'Adding…' : 'Add'}</button>
+	{/snippet}
+</Modal>
+
+<style>
+	.grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+		gap: 16px;
+	}
+	.env {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+	}
+	.env.selected {
+		border-color: var(--accent);
+	}
+	header {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 8px;
+	}
+	h2 {
+		margin: 0;
+		font-size: 16px;
+	}
+	.link {
+		padding: 0;
+		border: 0;
+		background: none;
+		color: var(--accent);
+		font-weight: 600;
+		cursor: pointer;
+	}
+	.kind {
+		margin: 0;
+		font-size: 12.5px;
+		overflow-wrap: anywhere;
+	}
+	footer {
+		margin-top: auto;
+	}
+	.modes {
+		display: grid;
+		gap: 6px;
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+</style>

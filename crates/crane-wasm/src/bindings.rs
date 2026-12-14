@@ -4,6 +4,7 @@
 use wasm_bindgen::prelude::*;
 
 use crate::logs::{self, Level};
+use crate::stream::{Framing, StreamDecoder};
 
 /// Log line buffer used by the log viewer worker.
 #[wasm_bindgen(js_name = LogBuffer)]
@@ -108,4 +109,34 @@ pub fn strip_ansi(text: &str) -> String {
 #[wasm_bindgen(js_name = detectLevel)]
 pub fn detect_level(line: &str) -> String {
     logs::detect_level(&crate::ansi::strip(line)).as_str().to_owned()
+}
+
+/// Incremental decoder of streamed log bytes (Docker multiplexed frames, UTF-8 split
+/// across chunks). `framing`: `auto`, `raw` or `docker`.
+#[wasm_bindgen(js_name = StreamDecoder)]
+pub struct JsStreamDecoder {
+    inner: StreamDecoder,
+}
+
+#[wasm_bindgen(js_class = StreamDecoder)]
+impl JsStreamDecoder {
+    #[wasm_bindgen(constructor)]
+    pub fn new(framing: &str) -> JsStreamDecoder {
+        JsStreamDecoder { inner: StreamDecoder::new(Framing::parse(framing)) }
+    }
+
+    /// Decodes a chunk; returns the complete text so far.
+    pub fn push(&mut self, chunk: &[u8]) -> String {
+        self.inner.push(chunk)
+    }
+
+    /// Ends the stream and returns any held-back text.
+    pub fn finish(&mut self) -> String {
+        self.inner.finish()
+    }
+
+    /// `auto` (not decided yet), `raw` or `docker`.
+    pub fn framing(&self) -> String {
+        self.inner.framing().as_str().to_owned()
+    }
 }

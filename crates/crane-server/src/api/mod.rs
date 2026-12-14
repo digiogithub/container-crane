@@ -62,6 +62,7 @@ pub fn router(state: AppState) -> Router {
             "/api/endpoint_groups/{id}/endpoints/{endpoint_id}",
             axum::routing::put(groups::add_to_group).delete(groups::remove_from_group),
         )
+        .route("/api/crane/environments/{id}/nodes/{node}/{action}", post(environments::node_action))
         .route("/api/crane/activity", get(activity::list))
         .route(
             "/api/crane/environments/{id}/namespaces/{ns}/access",
@@ -69,6 +70,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/stacks", get(stacks::list).post(stacks::create_legacy))
         .route("/api/stacks/create/standalone/string", post(stacks::create_standalone_string))
+        .route("/api/stacks/create/kubernetes/string", post(stacks::create_kubernetes_string))
         .route("/api/stacks/{id}", get(stacks::get).put(stacks::update).delete(stacks::delete))
         .route("/api/stacks/{id}/file", get(stacks::file))
         .route("/api/stacks/{id}/start", post(stacks::start))

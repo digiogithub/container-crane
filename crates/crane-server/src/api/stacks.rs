@@ -24,7 +24,9 @@ use super::error::{ApiError, ApiResult, parse_body};
 use crate::state::AppState;
 
 const COMPOSE: i64 = 2;
+const KUBERNETES: i64 = 3;
 const ENTRY: &str = "docker-compose.yml";
+const MANIFEST: &str = "manifest.yml";
 
 mod status {
     pub const ACTIVE: i64 = 1;
@@ -218,10 +220,13 @@ pub async fn create_legacy(
     Query(q): Query<LegacyQuery>,
     body: Bytes,
 ) -> ApiResult<Json<Stack>> {
-    if q.kind != COMPOSE || q.method != "string" {
-        return Err(ApiError::bad_request("Only type=2 (compose) with method=string is supported yet"));
+    match (q.kind, q.method.as_str()) {
+        (COMPOSE, "string") => create_compose(state, auth, q.endpoint_id, parse_body(&body)?).await,
+        (KUBERNETES, "string") => create_kubernetes(state, auth, q.endpoint_id, parse_body(&body)?).await,
+        _ => Err(ApiError::bad_request(
+            "Only method=string with type=2 (compose) or type=3 (kubernetes) is supported yet",
+        )),
     }
-    create_compose(state, auth, q.endpoint_id, parse_body(&body)?).await
 }
 
 /// `GET /api/stacks`: stacks of the environments the caller can see.
@@ -274,6 +279,12 @@ pub async fn update(
     if !state.try_lock_stack(id) {
         return Err(busy());
     }
+    if s.stack_type == KUBERNETES {
+        let r = kube_update(&state, &auth, &s, &env, &p).await;
+        state.unlock_stack(id);
+        r?;
+        return Ok(Json(dto(&state, &state.store().stack(id).await?)));
+    }
     let result = async {
         let vars = match &p.env {
             Some(e) => env_vars(e)?,
@@ -301,6 +312,9 @@ pub async fn update(
 
 async fn start_stop(state: AppState, auth: Auth, id: i64, start: bool) -> ApiResult<Json<Stack>> {
     let (s, env) = load(&state, &auth, id, Permission::StackDeploy).await?;
+    if s.stack_type != COMPOSE {
+        return Err(ApiError::bad_request("Only compose stacks can be started or stopped"));
+    }
     if !state.try_lock_stack(id) {
         return Err(busy());
     }
@@ -329,14 +343,191 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     if !state.try_lock_stack(id) {
         return Err(busy());
     }
-    let r = run(&state, &s, &env, Action::Down).await;
-    state.unlock_stack(id);
-    if let Err(e) = r {
-        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Unable to remove the stack", tail(&e)));
+    if s.stack_type == KUBERNETES {
+        let r = kube_delete(&state, &auth, &s, &env).await;
+        state.unlock_stack(id);
+        r?;
+    } else {
+        let r = run(&state, &s, &env, Action::Down).await;
+        state.unlock_stack(id);
+        if let Err(e) = r {
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Unable to remove the stack", tail(&e)));
+        }
     }
     let _ = tokio::fs::remove_dir_all(dir(&state, id)).await;
     state.store().delete_stack(id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// ---------------------------------------------------------------------------------
+// Kubernetes manifest stacks (server-side apply, synchronous like the reference).
+
+use crane_kube::apply::{ApplyError, ManifestObject};
+use kube::discovery::ApiResource;
+
+fn apply_err(e: ApplyError) -> ApiError {
+    match e {
+        ApplyError::Invalid { .. } => ApiError::bad_request(format!("Invalid manifest: {e}")),
+        ApplyError::Kube { .. } => {
+            ApiError::new(StatusCode::BAD_REQUEST, "Kubernetes refused the manifest", e.to_string())
+        }
+    }
+}
+
+async fn kube_client(state: &AppState, env: &Environment) -> ApiResult<kube::Client> {
+    state.kube_client(env).await.map_err(|e| {
+        ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Kubernetes environment", e.to_string())
+    })
+}
+
+type Resolved = Vec<(ApiResource, Option<String>)>;
+
+/// Parses and resolves a manifest, enforcing namespace access for restricted users.
+async fn kube_plan(
+    state: &AppState,
+    auth: &Auth,
+    env: &Environment,
+    client: &kube::Client,
+    yaml: &str,
+    namespace: &str,
+) -> ApiResult<(Vec<ManifestObject>, Resolved)> {
+    let objects = crane_kube::apply::parse(yaml).map_err(apply_err)?;
+    let resolved = crane_kube::apply::resolve(client, &objects, namespace).await.map_err(apply_err)?;
+    let acc = env_access(state, auth, env).await?;
+    if !acc.admin && acc.ownership_restricted {
+        let mut allowed = state.store().namespaces_for(env.id, auth.user.id, &auth.principal.teams).await?;
+        allowed.insert("default".to_owned());
+        for (o, (_, ns)) in objects.iter().zip(&resolved) {
+            match ns {
+                None => {
+                    return Err(ApiError::forbidden(format!(
+                        "{} {} is cluster-scoped; only environment administrators may deploy it",
+                        o.target.kind, o.target.name
+                    )));
+                }
+                Some(ns) if !allowed.contains(ns) => {
+                    return Err(ApiError::forbidden(format!("No access to namespace {ns}")));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    Ok((objects, resolved))
+}
+
+fn valid_namespace(ns: &str) -> bool {
+    crane_kube::exec::valid_name(ns, 63) && !ns.contains('.')
+}
+
+async fn create_kubernetes(
+    state: AppState,
+    auth: Auth,
+    endpoint_id: i64,
+    p: StackCreateString,
+) -> ApiResult<Json<Stack>> {
+    let env = state.store().environment(endpoint_id).await?;
+    if !env.kind.is_kubernetes() {
+        return Err(ApiError::bad_request("Not a Kubernetes environment"));
+    }
+    require(&state, &auth, &env, Permission::StackDeploy).await?;
+    let name = if p.stackname.is_empty() { p.name.clone() } else { p.stackname.clone() };
+    project_name(&name)
+        .map_err(|_| ApiError::bad_request("Invalid stack name (lowercase letters, digits, - and _)"))?;
+    let namespace = p.namespace.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "default".into());
+    if !valid_namespace(&namespace) {
+        return Err(ApiError::bad_request("Invalid namespace"));
+    }
+    let client = kube_client(&state, &env).await?;
+    let (objects, resolved) = kube_plan(&state, &auth, &env, &client, &p.stackfilecontent, &namespace).await?;
+    let rec = state
+        .store()
+        .create_stack(NewStack {
+            id: None,
+            name: name.to_lowercase(),
+            stack_type: KUBERNETES,
+            environment_id: env.id,
+            entry_point: MANIFEST.into(),
+            env: vec![],
+            namespace: Some(namespace),
+            swarm_id: None,
+            created_by: auth.user.username.clone(),
+        })
+        .await?;
+    let result = async {
+        let d = dir(&state, rec.id);
+        tokio::fs::create_dir_all(&d).await.map_err(ApiError::internal)?;
+        tokio::fs::write(d.join(MANIFEST), &p.stackfilecontent).await.map_err(ApiError::internal)?;
+        crane_kube::apply::apply(&client, &objects, &resolved, &rec.name).await.map_err(apply_err)
+    }
+    .await;
+    if let Err(e) = result {
+        let _ = tokio::fs::remove_dir_all(dir(&state, rec.id)).await;
+        let _ = state.store().delete_stack(rec.id).await;
+        return Err(e);
+    }
+    state.store().set_stack_status(rec.id, status::ACTIVE, "").await?;
+    Ok(Json(dto(&state, &state.store().stack(rec.id).await?)))
+}
+
+/// `POST /api/stacks/create/kubernetes/string?endpointId=`.
+pub async fn create_kubernetes_string(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<EndpointQuery>,
+    body: Bytes,
+) -> ApiResult<Json<Stack>> {
+    let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
+    create_kubernetes(state, auth, id, parse_body(&body)?).await
+}
+
+async fn stored_manifest(state: &AppState, s: &StackRecord) -> ApiResult<String> {
+    tokio::fs::read_to_string(dir(state, s.id).join(&s.entry_point)).await.map_err(ApiError::internal)
+}
+
+async fn kube_update(
+    state: &AppState,
+    auth: &Auth,
+    s: &StackRecord,
+    env: &Environment,
+    p: &StackUpdate,
+) -> ApiResult<()> {
+    let namespace = s.namespace.clone().unwrap_or_else(|| "default".into());
+    let client = kube_client(state, env).await?;
+    let old_yaml = stored_manifest(state, s).await?;
+    let new_yaml = p.stackfilecontent.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| old_yaml.clone());
+    let (objects, resolved) = kube_plan(state, auth, env, &client, &new_yaml, &namespace).await?;
+    crane_kube::apply::apply(&client, &objects, &resolved, &s.name).await.map_err(apply_err)?;
+    if p.prune {
+        // Delete objects the previous manifest had and the new one does not.
+        if let Ok(old) = crane_kube::apply::parse(&old_yaml) {
+            let gone: Vec<ManifestObject> = old
+                .into_iter()
+                .filter(|o| {
+                    !objects.iter().any(|n| {
+                        n.target.kind == o.target.kind
+                            && n.target.name == o.target.name
+                            && n.target.api_version == o.target.api_version
+                    })
+                })
+                .collect();
+            if !gone.is_empty() {
+                let r = crane_kube::apply::resolve(&client, &gone, &namespace).await.map_err(apply_err)?;
+                crane_kube::apply::delete(&client, &gone, &r).await.map_err(apply_err)?;
+            }
+        }
+    }
+    tokio::fs::write(dir(state, s.id).join(MANIFEST), &new_yaml).await.map_err(ApiError::internal)?;
+    state.store().update_stack_env(s.id, &[], &auth.user.username).await?;
+    state.store().set_stack_status(s.id, status::ACTIVE, "").await?;
+    Ok(())
+}
+
+async fn kube_delete(state: &AppState, auth: &Auth, s: &StackRecord, env: &Environment) -> ApiResult<()> {
+    let namespace = s.namespace.clone().unwrap_or_else(|| "default".into());
+    let client = kube_client(state, env).await?;
+    let yaml = stored_manifest(state, s).await?;
+    let (objects, resolved) = kube_plan(state, auth, env, &client, &yaml, &namespace).await?;
+    crane_kube::apply::delete(&client, &objects, &resolved).await.map_err(apply_err)
 }
 
 #[cfg(test)]

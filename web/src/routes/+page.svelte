@@ -2,6 +2,9 @@
 	import { onMount } from 'svelte';
 	import { api, type ApiResult } from '#lib/api/client.ts';
 	import type { Status, SystemInfo } from '#lib/api/types.ts';
+	import Badge from '#lib/components/Badge.svelte';
+	import { envs } from '#lib/stores/environments.svelte.ts';
+	import { envFamily, envStatus, kindLabel } from '#lib/stores/environments.ts';
 
 	let status = $state<ApiResult<Status> | null>(null);
 	let info = $state<ApiResult<SystemInfo> | null>(null);
@@ -77,6 +80,26 @@
 		{/if}
 	</article>
 	<article class="card">
+		<h2>Environments</h2>
+		{#if envs.list.length === 0}
+			<p class="muted">{envs.loaded ? 'None yet.' : 'Loading…'} <a href="/environments">Manage environments</a></p>
+		{:else}
+			<ul class="envs">
+				{#each envs.list as env (env.id)}
+					{@const status = envStatus(envs.endpoints[env.id])}
+					<li>
+						<a
+							href={envFamily(env.kind) === 'kubernetes' ? '/kubernetes/pods' : '/docker/containers'}
+							onclick={() => envs.select(env.id)}>{env.name}</a
+						>
+						<span class="muted">{kindLabel(env.kind)}</span>
+						<Badge tone={status === 'up' ? 'ok' : status === 'down' ? 'danger' : 'muted'}>{status}</Badge>
+					</li>
+				{/each}
+			</ul>
+		{/if}
+	</article>
+	<article class="card">
 		<h2>Get started</h2>
 		<p class="muted">Press <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd> to jump anywhere, or <kbd>?</kbd> for all shortcuts.</p>
 	</article>
@@ -104,6 +127,22 @@
 	dd {
 		margin: 0;
 		overflow-wrap: anywhere;
+	}
+	.envs {
+		display: grid;
+		gap: 6px;
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+	.envs li {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.envs .muted {
+		flex: 1;
+		font-size: 12.5px;
 	}
 	.offline {
 		display: flex;

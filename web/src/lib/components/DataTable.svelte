@@ -98,7 +98,8 @@
 		<!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
 		<div class="body" role="rowgroup" bind:this={scrollEl} tabindex="0" onkeydown={onBodyKeydown} aria-label="{label} rows (use arrow keys)">
 			<div class="spacer" style:height="{$virtualizer.getTotalSize()}px">
-				{#each $virtualizer.getVirtualItems() as item (key(view[item.index]!))}
+				<!-- The virtualizer's count catches up after render: skip indices past a shrunken view. -->
+				{#each $virtualizer.getVirtualItems().filter((i) => i.index < view.length) as item (key(view[item.index]!))}
 					{@const row = view[item.index]!}
 					<div
 						class="row"

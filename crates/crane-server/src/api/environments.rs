@@ -458,3 +458,37 @@ pub async fn put_namespace_access(
     state.store().set_namespace_access(env.id, &ns, &body).await?;
     Ok(Json(state.store().namespace_access(env.id, &ns).await?))
 }
+
+/// `POST /api/crane/environments/{id}/nodes/{node}/{action}` with action `cordon`,
+/// `uncordon` or `drain` (needs `environment.manage`). Drain returns the eviction report.
+pub async fn node_action(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, node, action)): Path<(i64, String, String)>,
+) -> ApiResult<Json<crane_kube::nodes::DrainReport>> {
+    let env = state.store().environment(id).await?;
+    if !env.kind.is_kubernetes() {
+        return Err(ApiError::bad_request("Not a Kubernetes environment"));
+    }
+    if !access(&state, &auth, &env).await?.allows(crane_core::rbac::Permission::EnvironmentManage) {
+        return Err(ApiError::forbidden("Missing permission environment.manage"));
+    }
+    if !crane_kube::exec::valid_name(&node, 253) {
+        return Err(ApiError::bad_request("Invalid node name"));
+    }
+    let client = state.kube_client(&env).await.map_err(|e| {
+        ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Kubernetes environment", e.to_string())
+    })?;
+    let kube_err = |e: crane_kube::nodes::NodeError| {
+        ApiError::new(StatusCode::BAD_GATEWAY, "Node operation failed", e.to_string())
+    };
+    let report = match action.as_str() {
+        "cordon" | "uncordon" => {
+            crane_kube::nodes::set_unschedulable(&client, &node, action == "cordon").await.map_err(kube_err)?;
+            Default::default()
+        }
+        "drain" => crane_kube::nodes::drain(&client, &node).await.map_err(kube_err)?,
+        _ => return Err(ApiError::bad_request("Unknown node action")),
+    };
+    Ok(Json(report))
+}

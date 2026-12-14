@@ -1,7 +1,7 @@
 import * as Comlink from 'comlink';
 import type { LogWorkerApi } from './logs.worker';
 
-export type { SearchQuery, SearchResult, WindowLines } from './logs.worker';
+export type { Framing, SearchQuery, SearchResult, WindowLines } from './logs.worker';
 
 export interface LogWorker {
 	api: Comlink.Remote<LogWorkerApi>;
@@ -16,7 +16,7 @@ export async function startLogWorker(maxLines = 1_000_000): Promise<LogWorker> {
 	return {
 		api,
 		terminate() {
-			api[Comlink.releaseProxy]();
+			// Terminating frees the worker and its WASM memory; no RELEASE round trip needed.
 			worker.terminate();
 		}
 	};

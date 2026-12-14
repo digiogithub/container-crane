@@ -2,6 +2,9 @@ import { defineConfig } from 'vitest/config';
 import adapter from '@sveltejs/adapter-static';
 import { withPwa } from '@vite-pwa/sveltekit';
 
+/** Reads an environment variable without depending on Node's type definitions. */
+const env = (name: string): string | undefined => (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env[name];
+
 /** Theme colours shared by the manifest and `app.html` (keep in sync with `src/app.css`). */
 const THEME_COLOR = '#0f766e';
 const BACKGROUND_COLOR = '#0b1220';
@@ -71,7 +74,8 @@ export default defineConfig({
 	],
 	server: {
 		proxy: {
-			'/api': { target: 'http://127.0.0.1:9000', ws: true }
+			// Override with CRANE_API_URL=http://127.0.0.1:9100 pnpm dev to use another server.
+			'/api': { target: env('CRANE_API_URL') ?? 'http://127.0.0.1:9000', ws: true }
 		}
 	},
 	worker: { format: 'es' },
