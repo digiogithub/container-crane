@@ -30,7 +30,11 @@ data compatibility to replace an existing Portainer installation in place.
 > - Docker Swarm: services, tasks, configs, secrets and Swarm stacks; Helm repositories and
 >   releases (install, upgrade, rollback) in the UI.
 >
-> Not yet: Edge agents. See `docs/api-coverage.md` for the compatible API and `docs/roadmap.md`.
+> - Edge agents: environments behind NAT or firewalls; the existing edge agent polls the
+>   server and opens a reverse tunnel only when needed (Docker verified with the real agent).
+>
+> Not yet: edge stacks, edge jobs, edge groups and automatic onboarding with a global key.
+> See `docs/api-coverage.md` for the compatible API and `docs/roadmap.md`.
 
 ## Highlights (planned)
 
@@ -107,8 +111,10 @@ from any other peer is ignored, so it cannot be spoofed to dodge the login rate 
 Edge agents (environments behind NAT or firewalls) poll the API and open a reverse
 tunnel to `--tunnel-addr` (default `0.0.0.0:8000`; `--tunnel-disabled` turns it off);
 `--edge-checkin-interval` sets their poll interval and `--edge-tunnel-idle` closes a
-tunnel unused for that many seconds. Add an edge environment from the Environments page:
-it shows the edge key and the `docker run` command for the agent.
+tunnel unused for that many seconds (idle means no traffic, so a console left silent
+longer than that loses its tunnel). Add an edge environment from the Environments page:
+it shows the edge ID, the edge key and the `docker run` command for the agent. Expose the
+tunnel port only to the networks your agents come from.
 
 Replacing an existing installation: stop it, then start container-crane with
 `--import-portainer <its data directory>` (plus `--import-key-file` for an encrypted
