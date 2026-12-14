@@ -433,3 +433,52 @@ async fn failed_stack_deployment_is_notified() {
     assert_eq!(list[0]["environmentId"], env);
     assert_eq!(list[0]["link"], format!("/stacks/{}", stack["Id"]));
 }
+
+/// Calls an MCP tool over `/mcp` as `jwt`; returns the text of its result.
+async fn mcp_tool(t: &T, jwt: &str, name: &str, args: Value) -> String {
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+    let req = Request::post("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::HOST, "crane.example.com")
+        .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let res = t.router.clone().oneshot(req).await.unwrap();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let v = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            .find(|m| m.get("id").is_some())
+            .unwrap_or(Value::String(text.clone()))
+    });
+    assert_ne!(v["result"]["isError"], true, "{v}");
+    v["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned()
+}
+
+#[tokio::test]
+async fn mcp_lists_the_callers_notifications_without_reading_them() {
+    let t = setup().await;
+    let (e1, e2) = (t.env("one", "unix:///nonexistent/a.sock").await, t.env("two", "unix:///nonexistent/b.sock").await);
+    t.notify(NotificationLevel::Error, Some(e1), "one is down").await;
+    t.notify(NotificationLevel::Info, Some(e1), "one is up").await;
+    t.notify(NotificationLevel::Error, Some(e2), "two is down").await;
+    let ana = t.user("ana", &[e1]).await;
+
+    let parse = |s: String| -> Vec<Value> { serde_json::from_str(&s).unwrap() };
+    let all = parse(mcp_tool(&t, &ana, "list_notifications", json!({})).await);
+    let titles: Vec<&str> = all.iter().map(|n| n["title"].as_str().unwrap()).collect();
+    assert_eq!(titles, ["one is up", "one is down"], "only environments the caller can access");
+    assert_eq!(all[0]["environment"], "one");
+    assert!(all[0]["time"].as_str().is_some_and(|t| t.ends_with('Z')), "{:?}", all[0]);
+
+    let errors = parse(mcp_tool(&t, &ana, "list_notifications", json!({"min_level": "error", "limit": 5})).await);
+    assert_eq!(errors.len(), 1);
+    assert_eq!(t.unread(&ana).await, 2, "listing through MCP does not mark them read");
+    let (s, _) =
+        call(&t.router, Method::POST, "/api/crane/notifications/read", &ana, Some(json!({"upTo": i64::MAX}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert!(parse(mcp_tool(&t, &ana, "list_notifications", json!({"unread_only": true})).await).is_empty());
+}

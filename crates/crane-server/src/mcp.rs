@@ -305,6 +305,21 @@ const TOOLS: &[Def] = &[
         destructive: false,
     },
     Def {
+        name: "list_notifications",
+        description: "Recent events you can see (environments going down or coming back, failed stack \
+                      deployments and auto-updates, failed backups), newest first. Does not mark them read.",
+        schema: || {
+            obj(
+                json!({"unread_only": {"type": "boolean", "description": "Only events you have not read in the UI"},
+                    "min_level": {"type": "string", "enum": ["info", "warning", "error"], "description": "Lowest level to include"},
+                    "limit": {"type": "integer", "description": "How many (default 50, max 200)"}}),
+                &[],
+            )
+        },
+        write: false,
+        destructive: false,
+    },
+    Def {
         name: "environment_status",
         description: "Latest status snapshot of one environment (counts of containers, images, volumes, nodes...).",
         schema: || obj(json!({"environment_id": p_env()}), &["environment_id"]),
@@ -615,6 +630,7 @@ impl CraneMcp {
         match name {
             "list_environments" => self.list_environments(c).await,
             "environment_status" => self.environment_status(c, a).await,
+            "list_notifications" => self.list_notifications(c, a).await,
             "list_containers" => self.list_containers(c, a).await,
             "inspect_container" => self.inspect_container(c, a).await,
             "container_logs" => self.container_logs(c, a).await,
@@ -718,6 +734,36 @@ impl CraneMcp {
                     .collect()
             })
             .unwrap_or_default();
+        Ok(pretty(&Value::Array(out)))
+    }
+
+    async fn list_notifications(&self, c: &Caller, a: &Args) -> ToolResult {
+        let limit = a.opt_int("limit").unwrap_or(50).clamp(1, 200);
+        let mut path = format!("/api/crane/notifications?limit={limit}");
+        if a.bool("unread_only", false) {
+            path.push_str("&unread=true");
+        }
+        if let Some(l) = a.opt_str("min_level") {
+            if !["info", "warning", "error"].contains(&l.as_str()) {
+                return Err(ToolError(format!("unknown level {l}")));
+            }
+            path.push_str(&format!("&level={l}"));
+        }
+        let v = self.get(c, &path).await?;
+        let out: Vec<Value> = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|n| {
+                let time = n["time"]
+                    .as_i64()
+                    .and_then(|t| time::OffsetDateTime::from_unix_timestamp(t).ok())
+                    .and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok());
+                json!({"id": n["id"], "time": time, "level": n["level"], "kind": n["kind"], "title": n["title"],
+                    "message": n["message"], "environment_id": n["environmentId"],
+                    "environment": n["environmentName"], "read": n["read"]})
+            })
+            .collect();
         Ok(pretty(&Value::Array(out)))
     }
 

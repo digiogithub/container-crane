@@ -155,7 +155,8 @@ resources you can see, and every change it makes is in the activity log, marked
 `(mcp)`. Tools cover environments and their status, containers (list, inspect,
 logs, stats, start/stop/restart, remove), Swarm services (list, logs, update,
 scale), stacks (list, file, start/stop/redeploy) and Kubernetes (pods, logs,
-workloads, events, Helm releases, scale, rolling restart, pod delete).
+workloads, events, Helm releases, scale, rolling restart, pod delete), plus the
+notifications you can see (listing them does not mark them read).
 Management tools (the ones that change something) are off for everyone until an
 administrator grants them to a role (all administrators / all standard users), a team
 or a single user; the user's own permissions still apply to every change.
