@@ -9,22 +9,18 @@ use http_body_util::BodyExt;
 use serde_json::Value;
 use tower::ServiceExt;
 
-fn app() -> axum::Router {
+async fn app() -> axum::Router {
     let config = Config::parse_from(["container-crane", "--compat-version", "2.45.0"]);
-    crane_server::api::router(AppState::new(config, "test-instance".into()))
+    let store = crane_store::Store::in_memory().await.unwrap();
+    let secrets = crane_store::crypto::SecretBox::new(&[0u8; 32]).unwrap();
+    crane_server::api::router(AppState::new(config, store, secrets, "test-instance".into()))
 }
 
 async fn get_json(path: &str) -> (StatusCode, Value) {
-    let res = app()
-        .oneshot(Request::get(path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
+    let res = app().await.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
     let status = res.status();
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (
-        status,
-        serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-    )
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
 }
 
 #[tokio::test]

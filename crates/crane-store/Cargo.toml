@@ -1,9 +1,21 @@
 [package]
 name = "crane-store"
-description = "Persistence layer (embedded database, migrations, repositories)."
+description = "Persistence layer (embedded SQLite database, migrations, repositories, secret encryption)."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+crane-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+sqlx = { version = "0.9", default-features = false, features = ["sqlite", "runtime-tokio", "macros", "migrate"] }
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile = "3"

@@ -45,14 +45,8 @@ mod tests {
 
     #[test]
     fn status_uses_compatible_field_names() {
-        let s = Status {
-            version: "2.45.0".into(),
-            instance_id: "abc".into(),
-        };
-        assert_eq!(
-            serde_json::to_value(&s).unwrap(),
-            json!({"Version": "2.45.0", "InstanceID": "abc"})
-        );
+        let s = Status { version: "2.45.0".into(), instance_id: "abc".into() };
+        assert_eq!(serde_json::to_value(&s).unwrap(), json!({"Version": "2.45.0", "InstanceID": "abc"}));
     }
 
     #[test]

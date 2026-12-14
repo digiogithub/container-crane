@@ -23,6 +23,11 @@ pub struct Config {
     #[arg(long, env = "CRANE_DATA", default_value = "/data")]
     pub data: PathBuf,
 
+    /// Key file used to encrypt secrets at rest (32 raw bytes). Default:
+    /// `<data>/secret.key`, created on first start.
+    #[arg(long, env = "CRANE_SECRET_KEY_FILE")]
+    pub secret_key_file: Option<PathBuf>,
+
     /// HTTP listen address.
     #[arg(long, env = "CRANE_BIND", default_value = "0.0.0.0:9000")]
     pub bind: SocketAddr,
@@ -63,13 +68,7 @@ mod tests {
 
     #[test]
     fn flags_override_defaults() {
-        let c = Config::parse_from([
-            "container-crane",
-            "--data",
-            "/tmp/x",
-            "--bind",
-            "127.0.0.1:8080",
-        ]);
+        let c = Config::parse_from(["container-crane", "--data", "/tmp/x", "--bind", "127.0.0.1:8080"]);
         assert_eq!(c.data, PathBuf::from("/tmp/x"));
         assert_eq!(c.bind.to_string(), "127.0.0.1:8080");
     }
