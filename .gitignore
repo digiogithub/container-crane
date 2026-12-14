@@ -1,0 +1,13 @@
+/target/
+**/node_modules/
+/web/dist/
+/web/src/wasm/pkg/
+*.db
+*.db-wal
+*.db-shm
+/.pando/
+/data/
+.env
+*.log
+/.pando.toml
+/.pando.toml.*

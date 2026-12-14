@@ -1,0 +1,9 @@
+[package]
+name = "crane-core"
+description = "Domain model: environments, stacks, users, teams, roles, RBAC policy evaluation."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

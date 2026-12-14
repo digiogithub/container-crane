@@ -1,0 +1,46 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = [
+  "crates/crane-server",
+  "crates/crane-core",
+  "crates/crane-store",
+  "crates/crane-docker",
+  "crates/crane-kube",
+  "crates/crane-auth",
+  "crates/crane-compat",
+  "crates/crane-migrate",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://example.invalid/container-crane"
+rust-version = "1.90"
+
+[workspace.dependencies]
+crane-core = { path = "crates/crane-core" }
+crane-store = { path = "crates/crane-store" }
+crane-docker = { path = "crates/crane-docker" }
+crane-kube = { path = "crates/crane-kube" }
+crane-auth = { path = "crates/crane-auth" }
+crane-compat = { path = "crates/crane-compat" }
+crane-migrate = { path = "crates/crane-migrate" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.release-wasm]
+inherits = "release"
+opt-level = "z"
+panic = "abort"

@@ -1,0 +1,9 @@
+[package]
+name = "crane-store"
+description = "Persistence layer (embedded database, migrations, repositories)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

@@ -1,0 +1,9 @@
+[package]
+name = "crane-auth"
+description = "Authentication: local passwords, JWT sessions, API keys, GitHub and Google OIDC/OAuth2 with email allow-list."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

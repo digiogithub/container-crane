@@ -1,0 +1,9 @@
+[package]
+name = "crane-migrate"
+description = "Importer for an existing Portainer data store (BoltDB portainer.db) and API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

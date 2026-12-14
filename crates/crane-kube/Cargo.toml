@@ -1,0 +1,9 @@
+[package]
+name = "crane-kube"
+description = "Kubernetes adapter (kube-rs): resources, Helm, kubectl shell, API proxy."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

@@ -1,0 +1,9 @@
+[package]
+name = "crane-compat"
+description = "Portainer-compatible REST API layer: DTOs, enums and route mapping."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

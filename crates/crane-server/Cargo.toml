@@ -1,0 +1,13 @@
+[package]
+name = "crane-server"
+description = "The container-crane server binary: HTTP API, websocket streams and embedded web UI."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "container-crane"
+path = "src/main.rs"
+
+[dependencies]
