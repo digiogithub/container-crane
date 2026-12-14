@@ -13,6 +13,12 @@ render --set ingress.host=crane.example.com --set 'ingress.tls[0].secretName=cra
 render --set importPortainer.enabled=true --set importPortainer.existingClaim=old --set importPortainer.secretName=pk
 helm template t "$CHART" --set importPortainer.enabled=true --set importPortainer.existingClaim=old | grep -q -- "--import-portainer=/import"
 helm template t "$CHART" | grep -q -- "--trusted-proxies=10.42.0.0/16"
+render --set agent.enabled=true --set agent.secretName=crane-agent
+render --set server.enabled=false --set agent.enabled=true --set agent.service.type=ClusterIP
+helm template t "$CHART" --set agent.enabled=true --set agent.secretName=s | grep -q "name: AGENT_SECRET"
+helm template t "$CHART" --set agent.enabled=true | grep -q "nodePort: 30778"
+# Agent only: no server objects.
+! helm template t "$CHART" --set server.enabled=false --set agent.enabled=true | grep -q "name: container-crane$"
 # NodePort values must appear when requested.
 helm template t "$CHART" --set service.type=NodePort | grep -q 'nodePort: 30777'
 echo "chart OK"

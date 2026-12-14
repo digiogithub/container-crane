@@ -46,7 +46,7 @@ repository (zlib, `develop`, 2.45.0):
    features the reference agent cannot provide (e.g. native metrics streaming, a richer
    file browser, mTLS with rotation, a documented protocol). It would speak a documented
    protocol: outbound mTLS websocket/HTTP2 to the server (no inbound port), multiplexed
-   streams. The Helm chart's optional DaemonSet installs whichever agent the user picks.
+   streams. The Helm chart's optional agent (ADR 0011) installs whichever agent the user picks.
 
 ## Alternatives
 

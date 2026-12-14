@@ -27,7 +27,13 @@ from the reference product should need only an image change plus, at most, a few
 - `Service` ClusterIP (optionally NodePort 30777/30779 to mirror the reference chart),
   `Ingress` with `ingressClassName: traefik` enabled by default, TLS optional
   (cert-manager annotations configurable).
-- Optional `agent` DaemonSet (ADR 0010) disabled by default.
+- Optional `agent` (ADR 0010) disabled by default. Amended 2026-12-14 (CRANE-US-0061):
+  the reference Kubernetes agent runs as a single-replica Deployment (it reaches every
+  node through the API, so a DaemonSet is not needed), with a cluster-admin
+  ServiceAccount, a NodePort Service (30778) and a headless Service for peer discovery;
+  `agent.secretName` sets `AGENT_SECRET`. `server.enabled=false` installs only the agent
+  on clusters another instance manages. Verified with `helm install` on k3s and the
+  `kube_agent` contract test, with and without the shared secret.
 - Values for admin password secret, OAuth secrets (existingSecret), resources, image,
   extra env, `importPortainer` (point at an existing PVC to import from).
 - `helm lint` + `helm template` snapshot tests in CI; install test on k3d locally.

@@ -102,6 +102,11 @@ Other installs:
 - Compose on a Docker host: `deploy/compose/` (see its README).
 - Kubernetes (k3s by default): `helm install crane charts/container-crane`
   (values documented in `charts/container-crane/values.yaml`).
+- A remote cluster managed through the standard agent: install only the agent with
+  `helm install crane-agent charts/container-crane -n crane-agent --create-namespace
+  --set server.enabled=false --set agent.enabled=true --set agent.secretName=<secret>`
+  (the secret's `agentSecret` key is also given to the server as `AGENT_SECRET`), then
+  add `<node-ip>:30778` as an agent environment.
 
 Development: `cd web && pnpm dev` serves the UI with `/api` proxied to
 `127.0.0.1:9000`. Checks run through Sluice gates (`fmt`, `clippy`, `test`,

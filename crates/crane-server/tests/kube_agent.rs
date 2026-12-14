@@ -13,6 +13,10 @@
 //! docker save <agent image> | docker exec -i k3s ctr images import -
 //! docker save busybox:latest | docker exec -i k3s ctr images import -
 //! kubectl apply -f <manifest: namespace, ServiceAccount, ClusterRoleBinding, Deployment, NodePort 30779>
+//! # or, with the chart (node port 30778): helm install crane charts/container-crane -n crane-agent \
+//! #   --create-namespace --set server.enabled=false --set agent.enabled=true [--set agent.secretName=s]
+//! # with a shared secret, also export AGENT_SECRET for the test (the agent then accepts
+//! # every run's new key; without it the agent pins the first key: restart it between runs)
 //! CRANE_TEST_KUBE_AGENT=127.0.0.1:16473 cargo test -p crane-server --test kube_agent -- --ignored
 //! ```
 //!
@@ -118,7 +122,7 @@ async fn kubernetes_through_a_real_agent() {
     // Raw proxy and compatible helpers.
     let (st, v) = s.req(M::GET, &raw("/api/v1/namespaces"), None).await;
     assert_eq!(st, 200, "{v}");
-    assert!(v["items"].as_array().unwrap().iter().any(|n| n["metadata"]["name"] == "portainer"), "{v}");
+    assert!(v["items"].as_array().unwrap().iter().any(|n| n["metadata"]["name"] == "kube-system"), "{v}");
     let (st, v) = s.req(M::GET, &k("/version"), None).await;
     assert_eq!(st, 200, "{v}");
     assert!(v["gitVersion"].as_str().unwrap().starts_with('v'), "{v}");

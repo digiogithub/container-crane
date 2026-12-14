@@ -1,3 +1,4 @@
+{{- if .Values.server.enabled }}
 container-crane {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
 
 {{- if .Values.ingress.enabled }}
@@ -9,4 +10,12 @@ Port-forward: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "c
 {{- if not .Values.admin.existingSecret }}
 Create the first administrator within 5 minutes using the setup token from the log:
   kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "crane.fullname" . }} | grep setup_token
+{{- end }}
+{{- end }}
+{{- if .Values.agent.enabled }}
+
+Agent: {{ include "crane.fullname" . }}-agent in namespace {{ .Release.Namespace }}, port 9001
+{{- if eq .Values.agent.service.type "NodePort" }} (node port {{ .Values.agent.service.nodePort }}){{ end }}.
+Add it from the managing container-crane as an agent environment: <node-ip>:{{ if eq .Values.agent.service.type "NodePort" }}{{ .Values.agent.service.nodePort }}{{ else }}9001{{ end }}.
+The agent trusts the first server that connects unless agent.secretName is set.
 {{- end }}

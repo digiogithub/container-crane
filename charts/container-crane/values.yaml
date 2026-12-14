@@ -82,9 +82,29 @@ importPortainer:
   secretName: ""   # secret holding the source encryption key file (portainer.edb only)
   secretKey: portainer
 
-# Optional agent DaemonSet (ADR 0010); disabled until the agent milestone.
+# The container-crane server. Set to false to install only the agent below on a cluster
+# that another container-crane instance manages.
+server:
+  enabled: true
+
+# Optional standard agent (ADR 0010) so a remote container-crane manages this cluster
+# through it (Kubernetes environment "agent"). Runs the reference agent image, which
+# needs cluster-admin. Set agent.secretName (key agent.secretKey) to a shared secret, also
+# given to the server as AGENT_SECRET; without it the agent trusts the first server that
+# connects.
 agent:
   enabled: false
+  image:
+    repository: portainer/agent
+    tag: "2.27.9"
+    pullPolicy: IfNotPresent
+  secretName: ""
+  secretKey: agentSecret
+  logLevel: INFO
+  service:
+    type: NodePort
+    nodePort: 30778
+  resources: {}
 
 resources:
   requests:
