@@ -12,6 +12,7 @@ mod environments;
 pub mod error;
 mod groups;
 mod helm;
+mod kube_compat;
 mod kubeconfig;
 mod ownership;
 mod registries;
@@ -159,6 +160,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/crane/sso/identities", get(sso::list_identities).post(sso::add_identity))
         .route("/api/crane/sso/identities/{id}", delete(sso::delete_identity))
         .route("/api/crane/system/info", get(system::info))
+        .merge(kube_compat::routes())
         .fallback(system::not_found)
         .layer(axum::middleware::from_fn_with_state(state.clone(), activity::record))
         .layer(TraceLayer::new_for_http())

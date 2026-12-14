@@ -14,22 +14,29 @@ pub const OPAQUE_KEYS: &[&str] = &["labels", "annotations", "values", "options",
 
 /// Parses a JSON body case-insensitively into `T`.
 pub fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, serde_json::Error> {
-    let v: Value = serde_json::from_slice(body)?;
-    serde_json::from_value(fold(v))
+    parse_with(body, &[])
 }
 
-fn fold(v: Value) -> Value {
+/// Like [`parse`], with `extra` keys (lowercase) whose object values are also kept
+/// untouched (for example `data` and `selector` of Kubernetes payloads).
+pub fn parse_with<T: DeserializeOwned>(body: &[u8], extra: &[&str]) -> Result<T, serde_json::Error> {
+    let v: Value = serde_json::from_slice(body)?;
+    serde_json::from_value(fold(v, extra))
+}
+
+fn fold(v: Value, extra: &[&str]) -> Value {
     match v {
         Value::Object(m) => {
             let mut out = Map::with_capacity(m.len());
             for (k, v) in m {
                 let lk = k.to_lowercase();
-                let v = if OPAQUE_KEYS.contains(&lk.as_str()) { v } else { fold(v) };
+                let opaque = OPAQUE_KEYS.contains(&lk.as_str()) || extra.contains(&lk.as_str());
+                let v = if opaque { v } else { fold(v, extra) };
                 out.insert(lk, v);
             }
             Value::Object(out)
         }
-        Value::Array(a) => Value::Array(a.into_iter().map(fold).collect()),
+        Value::Array(a) => Value::Array(a.into_iter().map(|v| fold(v, extra)).collect()),
         other => other,
     }
 }
@@ -68,5 +75,17 @@ mod tests {
         let s: StackCreate =
             parse(br#"{"name":"a","stackFileContent":"b","Labels":{"Com.Example.Owner":"Ana"}}"#).unwrap();
         assert_eq!(s.labels.get("Com.Example.Owner").map(String::as_str), Some("Ana"));
+    }
+
+    #[test]
+    fn extra_opaque_keys() {
+        #[derive(Deserialize)]
+        struct W {
+            data: std::collections::BTreeMap<String, String>,
+        }
+        let w: W = parse_with(br#"{"Data":{"Key.Upper":"v"}}"#, &["data"]).unwrap();
+        assert!(w.data.contains_key("Key.Upper"));
+        let w: W = parse(br#"{"Data":{"Key.Upper":"v"}}"#).unwrap();
+        assert!(w.data.contains_key("key.upper"));
     }
 }
