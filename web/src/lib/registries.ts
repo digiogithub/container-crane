@@ -6,6 +6,11 @@ export interface RegistryTypeInfo {
 	label: string;
 	/** Address the server uses when the URL is left empty. */
 	defaultUrl?: string;
+	/** Example address shown as a hint. */
+	example?: string;
+	/** Labels of the credential fields when they are not a username and password. */
+	userLabel?: string;
+	secretLabel?: string;
 }
 
 export const REGISTRY_TYPES: RegistryTypeInfo[] = [
@@ -15,7 +20,13 @@ export const REGISTRY_TYPES: RegistryTypeInfo[] = [
 	{ type: 4, label: 'GitLab' },
 	{ type: 1, label: 'Quay.io', defaultUrl: 'quay.io' },
 	{ type: 2, label: 'Azure' },
-	{ type: 7, label: 'AWS ECR' },
+	{
+		type: 7,
+		label: 'AWS ECR',
+		example: '123456789012.dkr.ecr.eu-west-1.amazonaws.com',
+		userLabel: 'Access key ID',
+		secretLabel: 'Secret access key'
+	},
 	{ type: 5, label: 'ProGet' }
 ];
 
@@ -51,7 +62,9 @@ export function registryProblem(f: RegistryForm, creating: boolean, hadPassword 
 	const info = REGISTRY_TYPES.find((t) => t.type === f.type);
 	if (!url && !info?.defaultUrl) return 'Enter the registry address, e.g. registry.example.com:5000.';
 	if (/\s/.test(url)) return 'The address cannot contain spaces.';
-	if (f.auth && !f.username.trim()) return 'Enter the username.';
+	if (f.type === 7 && !/\.dkr\.ecr\.[a-z0-9-]+\.amazonaws\.com(\.cn)?(:\d+)?\/?$/i.test(url.replace(/^https?:\/\//i, ''))) return 'An ECR address looks like 123456789012.dkr.ecr.eu-west-1.amazonaws.com.';
+	if (f.type === 7 && !f.auth) return 'ECR needs an access key: turn on authentication.';
+	if (f.auth && !f.username.trim()) return f.type === 7 ? 'Enter the access key ID.' : 'Enter the username.';
 	if (f.auth && !f.password && (creating || !hadPassword)) return 'Enter the password or access token.';
 	return null;
 }

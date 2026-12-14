@@ -216,7 +216,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/crane/registries/{id}/catalog?last=&n=` | ✅ | native; administrators; one page of `/v2/_catalog` → `{repositories, next}` (`next` from the `Link` header); registries that do not list (Docker Hub) → 409, open by name | `registry_browse.rs::browse_tags_manifests_and_delete` |
 | GET | `/api/crane/registries/{id}/tags?repository=` | ✅ | native; administrators; follows `Link` pages (up to 20 × 1000) → `{repository, tags, truncated}` | `registry_browse.rs::browse_tags_manifests_and_delete` |
 | GET/DELETE | `/api/crane/registries/{id}/manifest?repository=&reference=` | ✅ | native; administrators; GET: digest, media type, `index` platforms (attestations skipped) or `image` created/platform/layers from the config blob; DELETE resolves the tag's digest and deletes the manifest (every tag sharing it goes); 409 when the registry refuses deletes. Basic and Bearer challenges answered per scope with the stored credentials | `registry_browse.rs::browse_tags_manifests_and_delete` |
-| * | ECR token exchange | ⬜ M4 | | |
+| — | ECR registries (type 7) | ✅ | `Username`/`Password` are an access key pair; the server calls `GetAuthorizationToken` (SigV4, region from `<account>.dkr.ecr.<region>.amazonaws.com`) and uses the 12 h token for pulls, compose, browsing and `/api/registries/ping`; cached per registry until 5 min before expiry, forgotten on update/delete; a failing exchange skips that registry instead of failing every pull | `ecr.rs::ecr_access_keys_become_cached_registry_tokens` |
 
 ## Data import (not an endpoint)
 

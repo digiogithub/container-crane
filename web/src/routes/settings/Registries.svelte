@@ -96,17 +96,20 @@
 			</select>
 		</label>
 		<label
-			>Address <span class="hint">{typeInfo?.defaultUrl ? `Leave empty for ${typeInfo.defaultUrl}.` : 'Host and optional port, e.g. registry.example.com:5000.'}</span>
-			<input class="input mono" bind:value={form.url} placeholder={typeInfo?.defaultUrl ?? 'registry.example.com'} />
+			>Address <span class="hint"
+				>{typeInfo?.defaultUrl ? `Leave empty for ${typeInfo.defaultUrl}.` : typeInfo?.example ? `e.g. ${typeInfo.example}` : 'Host and optional port, e.g. registry.example.com:5000.'}</span
+			>
+			<input class="input mono" bind:value={form.url} placeholder={typeInfo?.defaultUrl ?? typeInfo?.example ?? 'registry.example.com'} />
 		</label>
 		<label class="inline"><input type="checkbox" bind:checked={form.auth} /> Authentication</label>
 		{#if form.auth}
-			<label>Username <input class="input" autocomplete="off" bind:value={form.username} /></label>
+			<label>{typeInfo?.userLabel ?? 'Username'} <input class="input" autocomplete="off" bind:value={form.username} /></label>
 			<label
-				>Password or access token
+				>{typeInfo?.secretLabel ?? 'Password or access token'}
 				{#if editing?.Authentication}<span class="hint">Leave empty to keep the stored password.</span>{/if}
 				<input class="input" type="password" autocomplete="new-password" bind:value={form.password} />
 			</label>
+			{#if form.type === 7}<p class="hint">The server exchanges the key for a 12-hour registry token and renews it; the key needs <code>ecr:GetAuthorizationToken</code> and pull rights.</p>{/if}
 		{/if}
 		{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
 		<div class="btn-row">

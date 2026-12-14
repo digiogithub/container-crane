@@ -8,6 +8,7 @@ pub mod backup_s3;
 pub mod client_ip;
 pub mod config;
 pub mod cron;
+pub mod ecr;
 pub mod git;
 pub mod helm;
 pub mod import;

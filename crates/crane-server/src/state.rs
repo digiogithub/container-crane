@@ -425,7 +425,11 @@ impl AppState {
     pub async fn registry_auths(&self) -> anyhow::Result<Vec<crane_docker::registry::RegistryAuth>> {
         let mut out = Vec::new();
         for r in self.store().registries().await? {
-            out.extend(self.registry_auth(&r).await?);
+            match self.registry_auth(&r).await {
+                Ok(a) => out.extend(a),
+                // One registry whose token exchange fails must not block the others.
+                Err(e) => tracing::warn!(registry = r.id, error = %e, "registry credentials unavailable"),
+            }
         }
         Ok(out)
     }
@@ -436,6 +440,16 @@ impl AppState {
     ) -> anyhow::Result<Option<crane_docker::registry::RegistryAuth>> {
         let Some(sid) = r.password_secret else { return Ok(None) };
         let password = String::from_utf8(self.secrets().decrypt(&self.store().secret(sid).await?)?)?;
+        if r.kind == crane_compat::registries::registry_type::ECR {
+            // The stored pair is an access key: exchange it for a registry token.
+            let creds = crate::sigv4::Credentials { access_key_id: r.username.clone(), secret_access_key: password };
+            let t = crate::ecr::token(r.id, &r.url, &creds, self.config().ecr_endpoint.as_deref()).await?;
+            return Ok(Some(crane_docker::registry::RegistryAuth {
+                server: r.url.clone(),
+                username: t.username,
+                password: t.password,
+            }));
+        }
         Ok(Some(crane_docker::registry::RegistryAuth { server: r.url.clone(), username: r.username.clone(), password }))
     }
 

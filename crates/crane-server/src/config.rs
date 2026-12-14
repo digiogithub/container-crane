@@ -165,6 +165,10 @@ pub struct Config {
     #[arg(long, env = "AGENT_SECRET", hide_env_values = true)]
     pub agent_secret: Option<String>,
 
+    /// ECR API address instead of `https://api.ecr.<region>.amazonaws.com` (tests).
+    #[arg(long, env = "CRANE_ECR_ENDPOINT", hide = true)]
+    pub ecr_endpoint: Option<String>,
+
     /// Seconds between environment snapshots (0 disables the job).
     #[arg(long, env = "CRANE_SNAPSHOT_INTERVAL", default_value_t = 300)]
     pub snapshot_interval: u64,

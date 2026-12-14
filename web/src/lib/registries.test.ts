@@ -76,3 +76,12 @@ describe('registry browsing helpers', () => {
 		expect(imageReference('ghcr.io', 'org/app', 'sha256:abc')).toBe('ghcr.io/org/app@sha256:abc');
 	});
 });
+
+describe('ECR registries', () => {
+	it('needs an ECR address and an access key', () => {
+		const f = { ...registryForm(), name: 'ecr', type: 7 as const, url: 'registry.example.com', auth: true, username: 'AKIA', password: 'x' };
+		expect(registryProblem(f, true)).toMatch(/ECR address/);
+		expect(registryProblem({ ...f, url: '123456789012.dkr.ecr.eu-west-1.amazonaws.com' }, true)).toBeNull();
+		expect(registryProblem({ ...f, url: '123456789012.dkr.ecr.eu-west-1.amazonaws.com', auth: false }, true)).toMatch(/access key/);
+	});
+});

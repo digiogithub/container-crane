@@ -109,6 +109,7 @@ pub async fn update(
     let current = state.store().registry(id).await?;
     let (new, obsolete) = build(&state, parse_body(&body)?, Some(&current)).await?;
     let r = state.store().update_registry(id, new).await?;
+    crate::ecr::forget(id);
     if let Some(s) = obsolete {
         state.store().delete_secret(s).await?;
     }
@@ -120,6 +121,7 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     auth.require_admin()?;
     let current = state.store().registry(id).await?;
     state.store().delete_registry(id).await?;
+    crate::ecr::forget(id);
     if let Some(s) = current.password_secret {
         state.store().delete_secret(s).await?;
     }
@@ -258,6 +260,18 @@ pub async fn ping(State(state): State<AppState>, auth: Auth, body: Bytes) -> Api
         .danger_accept_invalid_certs(p.tlsskipverify)
         .build()
         .map_err(ApiError::internal)?;
+    let kind = p.kind.or(current.as_ref().map(|c| c.kind));
+    let (username, password) = if use_auth && kind == Some(registry_type::ECR) {
+        let creds = crate::sigv4::Credentials { access_key_id: username, secret_access_key: password };
+        let region = crate::ecr::region_of(&url)
+            .ok_or_else(|| ApiError::bad_request(crate::ecr::EcrError::Address.to_string()))?;
+        let t = crate::ecr::fetch(&region, &creds, state.config().ecr_endpoint.as_deref())
+            .await
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        (t.username, t.password)
+    } else {
+        (username, password)
+    };
     let creds = use_auth.then_some((username.as_str(), password.as_str()));
     ping_registry(&http, &url, creds).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -312,7 +326,10 @@ pub async fn auths_for(
 ) -> ApiResult<Vec<crane_docker::registry::RegistryAuth>> {
     let mut out = Vec::new();
     for r in usable(state, env, who).await? {
-        out.extend(state.registry_auth(&r).await.map_err(ApiError::internal)?);
+        match state.registry_auth(&r).await {
+            Ok(a) => out.extend(a),
+            Err(e) => tracing::warn!(registry = r.id, error = %e, "registry credentials unavailable"),
+        }
     }
     Ok(out)
 }
