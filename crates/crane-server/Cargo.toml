@@ -41,6 +41,7 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+url = "2"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
@@ -49,7 +50,6 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 tower.workspace = true
 http-body-util.workspace = true
 tempfile = "3"
-url = "2"
 tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", features = ["json"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

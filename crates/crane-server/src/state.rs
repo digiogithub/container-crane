@@ -242,6 +242,24 @@ impl AppState {
         &self.inner.http
     }
 
+    /// Decrypted credentials of every registry that has a password.
+    pub async fn registry_auths(&self) -> anyhow::Result<Vec<crane_docker::registry::RegistryAuth>> {
+        let mut out = Vec::new();
+        for r in self.store().registries().await? {
+            out.extend(self.registry_auth(&r).await?);
+        }
+        Ok(out)
+    }
+
+    pub async fn registry_auth(
+        &self,
+        r: &crane_store::RegistryRecord,
+    ) -> anyhow::Result<Option<crane_docker::registry::RegistryAuth>> {
+        let Some(sid) = r.password_secret else { return Ok(None) };
+        let password = String::from_utf8(self.secrets().decrypt(&self.store().secret(sid).await?)?)?;
+        Ok(Some(crane_docker::registry::RegistryAuth { server: r.url.clone(), username: r.username.clone(), password }))
+    }
+
     /// Public key presented to agents (hex DER).
     pub fn agent_public_key(&self) -> String {
         self.inner.agent.public_key_hex()

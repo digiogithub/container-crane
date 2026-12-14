@@ -103,6 +103,12 @@ impl BuiltinRole {
         matches!(self, BuiltinRole::StandardUser)
     }
 
+    /// Roles limited to the Kubernetes namespaces they were granted (plus `default`);
+    /// the others act on the whole environment.
+    pub fn namespace_scoped(self) -> bool {
+        matches!(self, BuiltinRole::StandardUser | BuiltinRole::ReadOnlyUser)
+    }
+
     pub fn permissions(self) -> BTreeSet<Permission> {
         use Permission::*;
         let p: &[Permission] = match self {
@@ -185,6 +191,8 @@ pub struct Access {
     pub permissions: BTreeSet<Permission>,
     /// True when every role granting access is subject to resource ownership.
     pub ownership_restricted: bool,
+    /// True when every role granting access is limited to granted namespaces.
+    pub namespace_restricted: bool,
 }
 
 impl Access {
@@ -200,7 +208,12 @@ impl Access {
 /// Computes the effective access of `principal` in `target` from `bindings`.
 pub fn effective_access(principal: &Principal, target: Target, bindings: &[RoleBinding]) -> Access {
     if principal.is_admin() {
-        return Access { admin: true, permissions: Permission::ALL.into_iter().collect(), ownership_restricted: false };
+        return Access {
+            admin: true,
+            permissions: Permission::ALL.into_iter().collect(),
+            ownership_restricted: false,
+            namespace_restricted: false,
+        };
     }
     let applicable: Vec<&RoleBinding> = bindings.iter().filter(|b| principal.matches(b.subject)).collect();
     let env_subjects: BTreeSet<(u8, i64)> = applicable
@@ -211,6 +224,7 @@ pub fn effective_access(principal: &Principal, target: Target, bindings: &[RoleB
 
     let mut access = Access::default();
     let mut any_unrestricted = false;
+    let mut any_cluster_wide = false;
     let mut any = false;
     for b in applicable {
         let applies = match b.scope {
@@ -222,9 +236,11 @@ pub fn effective_access(principal: &Principal, target: Target, bindings: &[RoleB
         }
         any = true;
         any_unrestricted |= !b.role.ownership_applies();
+        any_cluster_wide |= !b.role.namespace_scoped();
         access.permissions.extend(b.role.permissions());
     }
     access.ownership_restricted = any && !any_unrestricted;
+    access.namespace_restricted = any && !any_cluster_wide;
     access
 }
 
@@ -349,6 +365,7 @@ mod tests {
         assert!(effective_access(&user(5, &[]), T, &std_only).ownership_restricted);
         let mixed = [std_only[0], bind(Subject::Team(3), Scope::Environment(10), BuiltinRole::Helpdesk)];
         assert!(!effective_access(&user(5, &[3]), T, &mixed).ownership_restricted);
+        assert!(effective_access(&user(5, &[]), T, &std_only).namespace_restricted);
     }
 
     #[test]

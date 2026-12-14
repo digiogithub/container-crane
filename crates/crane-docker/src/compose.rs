@@ -46,6 +46,27 @@ pub fn project_name(name: &str) -> Result<String, ComposeError> {
     if ok { Ok(n) } else { Err(ComposeError::Name) }
 }
 
+/// Secrets a compose run needs.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Credentials<'a> {
+    pub tls: Option<&'a TlsMaterial>,
+    pub registries: &'a [crate::registry::RegistryAuth],
+}
+
+/// Writes `dir/name` readable by the owner only.
+fn write_private(dir: &Path, name: &str, content: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    o.open(dir.join(name))?.write_all(content.as_bytes())
+}
+
 /// Runner bound to a `docker` binary.
 #[derive(Debug, Clone)]
 pub struct Compose {
@@ -75,26 +96,37 @@ impl Compose {
     }
 
     /// Runs compose in `workdir` against `engine`. Returns combined output on success.
-    /// TLS material is written to `<workdir>/.docker-tls` (0600) for the duration of the
-    /// command and removed afterwards.
+    /// TLS material (`<workdir>/.docker-tls`) and registry credentials
+    /// (`<workdir>/.docker/config.json`) are written with mode 0600 for the duration of
+    /// the command and removed afterwards.
     #[allow(clippy::too_many_arguments)]
     pub async fn run(
         &self,
         engine: &EngineAddr,
-        tls: Option<&TlsMaterial>,
+        creds: &Credentials<'_>,
         workdir: &Path,
         project: &str,
         file: &Path,
         env_file: Option<&Path>,
         action: Action,
     ) -> Result<String, ComposeError> {
+        let tls = creds.tls;
         let tls_dir = workdir.join(".docker-tls");
+        let config_dir = workdir.join(".docker");
         if let Some(m) = tls {
             write_tls(&tls_dir, m).map_err(|e| ComposeError::Spawn("TLS material".into(), e))?;
+        }
+        if !creds.registries.is_empty() {
+            let json = crate::registry::docker_config(creds.registries).to_string();
+            write_private(&config_dir, "config.json", &json)
+                .map_err(|e| ComposeError::Spawn("registry credentials".into(), e))?;
         }
         let r = self.run_inner(engine, tls, &tls_dir, workdir, project, file, env_file, action).await;
         if tls.is_some() {
             let _ = std::fs::remove_dir_all(&tls_dir);
+        }
+        if !creds.registries.is_empty() {
+            let _ = std::fs::remove_file(config_dir.join("config.json"));
         }
         r
     }
@@ -216,7 +248,17 @@ mod tests {
         let c = Compose { docker_bin: "/bin/sh".into(), timeout: Duration::from_secs(5) };
         // `/bin/sh compose ...` fails: there is no script named "compose".
         let dir = std::env::temp_dir();
-        let r = c.run(&EngineAddr::Unix("/x".into()), None, &dir, "p", Path::new("f.yml"), None, Action::Stop).await;
+        let r = c
+            .run(
+                &EngineAddr::Unix("/x".into()),
+                &Credentials::default(),
+                &dir,
+                "p",
+                Path::new("f.yml"),
+                None,
+                Action::Stop,
+            )
+            .await;
         assert!(matches!(r, Err(ComposeError::Failed { .. })));
     }
 }

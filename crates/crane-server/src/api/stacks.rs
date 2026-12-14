@@ -128,9 +128,11 @@ async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: A
     let addr = EngineAddr::parse(&env.url).map_err(|e| e.to_string())?;
     let project = project_name(&stack.name).map_err(|e| e.to_string())?;
     let tls = state.engine_tls(env).await.map_err(|e| e.to_string())?;
+    let registries = state.registry_auths().await.map_err(|e| e.to_string())?;
+    let creds = crane_docker::compose::Credentials { tls: tls.as_ref(), registries: &registries };
     let d = dir(state, stack.id);
     compose(state)
-        .run(&addr, tls.as_ref(), &d, &project, &d.join(ENTRY), Some(&d.join("stack.env")), action)
+        .run(&addr, &creds, &d, &project, &d.join(ENTRY), Some(&d.join("stack.env")), action)
         .await
         .map_err(|e| e.to_string())
 }
@@ -397,7 +399,7 @@ async fn kube_plan(
     let objects = crane_kube::apply::parse(yaml).map_err(apply_err)?;
     let resolved = crane_kube::apply::resolve(client, &objects, namespace).await.map_err(apply_err)?;
     let acc = env_access(state, auth, env).await?;
-    if !acc.admin && acc.ownership_restricted {
+    if !acc.admin && acc.namespace_restricted {
         let mut allowed = state.store().namespaces_for(env.id, auth.user.id, &auth.principal.teams).await?;
         allowed.insert("default".to_owned());
         for (o, (_, ns)) in objects.iter().zip(&resolved) {

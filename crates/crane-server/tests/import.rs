@@ -108,6 +108,11 @@ async fn imports_an_encrypted_store_and_keeps_ids_passwords_and_access() {
     let (_, list) = call(&app, "GET", "/api/crane/environments", Some(&admin), None).await;
     let remote = list.as_array().unwrap().iter().find(|e| e["id"] == 3).unwrap();
     assert_eq!(remote["tls_enabled"], true);
+    let (_, regs) = call(&app, "GET", "/api/registries", Some(&admin), None).await;
+    assert_eq!(
+        (regs[0]["URL"].as_str(), regs[0]["Authentication"].as_bool()),
+        (Some("registry.internal:5000"), Some(true))
+    );
     let (_, keys) = call(&app, "GET", "/api/users/2/tokens", Some(&admin), None).await;
     assert_eq!(keys[0]["prefix"], "ptr_abc");
     drop(app);

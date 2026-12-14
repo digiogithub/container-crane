@@ -99,7 +99,12 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 
 ## Registries, settings, templates
 
-All ⬜ (M2 for tier 1, M3 for tier 2); see the roadmap.
+| Method | Path | Status | Notes | Test |
+|---|---|---|---|---|
+| GET/POST | `/api/registries` | 🟡 | password write-only, stored encrypted; no per-environment registry access yet (any user who may pull uses them) | `docker_proxy.rs::registries_crud_and_pull_credentials` |
+| GET/PUT/DELETE | `/api/registries/{id}` | ✅ | empty password on update keeps the stored one | `docker_proxy.rs::registries_crud_and_pull_credentials` |
+| — | pull credentials | ✅ | `images/create` gets `X-Registry-Auth` by image host, or from an upstream `{"registryId": N}` reference; compose gets a temporary `config.json` | `stacks.rs::private_registry_pulls_and_compose_deploys` (ignored, local registry) |
+| * | settings, templates, ECR token exchange, registry browsing | ⬜ M2/M3 | | |
 
 ## Data import (not an endpoint)
 
@@ -107,4 +112,4 @@ All ⬜ (M2 for tier 1, M3 for tier 2); see the roadmap.
 2.19–2.45 data on first start into an empty database: users (bcrypt hashes kept), teams,
 memberships, groups, tags, environments (same ids; TLS files re-encrypted), access
 policies, API keys (digests kept), compose and Kubernetes stacks (files copied), instance
-id and the agent signing key. Test: `import.rs::*`, `crates/crane-migrate/tests/*`.
+id, registries (passwords re-encrypted) and the agent signing key. Test: `import.rs::*`, `crates/crane-migrate/tests/*`.

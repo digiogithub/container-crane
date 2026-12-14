@@ -26,6 +26,7 @@ pub struct Report {
     pub role_bindings: usize,
     pub api_keys: usize,
     pub stacks: usize,
+    pub registries: usize,
     pub warnings: Vec<String>,
 }
 
@@ -193,6 +194,25 @@ async fn apply(store: &Store, secrets: &SecretBox, data: &Path, dir: &Path, plan
             Ok(()) => r.api_keys += 1,
             Err(e) => r.warnings.push(format!("API key {} of user {}: {e}", k.prefix, k.user_id)),
         }
+    }
+    for g in &plan.registries {
+        let secret = match &g.password {
+            Some(pw) => Some(store.put_secret("registry_password", &secrets.encrypt(pw.as_bytes())?).await?),
+            None => None,
+        };
+        store
+            .create_registry(crane_store::NewRegistry {
+                id: Some(g.id),
+                name: g.name.clone(),
+                kind: g.kind,
+                url: g.url.clone(),
+                base_url: g.base_url.clone(),
+                username: g.username.clone(),
+                password_secret: secret,
+            })
+            .await
+            .with_context(|| format!("registry {}", g.name))?;
+        r.registries += 1;
     }
     for s in &plan.stacks {
         if s.stack_type == 1 {

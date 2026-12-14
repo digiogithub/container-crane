@@ -31,7 +31,10 @@ while still answering CE-style API calls.
 - **Resource ownership** (compat "resource controls"): containers, services, volumes,
   networks, secrets, configs and stacks may be owned/shared. For "Standard user" the
   ownership filters what they see and can change; higher roles ignore it.
-- **Kubernetes**: namespace access lists per environment (users/teams), enforced both by
+- **Kubernetes**: namespace access lists per environment (users/teams). Users whose
+  roles in the environment are all namespace-scoped (Standard user, Read-only user) see
+  only granted namespaces plus `default`; Helpdesk, Operator and Environment
+  administrator act on the whole environment (amended 2026-12-14). Enforced both by
   our API layer and, for the web kubectl shell and kubeconfig download, by a per-user
   ServiceAccount (`crane-user-{id}`) with RoleBindings generated from our roles
   (cluster-admin only for environment administrators).

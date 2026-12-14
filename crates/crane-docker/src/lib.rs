@@ -13,3 +13,4 @@ pub mod compose;
 pub mod engine;
 pub mod permissions;
 pub mod proxy;
+pub mod registry;

@@ -294,6 +294,25 @@ pub async fn create_user(State(state): State<AppState>, auth: Auth, body: Bytes)
     Ok(Json(UserDto { id: u.id, username: u.username, role: u.role.compat_code() }))
 }
 
+/// `/images/create`, optionally behind an API version prefix (`/v1.45/images/create`).
+fn is_image_create(path: &str) -> bool {
+    let rest = match path.strip_prefix("/v").and_then(|r| r.split_once('/')) {
+        Some((ver, r)) if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.') => format!("/{r}"),
+        _ => path.to_owned(),
+    };
+    rest == "/images/create"
+}
+
+#[cfg(test)]
+#[test]
+fn image_create_paths() {
+    assert!(is_image_create("/images/create"));
+    assert!(is_image_create("/v1.45/images/create"));
+    assert!(!is_image_create("/volumes/create"));
+    assert!(!is_image_create("/vx/images/create"));
+    assert!(!is_image_create("/images/create/x"));
+}
+
 /// `ANY /api/endpoints/{id}/docker/{*path}`: Docker Engine API proxy with RBAC.
 pub async fn docker_proxy(
     State(state): State<AppState>,
@@ -326,6 +345,26 @@ pub async fn docker_proxy(
         None => engine_path,
     };
     parts.uri = pq.parse().map_err(|_| ApiError::bad_request("Invalid path"))?;
+    if parts.method == axum::http::Method::POST && is_image_create(parts.uri.path()) {
+        let image = parts
+            .uri
+            .query()
+            .and_then(|q| {
+                url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "fromImage").map(|(_, v)| v.into_owned())
+            })
+            .unwrap_or_default();
+        let given = parts.headers.get("x-registry-auth").and_then(|v| v.to_str().ok()).map(str::to_owned);
+        match super::registries::pull_auth(&state, &image, given.as_deref()).await? {
+            Some(h) => {
+                let v = axum::http::HeaderValue::try_from(h)
+                    .map_err(|_| ApiError::bad_request("Invalid X-Registry-Auth"))?;
+                parts.headers.insert("x-registry-auth", v);
+            }
+            None => {
+                parts.headers.remove("x-registry-auth");
+            }
+        }
+    }
     let res = crane_docker::proxy::forward(&client, &addr, axum::http::Request::from_parts(parts, body))
         .await
         .map_err(|e| match e {
@@ -357,10 +396,10 @@ pub async fn kubernetes_proxy(
     if !acc.allows(permission) {
         return Err(ApiError::forbidden(format!("Missing permission {}", permission.as_str())));
     }
-    // Namespace access (ADR 0007): users whose access comes only from ownership-bound
-    // roles (standard user) are limited to granted namespaces plus `default`.
+    // Namespace access (ADR 0007): users whose roles are all namespace-scoped (standard,
+    // read-only) are limited to granted namespaces plus `default`.
     let mut list_filter: Option<(std::collections::BTreeSet<String>, bool)> = None;
-    if !acc.admin && acc.ownership_restricted {
+    if !acc.admin && acc.namespace_restricted {
         use crane_kube::scope::{Reach, classify};
         let mut allowed = state.store().namespaces_for(env.id, auth.user.id, &auth.principal.teams).await?;
         allowed.insert("default".to_owned());

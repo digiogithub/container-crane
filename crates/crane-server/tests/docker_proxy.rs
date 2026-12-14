@@ -35,7 +35,15 @@ async fn mock_engine(dir: &std::path::Path) -> String {
         )
         .route("/images/json", get(|| async { axum::Json(json!([{"Id": "i1"}, {"Id": "i2"}, {"Id": "i3"}])) }))
         .route("/volumes", get(|| async { axum::Json(json!({"Volumes": [{"Name": "v"}]})) }))
-        .route("/containers/create", post(|| async { (StatusCode::CREATED, axum::Json(json!({"Id": "new"}))) }));
+        .route("/containers/create", post(|| async { (StatusCode::CREATED, axum::Json(json!({"Id": "new"}))) }))
+        .route(
+            "/v1.45/images/create",
+            post(|headers: axum::http::HeaderMap| async move {
+                // Echo what the engine received so tests can check credential injection.
+                let auth = headers.get("x-registry-auth").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+                axum::Json(json!({"auth": auth}))
+            }),
+        );
     let listener = tokio::net::UnixListener::bind(&sock).unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     format!("unix://{}", sock.display())
@@ -406,6 +414,30 @@ async fn kubernetes_namespace_access_for_standard_users() {
     );
     let (_, pods) = call(&t.router, Method::GET, &k("/api/v1/pods"), &t.admin, None).await;
     assert_eq!(pods["items"].as_array().unwrap().len(), 3);
+
+    // Read-only users are namespace-scoped too; helpdesk sees the whole environment.
+    for (name, role, visible) in [("ro", "read_only_user", 1), ("hd", "helpdesk", 3)] {
+        let (_, u) = call(
+            &t.router,
+            Method::POST,
+            "/api/users",
+            &t.admin,
+            Some(json!({"Username": name, "Password": "some-password-123", "Role": 2})),
+        )
+        .await;
+        call(
+            &t.router,
+            Method::POST,
+            "/api/crane/role-bindings",
+            &t.admin,
+            Some(json!({"subject": {"kind": "user", "id": u["Id"]}, "scope": {"kind": "environment", "id": id}, "role": role})),
+        )
+        .await;
+        let jwt = login(&t.router, name, "some-password-123").await;
+        let (s, pods) = call(&t.router, Method::GET, &k("/api/v1/pods"), &jwt, None).await;
+        assert_eq!(s, StatusCode::OK, "{name}");
+        assert_eq!(pods["items"].as_array().unwrap().len(), visible, "{name}: {pods}");
+    }
     assert_eq!(
         call(
             &t.router,
@@ -567,4 +599,96 @@ async fn groups_tags_and_endpoint_updates() {
         call(&t.router, Method::DELETE, &format!("/api/endpoint_groups/{gid}"), &t.admin, None).await.0,
         StatusCode::NO_CONTENT
     );
+}
+
+fn decode_auth(v: &Value) -> Value {
+    use base64::Engine as _;
+    let raw = v["auth"].as_str().unwrap();
+    if raw.is_empty() {
+        return Value::Null;
+    }
+    serde_json::from_slice(&base64::engine::general_purpose::URL_SAFE.decode(raw).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn registries_crud_and_pull_credentials() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "l", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+
+    let (s, r) = call(
+        &t.router,
+        Method::POST,
+        "/api/registries",
+        &t.admin,
+        Some(json!({"Name": "gh", "Type": 8, "Authentication": true, "Username": "me", "Password": "tok"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!((r["URL"].as_str(), r["Authentication"].as_bool()), (Some("ghcr.io"), Some(true)));
+    assert!(r.get("Password").is_none());
+    let rid = r["Id"].as_i64().unwrap();
+    let (s, _) = call(
+        &t.router,
+        Method::POST,
+        "/api/registries",
+        &t.admin,
+        Some(json!({"Name": "x", "Type": 3, "Authentication": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "custom registry needs URL and password");
+    let (s, _) =
+        call(&t.router, Method::POST, "/api/registries", &t.admin, Some(json!({"Name": "gh", "Type": 6}))).await;
+    assert_eq!(s, StatusCode::CONFLICT);
+
+    // Matching by image host.
+    let pull = |q: &str| format!("/api/endpoints/{id}/docker/v1.45/images/create?{q}");
+    let (s, echo) = call(&t.router, Method::POST, &pull("fromImage=ghcr.io/org/app&tag=1"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(decode_auth(&echo), json!({"username": "me", "password": "tok", "serveraddress": "ghcr.io"}));
+    let (_, echo) = call(&t.router, Method::POST, &pull("fromImage=alpine"), &t.admin, None).await;
+    assert_eq!(echo["auth"], "");
+
+    // Upstream-style registryId reference.
+    use base64::Engine as _;
+    let reference = base64::engine::general_purpose::STANDARD.encode(format!(r#"{{"registryId":{rid}}}"#));
+    let req = Request::post(pull("fromImage=alpine"))
+        .header("Authorization", format!("Bearer {}", t.admin))
+        .header("X-Registry-Auth", reference)
+        .body(Body::empty())
+        .unwrap();
+    let res = t.router.clone().oneshot(req).await.unwrap();
+    let echo: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(decode_auth(&echo)["username"], "me");
+
+    // Update keeps the password when none is given; disabling auth drops it.
+    let (s, r) =
+        call(&t.router, Method::PUT, &format!("/api/registries/{rid}"), &t.admin, Some(json!({"Username": "other"})))
+            .await;
+    assert_eq!((s, r["Username"].as_str()), (StatusCode::OK, Some("other")));
+    let (_, echo) = call(&t.router, Method::POST, &pull("fromImage=ghcr.io/org/app"), &t.admin, None).await;
+    assert_eq!(decode_auth(&echo)["password"], "tok");
+    let (_, r) = call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/registries/{rid}"),
+        &t.admin,
+        Some(json!({"Authentication": false})),
+    )
+    .await;
+    assert_eq!(r["Authentication"], false);
+    let (_, echo) = call(&t.router, Method::POST, &pull("fromImage=ghcr.io/org/app"), &t.admin, None).await;
+    assert_eq!(echo["auth"], "");
+
+    let (s, list) = call(&t.router, Method::GET, "/api/registries", &t.admin, None).await;
+    assert_eq!((s, list.as_array().unwrap().len()), (StatusCode::OK, 1));
+    let (s, _) = call(&t.router, Method::DELETE, &format!("/api/registries/{rid}"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
 }

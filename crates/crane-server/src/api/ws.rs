@@ -196,7 +196,7 @@ pub async fn pod(
     if !acc.allows(Permission::Exec) {
         return Err(ApiError::forbidden("Missing permission resource.exec"));
     }
-    if !acc.admin && acc.ownership_restricted && q.namespace != "default" {
+    if !acc.admin && acc.namespace_restricted && q.namespace != "default" {
         let allowed = state.store().namespaces_for(env.id, auth.user.id, &auth.principal.teams).await?;
         if !allowed.contains(&q.namespace) {
             return Err(ApiError::forbidden(format!("No access to namespace {}", q.namespace)));

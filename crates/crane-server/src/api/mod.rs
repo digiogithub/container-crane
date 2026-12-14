@@ -9,6 +9,7 @@ mod auth;
 mod environments;
 pub mod error;
 mod groups;
+mod registries;
 mod sso;
 mod stacks;
 mod system;
@@ -30,6 +31,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/system/status", get(system::status))
         .route("/api/system/version", get(system::version))
         .route("/api/system/info", get(system::compat_info))
+        .route("/api/registries", get(registries::list).post(registries::create))
+        .route("/api/registries/{id}", get(registries::get).put(registries::update).delete(registries::delete))
         .route("/api/settings/public", get(system::public_settings))
         .route("/api/auth", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))

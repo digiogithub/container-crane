@@ -199,3 +199,59 @@ fn urlencode(s: &str) -> String {
         })
         .collect()
 }
+
+/// Private registry with htpasswd auth on local Docker (see docs/api-coverage.md):
+/// `CRANE_TEST_REGISTRY=localhost:15000 CRANE_TEST_REGISTRY_USER=... CRANE_TEST_REGISTRY_PASS=...`
+/// with `<registry>/crane-private:1` pushed and absent from the local image store.
+#[tokio::test]
+#[ignore = "needs a local private registry (CRANE_TEST_REGISTRY)"]
+async fn private_registry_pulls_and_compose_deploys() {
+    let (Ok(reg), Ok(user), Ok(pass)) = (
+        std::env::var("CRANE_TEST_REGISTRY"),
+        std::env::var("CRANE_TEST_REGISTRY_USER"),
+        std::env::var("CRANE_TEST_REGISTRY_PASS"),
+    ) else {
+        eprintln!("CRANE_TEST_REGISTRY not set; skipping");
+        return;
+    };
+    let image = format!("{reg}/crane-private:1");
+    let s = serve().await;
+    let env = s.env("unix:///var/run/docker.sock").await;
+    let pull = format!("/api/endpoints/{env}/docker/images/create?fromImage={reg}/crane-private&tag=1");
+    let inspect = format!("/api/endpoints/{env}/docker/images/{image}/json");
+    let remove = format!("/api/endpoints/{env}/docker/images/{image}?force=1");
+
+    // Without credentials the pull is refused.
+    let (st, body) = s.req(reqwest::Method::POST, &pull, None).await;
+    assert_ne!(st, 200, "{body}");
+    let (st, _) = s
+        .req(
+            reqwest::Method::POST,
+            "/api/registries",
+            Some(json!({"Name": "private", "Type": 3, "URL": reg, "Authentication": true, "Username": user, "Password": pass})),
+        )
+        .await;
+    assert_eq!(st, 200);
+    let res = s.http.post(format!("{}{pull}", s.base)).header("Authorization", &s.auth).send().await.unwrap();
+    assert_eq!(res.status().as_u16(), 200);
+    let text = res.text().await.unwrap();
+    assert!(!text.contains("\"error\""), "{text}");
+    assert_eq!(s.req(reqwest::Method::GET, &inspect, None).await.0, 200);
+    assert_eq!(s.req(reqwest::Method::DELETE, &remove, None).await.0, 200);
+
+    // Compose pulls the private image with the stored credentials.
+    let file = format!("services:\n  app:\n    image: {image}\n    command: [\"sleep\", \"300\"]\n");
+    let (st, created) = s
+        .req(
+            reqwest::Method::POST,
+            &format!("/api/stacks/create/standalone/string?endpointId={env}"),
+            Some(json!({"Name": "cranereg", "StackFileContent": file})),
+        )
+        .await;
+    assert_eq!(st, 200, "{created}");
+    let id = created["Id"].as_i64().unwrap();
+    s.wait_status(id, 1).await;
+    let (st, _) = s.req(reqwest::Method::DELETE, &format!("/api/stacks/{id}?endpointId={env}"), None).await;
+    assert_eq!(st, 204);
+    let _ = s.req(reqwest::Method::DELETE, &remove, None).await;
+}

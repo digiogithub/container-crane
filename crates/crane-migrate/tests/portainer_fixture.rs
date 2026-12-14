@@ -50,6 +50,11 @@ fn check(p: &Plan) {
     let stacks: Vec<(i64, i64, &str, Option<&str>)> =
         p.stacks.iter().map(|s| (s.id, s.stack_type, s.entry_point.as_str(), s.namespace.as_deref())).collect();
     assert_eq!(stacks, [(1, 2, "docker-compose.yml", None), (2, 3, "k8s-deployment.yml", Some("apps"))]);
+    assert_eq!(p.registries.len(), 1);
+    assert_eq!(
+        (p.registries[0].url.as_str(), p.registries[0].password.as_deref()),
+        ("registry.internal:5000", Some("fixture-registry-pass"))
+    );
     assert_eq!(p.stacks[0].env, [("TAG".to_owned(), "1.2".to_owned())]);
 }
 

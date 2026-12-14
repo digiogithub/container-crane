@@ -8,6 +8,7 @@
 pub mod endpoints;
 pub mod groups;
 pub mod input;
+pub mod registries;
 pub mod stacks;
 pub mod system;
 pub mod teams;

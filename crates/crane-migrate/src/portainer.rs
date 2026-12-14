@@ -202,6 +202,25 @@ struct PairRec {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]
+struct RegistryRec {
+    id: i64,
+    name: String,
+    #[serde(rename = "Type")]
+    kind: i64,
+    #[serde(rename = "URL", default)]
+    url: String,
+    #[serde(rename = "BaseURL", default)]
+    base_url: String,
+    #[serde(default)]
+    authentication: bool,
+    #[serde(default)]
+    username: String,
+    #[serde(default)]
+    password: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "PascalCase")]
 struct StackRec {
     id: i64,
     name: String,
@@ -294,6 +313,24 @@ pub struct PlanStack {
     pub created_at: i64,
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct PlanRegistry {
+    pub id: i64,
+    pub name: String,
+    pub kind: i64,
+    pub url: String,
+    pub base_url: String,
+    pub username: String,
+    /// Clear-text password (`None`: anonymous).
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for PlanRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanRegistry").field("id", &self.id).field("name", &self.name).field("url", &self.url).finish()
+    }
+}
+
 /// Everything to import, plus warnings for the report.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -309,6 +346,7 @@ pub struct Plan {
     pub bindings: Vec<RoleBinding>,
     pub api_keys: Vec<PlanApiKey>,
     pub stacks: Vec<PlanStack>,
+    pub registries: Vec<PlanRegistry>,
     pub warnings: Vec<String>,
 }
 
@@ -488,6 +526,23 @@ impl Source {
                 digest: k.digest,
                 created_at: k.date_created,
                 last_used: (k.last_used > 0).then_some(k.last_used),
+            });
+        }
+        for r in self.records::<RegistryRec>("registries")? {
+            if r.kind == 7 {
+                p.warnings.push(format!(
+                    "registry {} ({}): ECR token exchange is not supported yet; check it after import",
+                    r.id, r.name
+                ));
+            }
+            p.registries.push(PlanRegistry {
+                id: r.id,
+                name: r.name,
+                kind: r.kind,
+                url: r.url,
+                base_url: r.base_url,
+                username: if r.authentication { r.username } else { String::new() },
+                password: (r.authentication && !r.password.is_empty()).then_some(r.password),
             });
         }
         for s in self.records::<StackRec>("stacks")? {
