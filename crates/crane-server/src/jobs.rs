@@ -78,10 +78,33 @@ pub async fn snapshot_environment(state: &AppState, env: &Environment) -> Snapsh
             error: e.to_string(),
         },
     };
-    if let Err(e) = state.store().put_snapshot(&snap).await {
-        tracing::warn!(env = env.id, error = %e, "storing snapshot failed");
+    match state.store().put_snapshot(&snap).await {
+        Ok(true) => notify_transition(state, env, &snap).await,
+        Ok(false) => {}
+        Err(e) => tracing::warn!(env = env.id, error = %e, "storing snapshot failed"),
     }
     snap
+}
+
+/// Notifies an environment going down or coming back (only on a change of status).
+async fn notify_transition(state: &AppState, env: &Environment, snap: &Snapshot) {
+    use crate::notify::{self, kinds};
+    use crane_store::NotificationLevel;
+    let mut n = if snap.status == 1 {
+        notify::new(
+            NotificationLevel::Info,
+            kinds::ENVIRONMENT_UP,
+            format!("Environment {} is reachable again", env.name),
+        )
+    } else {
+        let mut n =
+            notify::new(NotificationLevel::Error, kinds::ENVIRONMENT_DOWN, format!("Environment {} is down", env.name));
+        n.message = snap.error.clone();
+        n
+    };
+    n.environment_id = Some(env.id);
+    n.link = Some("/environments".into());
+    notify::notify(state, n).await;
 }
 
 /// Snapshots every environment concurrently.

@@ -85,7 +85,7 @@ pub(crate) async fn access(state: &AppState, auth: &Auth, env: &Environment) -> 
     Ok(effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &bindings))
 }
 
-async fn visible(state: &AppState, auth: &Auth) -> ApiResult<Vec<Environment>> {
+pub(crate) async fn visible(state: &AppState, auth: &Auth) -> ApiResult<Vec<Environment>> {
     let all = state.store().environments().await?;
     if auth.principal.is_admin() {
         return Ok(all);

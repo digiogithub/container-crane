@@ -231,6 +231,7 @@ fn spawn_operation(state: AppState, stack: StackRecord, env: Environment, action
             Ok(_) => (ok_status, String::new()),
             Err(e) => {
                 tracing::warn!(stack = stack.id, error = %e, "stack operation failed");
+                notify_failure(&state, &stack, action, &e).await;
                 (status::ERROR, tail(&e))
             }
         };
@@ -239,6 +240,25 @@ fn spawn_operation(state: AppState, stack: StackRecord, env: Environment, action
         }
         state.unlock_stack(stack.id);
     });
+}
+
+/// Notifies the users of the stack's environment that a background operation failed.
+async fn notify_failure(state: &AppState, stack: &StackRecord, action: Action, error: &str) {
+    use crate::notify::{self, kinds};
+    let what = match action {
+        Action::Up { .. } | Action::SwarmDeploy { .. } => "failed to deploy",
+        Action::Stop => "failed to stop",
+        Action::Down | Action::SwarmRemove => "failed to be removed",
+    };
+    let mut n = notify::new(
+        crane_store::NotificationLevel::Error,
+        kinds::STACK_DEPLOY_FAILED,
+        format!("Stack {} {what}", stack.name),
+    );
+    n.message = tail(error);
+    n.environment_id = Some(stack.environment_id);
+    n.link = Some(format!("/stacks/{}", stack.id));
+    notify::notify(state, n).await;
 }
 
 async fn docker_env(state: &AppState, id: i64) -> ApiResult<Environment> {

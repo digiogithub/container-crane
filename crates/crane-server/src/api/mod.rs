@@ -18,6 +18,7 @@ mod kube_compat;
 mod kubeconfig;
 pub(crate) mod ldap;
 pub(crate) mod mcp_access;
+mod notifications;
 mod ownership;
 mod registries;
 mod registry_browse;
@@ -146,6 +147,18 @@ fn api_router(state: AppState) -> Router {
             axum::routing::put(groups::add_to_group).delete(groups::remove_from_group),
         )
         .route("/api/crane/environments/{id}/nodes/{node}/{action}", post(environments::node_action))
+        .route("/api/crane/notifications", get(notifications::list))
+        .route("/api/crane/notifications/unread-count", get(notifications::unread_count))
+        .route("/api/crane/notifications/read", post(notifications::mark_read))
+        .route(
+            "/api/crane/notification-channels",
+            get(notifications::list_channels).post(notifications::create_channel),
+        )
+        .route(
+            "/api/crane/notification-channels/{id}",
+            put(notifications::update_channel).delete(notifications::delete_channel),
+        )
+        .route("/api/crane/notification-channels/{id}/test", post(notifications::test_channel))
         .route("/api/crane/activity", get(activity::list))
         .route("/api/crane/activity/export", get(activity::export))
         .route("/api/crane/auth-log", get(activity::auth_log))

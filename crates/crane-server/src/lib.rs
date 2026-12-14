@@ -14,6 +14,7 @@ pub mod helm;
 pub mod import;
 pub mod jobs;
 pub mod mcp;
+pub mod notify;
 pub mod relay;
 pub mod s3;
 pub mod sigv4;

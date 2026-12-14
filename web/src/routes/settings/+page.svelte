@@ -16,6 +16,7 @@
 	import GroupsTags from './GroupsTags.svelte';
 	import NamespaceAccess from './NamespaceAccess.svelte';
 	import Activity from './Activity.svelte';
+	import NotificationChannels from './NotificationChannels.svelte';
 	import SignIns from './SignIns.svelte';
 	import Registries from './Registries.svelte';
 	import HelmRepositories from './HelmRepositories.svelte';
@@ -37,6 +38,7 @@
 		{ id: 'groups', label: 'Groups & tags', admin: true },
 		{ id: 'registries', label: 'Registries', admin: true },
 		{ id: 'backup', label: 'Backup', admin: true },
+		{ id: 'notifications', label: 'Notifications', admin: true },
 		{ id: 'activity', label: 'Activity log', admin: true },
 		{ id: 'signins', label: 'Sign-ins', admin: true }
 	] as const;
@@ -141,6 +143,8 @@
 	{:else if tab === 'backup'}
 		<Backup />
 		<BackupS3 />
+	{:else if tab === 'notifications'}
+		<NotificationChannels />
 	{:else if tab === 'signins'}
 		<SignIns />
 	{:else}

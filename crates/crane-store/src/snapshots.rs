@@ -15,7 +15,24 @@ pub struct Snapshot {
 }
 
 impl Store {
-    pub async fn put_snapshot(&self, s: &Snapshot) -> Result<()> {
+    /// Stores the latest snapshot. Returns true when it replaced one with another
+    /// status (an up/down transition); concurrent writers see one transition only.
+    pub async fn put_snapshot(&self, s: &Snapshot) -> Result<bool> {
+        let data = serde_json::to_string(&s.data)?;
+        let changed = sqlx::query(
+            "UPDATE environment_snapshots SET status = ?1, taken_at = ?2, data = ?3, error = ?4 \
+             WHERE environment_id = ?5 AND status <> ?1",
+        )
+        .bind(s.status)
+        .bind(s.taken_at)
+        .bind(&data)
+        .bind(&s.error)
+        .bind(s.environment_id)
+        .execute(&self.pool)
+        .await?;
+        if changed.rows_affected() > 0 {
+            return Ok(true);
+        }
         sqlx::query(
             "INSERT INTO environment_snapshots (environment_id, status, taken_at, data, error) VALUES (?, ?, ?, ?, ?) \
              ON CONFLICT(environment_id) DO UPDATE SET status = excluded.status, taken_at = excluded.taken_at, \
@@ -24,11 +41,11 @@ impl Store {
         .bind(s.environment_id)
         .bind(s.status)
         .bind(s.taken_at)
-        .bind(serde_json::to_string(&s.data)?)
+        .bind(&data)
         .bind(&s.error)
         .execute(&self.pool)
         .await?;
-        Ok(())
+        Ok(false)
     }
 
     pub async fn snapshots(&self) -> Result<Vec<Snapshot>> {
@@ -73,11 +90,12 @@ mod tests {
             data: serde_json::json!({}),
             error: "down".into(),
         };
-        s.put_snapshot(&snap).await.unwrap();
+        assert!(!s.put_snapshot(&snap).await.unwrap(), "the first snapshot is no transition");
+        assert!(!s.put_snapshot(&snap).await.unwrap(), "same status");
         snap.status = 1;
         snap.error.clear();
         snap.data = serde_json::json!({"RunningContainerCount": 3});
-        s.put_snapshot(&snap).await.unwrap();
+        assert!(s.put_snapshot(&snap).await.unwrap(), "down to up");
         assert_eq!(s.snapshots().await.unwrap(), vec![snap]);
         s.delete_environment(e.id).await.unwrap();
         assert!(s.snapshots().await.unwrap().is_empty());

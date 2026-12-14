@@ -346,6 +346,17 @@ pub async fn run(state: &AppState, actor: Option<(i64, String)>) -> Result<Statu
         }
         Err(e) => {
             tracing::warn!(error = %e, trigger, "backup to S3 failed");
+            if trigger == "schedule" {
+                use crate::notify::{self, kinds};
+                let mut n = notify::new(
+                    crane_store::NotificationLevel::Error,
+                    kinds::BACKUP_S3_FAILED,
+                    format!("Scheduled backup to s3://{} failed", s.bucket),
+                );
+                n.message = e.to_string();
+                n.link = Some("/settings?tab=backup".into());
+                notify::notify(state, n).await;
+            }
             Err(e)
         }
     }

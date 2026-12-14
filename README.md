@@ -16,6 +16,8 @@ data compatibility to replace an existing Portainer installation in place.
 > - Container exec/attach and pod exec over websocket; compose and manifest stacks
 >   from the editor or from git (webhooks, auto-update; file stacks get webhooks too); registries with pull
 >   credentials and browsing (repositories, tags, manifests, tag deletion); node cordon/drain; snapshots; activity log.
+> - Persistent notifications (environment down/up, failed stack deployments, auto-updates and
+>   scheduled backups) under the bell, forwarded to Slack/Discord/generic webhooks.
 > - Import of an existing `portainer.db`/`.edb` on first start; HTTPS on 9443.
 > - Web UI (PWA) for all of the above.
 > - Kubernetes application form (Deployment/StatefulSet/DaemonSet with Service, Ingress,

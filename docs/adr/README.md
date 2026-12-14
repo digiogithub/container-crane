@@ -21,3 +21,4 @@ the old one's status to `Superseded by NNNN`), never by silently editing it.
 | [0013](0013-backup-restore.md) | Backup and restore | Accepted |
 | [0014](0014-mcp-server.md) | MCP server for user agents | Accepted |
 | [0015](0015-metrics-aggregation-worker.md) | Usage metrics: TypeScript aggregation in a web worker | Accepted |
+| [0016](0016-notifications.md) | Persistent notifications and outbound channels | Accepted |

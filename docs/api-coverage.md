@@ -194,6 +194,11 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/crane/activity?before=&limit=&user=&environmentId=&since=&until=&search=` | admin; newest first, `limit` ≤ 1000 | `http.rs::mutations_are_recorded_in_the_activity_log`, `http.rs::logs_filter_and_export_as_csv` |
 | GET | `/api/crane/activity/export` | admin; same filters, CSV (RFC 3339 times, environment id and name, formula-safe fields), up to 200k rows (`X-Truncated: true` beyond) | `http.rs::logs_filter_and_export_as_csv` |
 | GET | `/api/crane/auth-log[/export]` | admin; sign-in attempts (user, origin, method, result, reason), same filters plus `result=success|failure`, JSON or CSV; exports set `X-Truncated: true` at the 200k-row cap | `http.rs::logs_filter_and_export_as_csv` |
+| GET | `/api/crane/notifications?before=&limit=&unread=true&level=` | any user; newest first, `limit` ≤ 200, `level` is a minimum; scoped to the user's environments, environment-less events for admins only (ADR 0016) | `notifications.rs::visibility_follows_environment_access`, `notifications.rs::read_state_unread_count_and_filters` |
+| GET | `/api/crane/notifications/unread-count` | any user; `{unread, lastReadId}` | `notifications.rs::read_state_unread_count_and_filters` |
+| POST | `/api/crane/notifications/read` | `{"upTo": id}` or `{}` (all); the mark never moves backwards | `notifications.rs::read_state_unread_count_and_filters` |
+| GET/POST/PUT/DELETE | `/api/crane/notification-channels[/{id}]` | admin; webhooks (`generic`, `slack`, `discord`), min level, kinds, enabled; the URL is encrypted and returned masked | `notifications.rs::channels_mask_the_url_and_deliver_each_format` |
+| POST | `/api/crane/notification-channels/{id}/test` | admin; sends a test message now, returns `{ok, error, channel}` | `notifications.rs::channels_mask_the_url_and_deliver_each_format` |
 | GET | `/api/crane/system/info` | | |
 
 ## Websockets

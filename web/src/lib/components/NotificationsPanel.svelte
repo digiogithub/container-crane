@@ -1,6 +1,9 @@
 <script lang="ts">
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { age, isUnread } from '#lib/stores/notifications.ts';
+	import { serverNotifications as server } from '#lib/stores/server-notifications.svelte.ts';
+	import { badge, kindLabel, levelLabel, safeLink } from '#lib/notification-center.ts';
+	import { untrack } from 'svelte';
 
 	let { open = $bindable() }: { open: boolean } = $props();
 
@@ -8,12 +11,15 @@
 	let dialog: HTMLDialogElement;
 	let returnTo: HTMLElement | null = null;
 	let now = $state(Date.now());
+	/** `events`: server notifications; `tab`: this tab's messages (toast history). */
+	let view = $state<'events' | 'tab'>('events');
 
 	$effect(() => {
 		if (open && !dialog.open) {
 			returnTo = document.activeElement instanceof HTMLElement ? document.activeElement : null;
 			now = Date.now();
 			dialog.showModal();
+			untrack(() => void server.load());
 		} else if (!open && dialog.open) dialog.close();
 	});
 
@@ -46,12 +52,48 @@
 			<header>
 				<h2 id="{uid}-title">Notifications</h2>
 				<div class="btn-row">
-					<button class="btn small" type="button" onclick={() => toasts.markAllRead()} disabled={toasts.unread === 0}>Mark all read</button>
-					<button class="btn small" type="button" onclick={() => toasts.clearHistory()} disabled={toasts.recent.length === 0}>Clear</button>
+					{#if view === 'events'}
+						<button class="btn small" type="button" onclick={() => server.markAllRead()} disabled={server.unread === 0}>Mark all read</button>
+					{:else}
+						<button class="btn small" type="button" onclick={() => toasts.markAllRead()} disabled={toasts.unread === 0}>Mark all read</button>
+						<button class="btn small" type="button" onclick={() => toasts.clearHistory()} disabled={toasts.recent.length === 0}>Clear</button>
+					{/if}
 					<button class="btn small" type="button" aria-label="Close notifications" onclick={() => (open = false)}>×</button>
 				</div>
 			</header>
-			{#if toasts.recent.length === 0}
+			<div class="views" role="tablist" aria-label="Notification lists">
+				<button type="button" role="tab" aria-selected={view === 'events'} onclick={() => (view = 'events')}
+					>Events{#if badge(server.unread)}<span class="tab-count">{badge(server.unread)}</span>{/if}</button
+				>
+				<button type="button" role="tab" aria-selected={view === 'tab'} onclick={() => (view = 'tab')}
+					>This tab{#if badge(toasts.unread)}<span class="tab-count">{badge(toasts.unread)}</span>{/if}</button
+				>
+			</div>
+			{#if view === 'events'}
+				{#if server.error && server.items.length === 0}
+					<p class="muted empty" role="alert">Could not load notifications: {server.error.text}</p>
+				{:else if server.items.length === 0}
+					<p class="muted empty">{server.loading ? 'Loading…' : 'No events yet.'}</p>
+				{:else}
+					<ul aria-label="Events, newest first">
+						{#each server.items as n (n.id)}
+							{@const link = safeLink(n.link)}
+							<li class={n.level === 'warning' ? 'warn' : n.level} class:unread={!n.read}>
+								<span class="sr-only">{levelLabel(n.level)}{n.read ? '' : ', unread'}:</span>
+								<span class="text">
+									{#if link}<a href={link} onclick={() => (open = false)}>{n.title}</a>{:else}{n.title}{/if}
+								</span>
+								<time datetime={new Date(n.time * 1000).toISOString()} title={new Date(n.time * 1000).toLocaleString()}>{age(n.time * 1000, now)}</time>
+								{#if n.message}<span class="message">{n.message}</span>{/if}
+								<span class="meta">{kindLabel(n.kind)}{#if n.environmentName} · {n.environmentName}{/if}</span>
+							</li>
+						{/each}
+					</ul>
+					{#if server.more}
+						<div class="older"><button class="btn small" type="button" disabled={server.loading} onclick={() => server.loadOlder()}>Older</button></div>
+					{/if}
+				{/if}
+			{:else if toasts.recent.length === 0}
 				<p class="muted empty">No notifications in this tab yet.</p>
 			{:else}
 				<ul aria-label="Notifications, newest first">
@@ -136,6 +178,48 @@
 	}
 	li.unread .text {
 		font-weight: 600;
+	}
+	.views {
+		display: flex;
+		gap: 4px;
+		padding: 6px 12px 0;
+		border-bottom: 1px solid var(--border);
+	}
+	.views button {
+		border: 0;
+		border-bottom: 2px solid transparent;
+		background: none;
+		color: var(--fg-muted);
+		padding: 6px 8px;
+		cursor: pointer;
+		font: inherit;
+	}
+	.views button[aria-selected='true'] {
+		color: var(--fg);
+		border-bottom-color: var(--accent);
+	}
+	.tab-count {
+		margin-left: 6px;
+		padding: 0 6px;
+		border-radius: 999px;
+		background: var(--accent-soft);
+		font-size: 11px;
+	}
+	.message {
+		grid-column: 1 / -1;
+		color: var(--fg-muted);
+		font-size: 12px;
+		white-space: pre-wrap;
+		max-height: 6em;
+		overflow: hidden;
+	}
+	.meta {
+		grid-column: 1 / -1;
+		color: var(--fg-muted);
+		font-size: 11px;
+	}
+	.older {
+		padding: 8px 12px;
 	}
 	time {
 		color: var(--fg-muted);

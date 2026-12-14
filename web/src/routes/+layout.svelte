@@ -10,6 +10,7 @@
 	import UpdatePrompt from '#lib/components/UpdatePrompt.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import NotificationsPanel from '#lib/components/NotificationsPanel.svelte';
+	import { serverNotifications } from '#lib/stores/server-notifications.svelte.ts';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import { allNav, demoNav, dockerActions, globalActions, kubeActions, navVisible } from '#lib/commands/navigation.ts';
 	import { swarmStore } from '#lib/stores/swarm.svelte.ts';
@@ -151,6 +152,15 @@
 			envs.reset();
 			swarmStore.reset();
 		}
+	});
+
+	// The bell's server unread count is polled while signed in.
+	$effect(() => {
+		if (session.state !== 'authenticated') {
+			untrack(() => serverNotifications.reset());
+			return;
+		}
+		return untrack(() => serverNotifications.startPolling());
 	});
 
 	// Swarm pages and navigation follow the selected Docker environment's membership.

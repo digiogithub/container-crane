@@ -5,7 +5,7 @@
 //! permissions of the user who last deployed the stack, so a push cannot deploy what
 //! that user could not.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -537,16 +537,19 @@ pub async fn auto_update_tick(state: &AppState) {
             Ok(h) => h,
             Err(e) => {
                 tracing::warn!(stack = s.id, error = %e, "auto-update check failed");
+                auto_update_failed(state, &s, &format!("Checking the repository failed: {e}")).await;
                 continue;
             }
         };
         if head == cfg.commit {
+            auto_update_ok(s.id);
             continue;
         }
         let (auth, env) = match (deployer(state, &s).await, state.store().environment(s.environment_id).await) {
             (Ok(a), Ok(e)) => (a, e),
             _ => {
                 tracing::warn!(stack = s.id, "auto-update skipped: the deploying user lacks access");
+                auto_update_failed(state, &s, "The user who deployed the stack no longer has access to it").await;
                 continue;
             }
         };
@@ -555,12 +558,42 @@ pub async fn auto_update_tick(state: &AppState) {
         }
         tracing::info!(stack = s.id, from = %cfg.commit, to = %head, "auto-update redeploy");
         let webhook = s.webhook.clone();
-        if let Err(e) =
-            redeploy(state, &auth, &s, &env, Redeploy { cfg, webhook, vars: None, prune: false, pull: false }).await
-        {
-            tracing::warn!(stack = s.id, error = %e, "auto-update redeploy failed");
+        match redeploy(state, &auth, &s, &env, Redeploy { cfg, webhook, vars: None, prune: false, pull: false }).await {
+            // A failing deployment itself is notified by the operation (stack.deploy_failed).
+            Ok(_) => auto_update_ok(s.id),
+            Err(e) => {
+                tracing::warn!(stack = s.id, error = %e, "auto-update redeploy failed");
+                auto_update_failed(state, &s, &format!("Redeploying failed: {e}")).await;
+            }
         }
     }
+}
+
+/// Stacks whose last auto-update failed, so a failure repeating on every check is
+/// notified once (until a check succeeds again).
+static FAILING: Mutex<Option<HashSet<i64>>> = Mutex::new(None);
+
+fn auto_update_ok(id: i64) {
+    if let Some(set) = FAILING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        set.remove(&id);
+    }
+}
+
+async fn auto_update_failed(state: &AppState, s: &StackRecord, message: &str) {
+    let first = FAILING.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashSet::new).insert(s.id);
+    if !first {
+        return;
+    }
+    use crate::notify::{self, kinds};
+    let mut n = notify::new(
+        crane_store::NotificationLevel::Warning,
+        kinds::STACK_AUTO_UPDATE_FAILED,
+        format!("Automatic update of stack {} failed", s.name),
+    );
+    n.message = message.to_owned();
+    n.environment_id = Some(s.environment_id);
+    n.link = Some(format!("/stacks/{}", s.id));
+    notify::notify(state, n).await;
 }
 
 /// `POST /api/stacks/create/swarm/repository?endpointId=`.

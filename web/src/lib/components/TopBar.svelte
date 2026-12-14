@@ -2,6 +2,8 @@
 	import { formatKeys } from '#lib/commands/shortcuts.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
+	import { serverNotifications } from '#lib/stores/server-notifications.svelte.ts';
+	import { badge } from '#lib/notification-center.ts';
 	import EnvSwitcher from './EnvSwitcher.svelte';
 	import ThemeSelect from './ThemeSelect.svelte';
 	import Icon from './Icon.svelte';
@@ -16,6 +18,9 @@
 		onlogout: () => void;
 	}
 	let { online, onpalette, onhelp, onnotifications, onmenu, onlogout }: Props = $props();
+
+	// Server events plus this tab's unread messages.
+	const unread = $derived(serverNotifications.unread + toasts.unread);
 </script>
 
 <header class="topbar">
@@ -34,11 +39,11 @@
 			type="button"
 			onclick={onnotifications}
 			aria-haspopup="dialog"
-			aria-label={toasts.unread ? `Notifications, ${toasts.unread} unread` : 'Notifications'}
+			aria-label={unread ? `Notifications, ${unread} unread` : 'Notifications'}
 			title="Notifications"
 		>
 			<Icon path={ICONS.bell} size={16} />
-			{#if toasts.unread}<span class="count" aria-hidden="true">{toasts.unread > 99 ? '99+' : toasts.unread}</span>{/if}
+			{#if unread}<span class="count" aria-hidden="true">{badge(unread)}</span>{/if}
 		</button>
 		<button class="btn" type="button" onclick={onhelp} aria-label="Keyboard shortcuts" aria-keyshortcuts="?">?</button>
 		<ThemeSelect id="topbar-theme" />
