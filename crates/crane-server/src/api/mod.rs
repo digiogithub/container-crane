@@ -17,7 +17,7 @@ mod users;
 mod ws;
 
 use axum::Router;
-use axum::routing::{any, delete, get, post};
+use axum::routing::{any, delete, get, post, put};
 use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
@@ -29,12 +29,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/status", get(system::status))
         .route("/api/system/status", get(system::status))
         .route("/api/system/version", get(system::version))
+        .route("/api/system/info", get(system::compat_info))
+        .route("/api/settings/public", get(system::public_settings))
         .route("/api/auth", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/users/admin/check", get(users::admin_check))
         .route("/api/users/admin/init", post(users::admin_init))
         .route("/api/users", get(users::list).post(environments::create_user))
-        .route("/api/users/{id}", delete(users::delete))
+        .route("/api/users/{id}", get(users::get).put(users::update).delete(users::delete))
+        .route("/api/users/{id}/passwd", put(users::passwd))
         .route("/api/users/me", get(users::me))
         .route("/api/endpoints", get(environments::compat_list))
         .route("/api/endpoints/snapshot", post(environments::compat_snapshot_all))

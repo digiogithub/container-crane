@@ -27,6 +27,30 @@ pub struct UserCreatePayload {
     pub role: Option<i64>,
 }
 
+/// `PUT /api/users/{id}` body. `Password` is the current password, required when a
+/// user changes their own password.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct UserUpdatePayload {
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub newpassword: Option<String>,
+    #[serde(default)]
+    pub role: Option<i64>,
+}
+
+/// `PUT /api/users/{id}/passwd` body.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct UserPasswordPayload {
+    #[serde(default)]
+    pub password: String,
+    pub newpassword: String,
+}
+
 /// User read model.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]

@@ -258,3 +258,84 @@ async fn mutations_are_recorded_in_the_activity_log() {
         "{entries}"
     );
 }
+
+impl App {
+    async fn put(&self, path: &str, bearer: &str, body: Value) -> Res {
+        let req = Request::put(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("Authorization", bearer)
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        self.call(req).await
+    }
+
+    async fn login(&self, user: &str, password: &str) -> Res {
+        self.post("/api/auth", &[], json!({"username": user, "password": password})).await
+    }
+}
+
+#[tokio::test]
+async fn user_updates_and_password_changes() {
+    let a = app().await;
+    let admin = format!("Bearer {}", a.admin_jwt().await);
+    let r = a
+        .post(
+            "/api/users",
+            &[("Authorization", &admin)],
+            json!({"Username": "bob", "Password": "bob-password-long", "Role": 2}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let bob_id = r.body["Id"].as_i64().unwrap();
+    let bob = format!("Bearer {}", a.login("bob", "bob-password-long").await.body["jwt"].as_str().unwrap());
+
+    // Users read themselves, not others; they cannot promote themselves.
+    assert_eq!(a.get(&format!("/api/users/{bob_id}"), Some(("Authorization", &bob))).await.body["Username"], "bob");
+    assert_eq!(a.get("/api/users/1", Some(("Authorization", &bob))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(a.put(&format!("/api/users/{bob_id}"), &bob, json!({"Role": 1})).await.status, StatusCode::FORBIDDEN);
+
+    // Own password change needs the current one, then revokes the old session.
+    let path = format!("/api/users/{bob_id}/passwd");
+    let wrong = a.put(&path, &bob, json!({"Password": "nope", "NewPassword": "bob-new-password-1"})).await;
+    assert_eq!(wrong.status, StatusCode::FORBIDDEN);
+    let short = a.put(&path, &bob, json!({"Password": "bob-password-long", "NewPassword": "x"})).await;
+    assert_eq!(short.status, StatusCode::BAD_REQUEST);
+    let ok = a.put(&path, &bob, json!({"Password": "bob-password-long", "NewPassword": "bob-new-password-1"})).await;
+    assert_eq!(ok.status, StatusCode::NO_CONTENT);
+    assert_eq!(a.get("/api/users/me", Some(("Authorization", &bob))).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.login("bob", "bob-new-password-1").await.status, StatusCode::OK);
+
+    // Administrators rename, promote and reset passwords without the current one.
+    let r = a
+        .put(
+            &format!("/api/users/{bob_id}"),
+            &admin,
+            json!({"Username": "robert", "Role": 1, "NewPassword": "reset-password-123"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    assert_eq!((r.body["Username"].as_str(), r.body["Role"].as_i64()), (Some("robert"), Some(1)));
+    assert_eq!(a.login("robert", "reset-password-123").await.status, StatusCode::OK);
+    // Demoting is fine while another administrator remains; the last one is protected.
+    assert_eq!(a.put(&format!("/api/users/{bob_id}"), &admin, json!({"Role": 2})).await.status, StatusCode::OK);
+    assert_eq!(a.put("/api/users/1", &admin, json!({"Role": 2})).await.status, StatusCode::CONFLICT);
+    // Renaming onto an existing username conflicts.
+    assert_eq!(
+        a.put(&format!("/api/users/{bob_id}"), &admin, json!({"Username": "admin"})).await.status,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn public_settings_and_system_info() {
+    let a = app().await;
+    let r = a.get("/api/settings/public", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["AuthenticationMethod"], 1);
+    assert!(r.body["RequiredPasswordLength"].as_i64().unwrap() >= 12);
+    assert_eq!(a.get("/api/system/info", None).await.status, StatusCode::UNAUTHORIZED);
+    let admin = format!("Bearer {}", a.admin_jwt().await);
+    let r = a.get("/api/system/info", Some(("Authorization", &admin))).await;
+    assert_eq!((r.body["Agents"].as_i64(), r.body["EdgeAgents"].as_i64()), (Some(0), Some(0)));
+    assert!(r.body["Platform"].is_string());
+}

@@ -13,11 +13,11 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/status` | ✅ | deprecated upstream, kept | `http.rs::status_is_compatible` |
 | GET | `/api/system/status` | ✅ | | `http.rs::status_is_compatible` |
 | GET | `/api/system/version` | ✅ | `--compat-version` sets the reported version | `http.rs::status_is_compatible` |
-| GET | `/api/system/info` | ⬜ M2 | | |
+| GET | `/api/system/info` | ✅ | Platform from the runtime; agent counts from environments | `http.rs::public_settings_and_system_info` |
 | POST | `/api/auth` | ✅ | `{"jwt"}` + httpOnly cookie; case-insensitive body; rate limited | `http.rs::login_*` |
 | POST | `/api/auth/logout` | ✅ | revokes all sessions of the user (token version) | `http.rs::login_me_logout_revokes_token` |
 | POST | `/api/auth/oauth/validate` | ⬜ M2 | our SSO uses `/api/auth/oauth/{provider}/login|callback` | |
-| GET | `/api/settings/public` | ⬜ M2 | | |
+| GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
 
 ## Users, teams
@@ -27,6 +27,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/users/admin/check` | ✅ | 204 / 404 | `http.rs::admin_init_*` |
 | POST | `/api/users/admin/init` | ✅ | `X-Setup-Token`, setup window, password policy | `http.rs::admin_init_*`, `closed_setup_window_refuses_init` |
 | GET | `/api/users/me` | ✅ | | `http.rs::login_me_logout_revokes_token` |
+| GET/PUT | `/api/users/{id}` | ✅ | self or admin; admins rename, change role (revokes sessions), reset passwords; last admin cannot be demoted | `http.rs::user_updates_and_password_changes` |
+| PUT | `/api/users/{id}/passwd` | ✅ | own account, current password required, sessions revoked | `http.rs::user_updates_and_password_changes` |
 | POST | `/api/users` | ✅ | admin only; empty password = SSO-only user | `docker_proxy.rs::rbac_limits_standard_users` |
 | GET | `/api/users` | ✅ | non-admins see only themselves | `http.rs::users_list_and_last_admin_protection` |
 | DELETE | `/api/users/{id}` | ✅ | 409 for the last administrator | `http.rs::users_list_and_last_admin_protection` |

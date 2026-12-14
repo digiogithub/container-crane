@@ -4,7 +4,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse;
-use crane_compat::system::{BuildInfo, Status, SystemVersion};
+use crane_compat::system::{BuildInfo, PublicSettings, Status, SystemInfo, SystemVersion};
+use crane_core::model::EnvironmentKind;
+
+use super::auth::Auth;
+use super::error::ApiResult;
 use serde_json::json;
 
 use crate::state::AppState;
@@ -24,6 +28,45 @@ pub async fn version(State(state): State<AppState>) -> Json<SystemVersion> {
         database_version: v,
         server_edition: "CE".into(),
         build: BuildInfo { git_commit: env!("CARGO_PKG_VERSION").into(), ..BuildInfo::default() },
+    })
+}
+
+/// Where this server runs.
+fn platform() -> &'static str {
+    if std::env::var_os("KUBERNETES_SERVICE_HOST").is_some() {
+        "Kubernetes"
+    } else if std::path::Path::new("/.dockerenv").exists() {
+        "Docker Standalone"
+    } else {
+        "Unknown"
+    }
+}
+
+/// `GET /api/system/info` (authenticated).
+pub async fn compat_info(State(state): State<AppState>, _auth: Auth) -> ApiResult<Json<SystemInfo>> {
+    let envs = state.store().environments().await?;
+    let count = |f: fn(EnvironmentKind) -> bool| envs.iter().filter(|e| f(e.kind)).count() as i64;
+    Ok(Json(SystemInfo {
+        platform: platform().into(),
+        agents: count(|k| matches!(k, EnvironmentKind::DockerAgent | EnvironmentKind::KubernetesAgent)),
+        edge_agents: count(|k| matches!(k, EnvironmentKind::DockerEdgeAgent | EnvironmentKind::KubernetesEdgeAgent)),
+    }))
+}
+
+/// `GET /api/settings/public` (public). Our SSO buttons come from
+/// `/api/crane/auth/providers`; this reports internal authentication.
+pub async fn public_settings(State(state): State<AppState>) -> Json<PublicSettings> {
+    Json(PublicSettings {
+        authentication_method: 1,
+        oauth_login_uri: String::new(),
+        oauth_logout_uri: String::new(),
+        oauth_hide_internal_auth: false,
+        required_password_length: state.config().password_min_length as i64,
+        enable_telemetry: false,
+        logo_url: String::new(),
+        enable_edge_compute_features: false,
+        show_kompose_build_option: false,
+        is_docker_desktop_extension: false,
     })
 }
 

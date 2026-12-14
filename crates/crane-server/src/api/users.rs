@@ -5,7 +5,10 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use crane_compat::users::{ApiKey, ApiKeyCreatePayload, ApiKeyCreated, User as UserDto, UserCreatePayload};
+use crane_compat::users::{
+    ApiKey, ApiKeyCreatePayload, ApiKeyCreated, User as UserDto, UserCreatePayload, UserPasswordPayload,
+    UserUpdatePayload,
+};
 use crane_core::model::{GlobalRole, User};
 use crane_store::{ApiKeyRecord, NewUser};
 use subtle_eq::ct_eq;
@@ -154,5 +157,84 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
         return Err(ApiError::conflict("Cannot remove the last administrator"));
     }
     state.store().delete_user(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/users/{id}` (oneself, or an administrator).
+pub async fn get(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<UserDto>> {
+    require_self_or_admin(&auth, id)?;
+    Ok(Json(dto(&state.store().user(id).await?.user)))
+}
+
+/// Checks the current password (users without one, SSO-only, cannot set one here).
+async fn change_password(state: &AppState, id: i64, current: Option<&str>, new: &str) -> ApiResult<()> {
+    let rec = state.store().user(id).await?;
+    if let Some(current) = current {
+        let ok = rec.password_hash.as_deref().is_some_and(|h| crane_auth::password::verify(current, h).is_some());
+        if !ok {
+            return Err(ApiError::forbidden("Current password doesn't match"));
+        }
+    }
+    crane_auth::password::check_policy(new, state.config().password_min_length)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let hash = crane_auth::password::hash(new).map_err(ApiError::internal)?;
+    state.store().set_password_hash(id, &hash).await?;
+    Ok(())
+}
+
+/// `PUT /api/users/{id}`: administrators may rename, change the role and reset the
+/// password; users may change their own password (with the current one).
+pub async fn update(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> ApiResult<Json<UserDto>> {
+    require_self_or_admin(&auth, id)?;
+    let p: UserUpdatePayload = parse_body(&body)?;
+    let admin = auth.principal.is_admin();
+    let target = state.store().user(id).await?;
+    let username = p.username.as_deref().map(str::trim).filter(|u| *u != target.user.username);
+    let role = match p.role {
+        Some(code) => Some(GlobalRole::from_compat_code(code).ok_or_else(|| ApiError::bad_request("Invalid role"))?),
+        None => None,
+    }
+    .filter(|r| *r != target.user.role);
+    if (username.is_some() || role.is_some()) && !admin {
+        return Err(ApiError::forbidden("Only administrators can change the username or role"));
+    }
+    if username.is_some_and(str::is_empty) {
+        return Err(ApiError::bad_request("Username is required"));
+    }
+    if role == Some(GlobalRole::User)
+        && target.user.role == GlobalRole::Admin
+        && state.store().count_admins().await? <= 1
+    {
+        return Err(ApiError::conflict("Cannot demote the last administrator"));
+    }
+    if let Some(new) = p.newpassword.as_deref().filter(|s| !s.is_empty()) {
+        // Administrators reset other users' passwords without the current one.
+        let current = if admin && auth.user.id != id { None } else { Some(p.password.as_deref().unwrap_or("")) };
+        change_password(&state, id, current, new).await?;
+    }
+    state.store().update_user(id, username, role).await?;
+    Ok(Json(dto(&state.store().user(id).await?.user)))
+}
+
+/// `PUT /api/users/{id}/passwd`: change one's own password (204).
+pub async fn passwd(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    if auth.user.id != id {
+        return Err(ApiError::forbidden("You can only change your own password"));
+    }
+    if auth.method == AuthMethod::ApiKey {
+        return Err(ApiError::forbidden("Use a session, not an API key, to change your password"));
+    }
+    let p: UserPasswordPayload = parse_body(&body)?;
+    change_password(&state, id, Some(&p.password), &p.newpassword).await?;
     Ok(StatusCode::NO_CONTENT)
 }

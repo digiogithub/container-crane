@@ -103,6 +103,27 @@ impl Store {
         Ok(v.ok_or(StoreError::NotFound)?.0)
     }
 
+    /// Renames a user and/or changes their role; a role change revokes their sessions.
+    pub async fn update_user(&self, id: UserId, username: Option<&str>, role: Option<GlobalRole>) -> Result<()> {
+        if let Some(name) = username {
+            sqlx::query("UPDATE users SET username = ? WHERE id = ?")
+                .bind(name)
+                .bind(id)
+                .execute(&self.pool)
+                .await
+                .map_err(|e| conflict_or(e, "username already exists"))?;
+        }
+        if let Some(role) = role {
+            sqlx::query("UPDATE users SET role = ?, token_version = token_version + 1 WHERE id = ? AND role != ?")
+                .bind(role.compat_code())
+                .bind(id)
+                .bind(role.compat_code())
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
     pub async fn delete_user(&self, id: UserId) -> Result<()> {
         let r = sqlx::query("DELETE FROM users WHERE id = ?").bind(id).execute(&self.pool).await?;
         if r.rows_affected() == 0 {

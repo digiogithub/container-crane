@@ -38,6 +38,36 @@ pub struct SystemVersion {
     pub build: BuildInfo,
 }
 
+/// Response of `GET /api/system/info`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct SystemInfo {
+    /// `Docker Standalone`, `Kubernetes` or `Unknown`.
+    pub platform: String,
+    pub edge_agents: i64,
+    pub agents: i64,
+}
+
+/// Response of `GET /api/settings/public` (unauthenticated; the subset clients read).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct PublicSettings {
+    /// 1 internal, 2 LDAP, 3 OAuth.
+    pub authentication_method: i64,
+    #[serde(rename = "OAuthLoginURI")]
+    pub oauth_login_uri: String,
+    #[serde(rename = "OAuthLogoutURI")]
+    pub oauth_logout_uri: String,
+    pub oauth_hide_internal_auth: bool,
+    pub required_password_length: i64,
+    pub enable_telemetry: bool,
+    #[serde(rename = "LogoURL")]
+    pub logo_url: String,
+    pub enable_edge_compute_features: bool,
+    pub show_kompose_build_option: bool,
+    pub is_docker_desktop_extension: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
