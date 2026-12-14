@@ -1,0 +1,9 @@
+target
+**/node_modules
+web/build
+web/.svelte-kit
+web/src/lib/wasm/pkg
+.git
+.pando
+.pando.toml
+data

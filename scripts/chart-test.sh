@@ -1,0 +1,15 @@
+#!/bin/sh
+# Lint and render the Helm chart with representative value combinations.
+set -eu
+CHART="$(dirname "$0")/../charts/container-crane"
+helm lint "$CHART"
+render() { helm template t "$CHART" "$@" >/dev/null; }
+render
+render --set rbac.minimal=true
+render --set service.type=NodePort --set edge.enabled=true
+render --set ingress.enabled=false --set persistence.enabled=false
+render --set admin.existingSecret=crane-admin --set sso.existingSecret=crane-sso
+render --set ingress.host=crane.example.com --set 'ingress.tls[0].secretName=crane-tls' --set 'ingress.tls[0].hosts[0]=crane.example.com'
+# NodePort values must appear when requested.
+helm template t "$CHART" --set service.type=NodePort | grep -q 'nodePort: 30777'
+echo "chart OK"

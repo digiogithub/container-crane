@@ -86,6 +86,13 @@ impl Store {
         Ok(())
     }
 
+    /// Replaces the password hash without revoking sessions (transparent re-hash of a
+    /// legacy hash after a successful login).
+    pub async fn replace_password_hash_keep_sessions(&self, id: UserId, hash: &str) -> Result<()> {
+        sqlx::query("UPDATE users SET password_hash = ? WHERE id = ?").bind(hash).bind(id).execute(&self.pool).await?;
+        Ok(())
+    }
+
     /// Revokes every session of the user; returns the new token version.
     pub async fn bump_token_version(&self, id: UserId) -> Result<i64> {
         let v: Option<(i64,)> =

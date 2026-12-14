@@ -1,0 +1,52 @@
+{
+	"name": "container-crane-web",
+	"version": "0.1.0",
+	"private": true,
+	"license": "MIT",
+	"type": "module",
+	"engines": {
+		"node": ">=24"
+	},
+	"packageManager": "pnpm@12.21.0",
+	"imports": {
+		"#lib": "./src/lib/index.ts",
+		"#lib/*": "./src/lib/*"
+	},
+	"scripts": {
+		"wasm": "wasm-pack build ../crates/crane-wasm --target web --out-dir ../../web/src/lib/wasm/pkg --profile release-wasm --no-pack",
+		"wasm:ensure": "node scripts/ensure-wasm.mjs",
+		"dev": "pnpm run wasm:ensure && vite dev",
+		"build": "pnpm run wasm && vite build",
+		"build:ui": "pnpm run wasm:ensure && vite build",
+		"preview": "vite preview",
+		"prepare": "svelte-kit sync || echo ''",
+		"check": "pnpm run wasm:ensure && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
+		"check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
+		"test": "vitest --run",
+		"test:watch": "vitest",
+		"icons": "sh scripts/icons.sh",
+		"size": "node scripts/size.mjs"
+	},
+	"dependencies": {
+		"@tanstack/svelte-virtual": "^3.13.0",
+		"@xterm/addon-fit": "^0.11.0",
+		"@xterm/addon-search": "^0.16.0",
+		"@xterm/addon-web-links": "^0.12.0",
+		"@xterm/xterm": "^6.0.0",
+		"comlink": "^4.4.2",
+		"ghostty-web": "^0.4.0"
+	},
+	"devDependencies": {
+		"@sveltejs/adapter-static": "^4.0.1",
+		"@sveltejs/kit": "^3.5.0",
+		"@sveltejs/vite-plugin-svelte": "^7.3.3",
+		"@vite-pwa/sveltekit": "^2.0.6",
+		"magicast": "^0.5.5",
+		"svelte": "^5.61.0",
+		"svelte-check": "^4.8.0",
+		"typescript": "^6.0.3",
+		"vite": "^8.4.0",
+		"vitest": "^5.1.2",
+		"workbox-window": "^7.4.1"
+	}
+}

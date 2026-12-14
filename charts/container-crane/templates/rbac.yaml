@@ -1,0 +1,33 @@
+{{- if .Values.rbac.create }}
+{{- if .Values.rbac.minimal }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "crane.fullname" . }}
+  labels: {{- include "crane.labels" . | nindent 4 }}
+rules:
+  - apiGroups: ["", "apps", "batch", "networking.k8s.io", "storage.k8s.io", "metrics.k8s.io"]
+    resources: ["*"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["serviceaccounts", "namespaces"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "bind", "escalate"]
+---
+{{- end }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "crane.fullname" . }}
+  labels: {{- include "crane.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ if .Values.rbac.minimal }}{{ include "crane.fullname" . }}{{ else }}cluster-admin{{ end }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "crane.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}

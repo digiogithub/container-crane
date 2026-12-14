@@ -1,0 +1,10 @@
+node_modules
+/build
+/.svelte-kit
+/src/lib/wasm/pkg
+/dev-dist
+vite.config.ts.timestamp-*
+.env
+.env.*
+!.env.example
+.DS_Store

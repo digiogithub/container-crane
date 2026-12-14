@@ -45,6 +45,60 @@ pub struct Config {
     #[arg(long, env = "CRANE_COMPAT_VERSION", default_value = "2.45.0")]
     pub compat_version: String,
 
+    /// Session (JWT) lifetime, in seconds.
+    #[arg(long, env = "CRANE_SESSION_TIMEOUT", default_value_t = 8 * 3600)]
+    pub session_timeout: u64,
+
+    /// Minimum password length for local users.
+    #[arg(long, env = "CRANE_PASSWORD_MIN_LENGTH", default_value_t = 12)]
+    pub password_min_length: usize,
+
+    /// File holding the initial admin password (plain text). When set and no user exists,
+    /// an `admin` user is created at start and no setup token is needed.
+    #[arg(long, env = "CRANE_ADMIN_PASSWORD_FILE")]
+    pub admin_password_file: Option<PathBuf>,
+
+    /// Seconds after start during which the first administrator can be created.
+    #[arg(long, env = "CRANE_SETUP_WINDOW", default_value_t = 300)]
+    pub setup_window: u64,
+
+    /// Do not require the setup token for the first administrator (trusted networks only).
+    #[arg(long, env = "CRANE_NO_SETUP_TOKEN", default_value_t = false)]
+    pub no_setup_token: bool,
+
+    /// Public base URL of this server (e.g. `https://crane.example.com`), used to build
+    /// OAuth redirect URIs: `<public-url>/api/auth/oauth/<provider>/callback`.
+    #[arg(long, env = "CRANE_PUBLIC_URL")]
+    pub public_url: Option<String>,
+
+    /// GitHub OAuth app client id (enables GitHub SSO together with the secret).
+    #[arg(long, env = "CRANE_GITHUB_CLIENT_ID")]
+    pub github_client_id: Option<String>,
+
+    /// GitHub OAuth app client secret.
+    #[arg(long, env = "CRANE_GITHUB_CLIENT_SECRET", hide_env_values = true)]
+    pub github_client_secret: Option<String>,
+
+    /// Google OAuth client id (enables Google SSO together with the secret).
+    #[arg(long, env = "CRANE_GOOGLE_CLIENT_ID")]
+    pub google_client_id: Option<String>,
+
+    /// Google OAuth client secret.
+    #[arg(long, env = "CRANE_GOOGLE_CLIENT_SECRET", hide_env_values = true)]
+    pub google_client_secret: Option<String>,
+
+    /// Only accept Google Workspace accounts of this domain (`hd` claim).
+    #[arg(long, env = "CRANE_GOOGLE_HOSTED_DOMAIN")]
+    pub google_hosted_domain: Option<String>,
+
+    /// Testing only: base URL replacing every provider endpoint.
+    #[arg(long, hide = true)]
+    pub oauth_test_base: Option<String>,
+
+    /// Seconds between environment snapshots (0 disables the job).
+    #[arg(long, env = "CRANE_SNAPSHOT_INTERVAL", default_value_t = 300)]
+    pub snapshot_interval: u64,
+
     /// Log format.
     #[arg(long, env = "CRANE_LOG_FORMAT", value_enum, default_value = "pretty")]
     pub log_format: LogFormat,

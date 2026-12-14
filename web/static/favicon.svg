@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="container-crane">
+	<rect width="512" height="512" rx="112" fill="#0f766e"/>
+	<g>
+		<path d="M166 52 L194 112 H138 Z" fill="#f8fafc"/>
+		<line x1="166" y1="56" x2="404" y2="114" stroke="#f8fafc" stroke-width="8" stroke-linecap="round"/>
+		<line x1="166" y1="56" x2="112" y2="110" stroke="#f8fafc" stroke-width="8" stroke-linecap="round"/>
+		<rect x="148" y="104" width="36" height="304" fill="#f8fafc"/>
+		<path d="M148 150 L184 186 M184 186 L148 222 M148 222 L184 258 M184 258 L148 294 M148 294 L184 330 M184 330 L148 366" stroke="#0f766e" stroke-width="7" fill="none"/>
+		<rect x="96" y="108" width="324" height="30" rx="6" fill="#f8fafc"/>
+		<rect x="92" y="138" width="56" height="44" rx="6" fill="#94a3b8"/>
+		<line x1="364" y1="138" x2="364" y2="250" stroke="#f8fafc" stroke-width="8"/>
+		<rect x="292" y="250" width="144" height="92" rx="8" fill="#fbbf24"/>
+		<path d="M320 266 V326 M348 266 V326 M376 266 V326 M404 266 V326" stroke="#b45309" stroke-width="8" stroke-linecap="round"/>
+		<rect x="100" y="404" width="132" height="32" rx="8" fill="#f8fafc"/>
+	</g>
+</svg>

@@ -25,7 +25,7 @@ crates/
                            handlers live in crane-server/src/api)
   crane-migrate/           read-only BoltDB reader + portainer.db importer
   crane-wasm/              wasm-bindgen crate used by web workers (not a default member)
-web/                       web UI (PWA); see its README and the frontend ADR
+web/                       SvelteKit 3 SPA (Svelte 5, TS, PWA); imports use `#lib/...` (no `$lib`), config in vite.config.ts
 charts/container-crane/    Helm chart (k3s defaults: Traefik ingress, local-path storage)
 deploy/compose/            compose install for standalone Docker hosts
 docs/                      analysis, architecture, roadmap, ADRs (docs/adr/NNNN-title.md)
@@ -45,14 +45,15 @@ Rust toolchain lives in `~/.cargo/bin` (prepend it to PATH if `cargo` is not fou
 | Task | Command |
 |------|---------|
 | Check | `cargo check --workspace` |
-| Gates | Sluice `verify` tool (gates `fmt`, `clippy`, `test` in `.sluice.toml`; they run through `scripts/with-rust.sh` so `~/.cargo/bin` is on PATH) |
+| Gates | Sluice `verify` tool (gates `fmt`, `clippy`, `test`, `chart`, `web` in `.sluice.toml`; they run through `scripts/with-rust.sh` so `~/.cargo/bin` is on PATH) |
 | Test | `cargo test --workspace` (only when Sluice is unavailable) |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format | `cargo fmt --all` |
 | Run server | `cargo run -p crane-server -- --data ./data --bind 127.0.0.1:9000` (`--help` lists flags) |
-| WASM | `wasm-pack build crates/crane-wasm --target web --out-dir ../../web/src/wasm/pkg` (TODO) |
-| Web UI | `cd web && pnpm install && pnpm dev` (TODO) |
-| Helm lint | `helm lint charts/container-crane` |
+| WASM | `cd web && pnpm wasm` (wasm-pack, profile `release-wasm`, output `web/src/lib/wasm/pkg`, gitignored) |
+| Web UI | `cd web && pnpm install && pnpm dev` (proxies `/api` to 127.0.0.1:9000); `pnpm build` → `web/build`, embedded by crane-server; `pnpm check`, `pnpm test` |
+| Helm | `scripts/chart-test.sh` (lint + render matrix; Sluice gate `chart`) |
+| Image | `docker build -t container-crane:dev .` |
 
 TODO entries become real as Phase 2 lands; update this table when they do.
 
@@ -68,6 +69,8 @@ TODO entries become real as Phase 2 lands; update this table when they do.
   of the compatibility layer.
 - Every new endpoint: test in the owning crate; compat endpoints also get an entry in
   the API coverage table in `docs/portainer-feature-analysis.md` / `docs/api-coverage.md`.
+- npm dependencies respect pnpm's minimum release age: never add
+  `minimumReleaseAgeExclude` entries; lower the version range instead.
 - Tests that need Docker or Kubernetes are `#[ignore]` by default and run against local
   throwaway environments only (local Docker, k3d/kind).
 

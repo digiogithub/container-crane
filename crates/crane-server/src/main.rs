@@ -12,6 +12,14 @@ async fn main() -> anyhow::Result<()> {
     init_tracing(&config);
 
     let state = AppState::open(config.clone()).await?;
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    if config.snapshot_interval > 0 {
+        crane_server::jobs::spawn_snapshots(
+            state.clone(),
+            std::time::Duration::from_secs(config.snapshot_interval),
+            shutdown_rx,
+        );
+    }
     let app = crane_server::api::router(state);
 
     if config.http_disabled {
@@ -21,6 +29,7 @@ async fn main() -> anyhow::Result<()> {
         tokio::net::TcpListener::bind(config.bind).await.with_context(|| format!("binding {}", config.bind))?;
     tracing::info!(addr = %config.bind, version = env!("CARGO_PKG_VERSION"), "container-crane listening");
     axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    let _ = shutdown_tx.send(true);
     tracing::info!("shut down");
     Ok(())
 }

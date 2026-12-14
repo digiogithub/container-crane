@@ -4,10 +4,16 @@
 //! - `/api/crane/*`: the native API.
 //! - `/healthz`: liveness probe.
 
+pub mod auth;
+mod environments;
+pub mod error;
+mod sso;
 mod system;
+mod users;
+mod ws;
 
 use axum::Router;
-use axum::routing::get;
+use axum::routing::{any, delete, get, post};
 use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
@@ -19,6 +25,31 @@ pub fn router(state: AppState) -> Router {
         .route("/api/status", get(system::status))
         .route("/api/system/status", get(system::status))
         .route("/api/system/version", get(system::version))
+        .route("/api/auth", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/users/admin/check", get(users::admin_check))
+        .route("/api/users/admin/init", post(users::admin_init))
+        .route("/api/users", post(environments::create_user))
+        .route("/api/users/me", get(users::me))
+        .route("/api/endpoints", get(environments::compat_list))
+        .route("/api/endpoints/snapshot", post(environments::compat_snapshot_all))
+        .route("/api/endpoints/{id}", get(environments::compat_get))
+        .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
+        .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
+        .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
+        .route("/api/websocket/exec", get(ws::exec))
+        .route("/api/crane/environments", get(environments::list).post(environments::create))
+        .route("/api/crane/environments/{id}", delete(environments::delete))
+        .route("/api/crane/role-bindings", get(environments::list_bindings).post(environments::put_binding))
+        .route("/api/crane/role-bindings/{id}", delete(environments::delete_binding))
+        .route("/api/crane/teams", post(environments::create_team))
+        .route("/api/users/{id}/tokens", get(users::list_tokens).post(users::create_token))
+        .route("/api/users/{id}/tokens/{key_id}", delete(users::delete_token))
+        .route("/api/auth/oauth/{provider}/login", get(sso::login))
+        .route("/api/auth/oauth/{provider}/callback", get(sso::callback))
+        .route("/api/crane/auth/providers", get(sso::providers))
+        .route("/api/crane/sso/identities", get(sso::list_identities).post(sso::add_identity))
+        .route("/api/crane/sso/identities/{id}", delete(sso::delete_identity))
         .route("/api/crane/system/info", get(system::info))
         .fallback(system::not_found)
         .layer(TraceLayer::new_for_http())

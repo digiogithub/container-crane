@@ -1,1 +1,100 @@
-# TODO(M1): full values (image, ingress, persistence, rbac, agent DaemonSet).
+# Default values for container-crane. Defaults target k3s: Traefik ingress and the
+# local-path storage class. See docs/adr/0011-packaging-install.md.
+
+image:
+  repository: ghcr.io/digiogithub/container-crane  # placeholder until publishing is decided
+  tag: ""          # defaults to the chart appVersion
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+# Extra command-line flags passed to the server (see `container-crane --help`).
+extraArgs: []
+extraEnv: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+rbac:
+  # Grants the server cluster-admin so it can manage the local cluster in-cluster.
+  # Set `minimal: true` to grant only read access plus what the MVP needs.
+  create: true
+  minimal: false
+
+persistence:
+  enabled: true
+  storageClass: local-path
+  accessMode: ReadWriteOnce
+  size: 10Gi
+  existingClaim: ""
+
+service:
+  type: ClusterIP
+  httpPort: 9000
+  httpsPort: 9443
+  # Used when type is NodePort (same node ports as the reference chart, to ease a swap).
+  httpNodePort: 30777
+  httpsNodePort: 30779
+  edgePort: 8000
+  edgeNodePort: 30776
+
+edge:
+  enabled: false
+
+ingress:
+  enabled: true
+  className: traefik
+  annotations: {}
+  host: ""          # empty = match any host
+  path: /
+  tls: []           # - secretName: crane-tls
+                    #   hosts: [crane.example.com]
+
+# Initial administrator. Either reference an existing secret holding a plain-text
+# password under `key`, or leave empty to create the admin through the setup token
+# printed in the server log.
+admin:
+  existingSecret: ""
+  key: password
+
+# OAuth client secrets for GitHub / Google SSO (keys: githubClientSecret,
+# googleClientSecret). Allowed emails are configured in the UI/API, never here.
+sso:
+  existingSecret: ""
+
+# Import an existing installation's data volume on first start (ADR 0009).
+# Not implemented yet (milestone M2): enabling it makes the server refuse to start.
+importPortainer:
+  enabled: false
+  existingClaim: ""
+  secretName: ""   # secret holding the source encryption key file, if the store is encrypted
+
+# Optional agent DaemonSet (ADR 0010); disabled until the agent milestone.
+agent:
+  enabled: false
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 512Mi
+
+podSecurityContext:
+  fsGroup: 1000
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

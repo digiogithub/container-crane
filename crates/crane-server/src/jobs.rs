@@ -1,0 +1,116 @@
+//! Background jobs: environment snapshots (status + summary counts).
+
+use std::time::Duration;
+
+use axum::body::Body;
+use crane_core::model::{Environment, EnvironmentKind};
+use crane_store::Snapshot;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+
+use crate::state::{AppState, now_unix};
+
+async fn docker_get(state: &AppState, env: &Environment, path: &str) -> anyhow::Result<Value> {
+    let (client, addr) = state.engine(env)?;
+    let req = axum::http::Request::get(format!("{}{path}", addr.base())).header("host", "docker").body(Body::empty())?;
+    let res = tokio::time::timeout(Duration::from_secs(10), client.request(req)).await??;
+    anyhow::ensure!(res.status().is_success(), "GET {path}: {}", res.status());
+    Ok(serde_json::from_slice(&res.into_body().collect().await?.to_bytes())?)
+}
+
+/// Summarises a Docker engine in the compatible snapshot field names.
+async fn docker_snapshot(state: &AppState, env: &Environment) -> anyhow::Result<Value> {
+    let info = docker_get(state, env, "/info").await?;
+    let containers = docker_get(state, env, "/containers/json?all=1").await?;
+    let images = docker_get(state, env, "/images/json").await?;
+    let volumes = docker_get(state, env, "/volumes").await?;
+    let list = containers.as_array().cloned().unwrap_or_default();
+    let count = |pred: &dyn Fn(&Value) -> bool| list.iter().filter(|c| pred(c)).count();
+    let status = |c: &Value| c["Status"].as_str().unwrap_or("").to_owned();
+    Ok(json!({
+        "Time": now_unix(),
+        "DockerVersion": info["ServerVersion"],
+        "Swarm": info["Swarm"]["LocalNodeState"] == "active",
+        "TotalCPU": info["NCPU"],
+        "TotalMemory": info["MemTotal"],
+        "ContainerCount": list.len(),
+        "RunningContainerCount": count(&|c| c["State"] == "running"),
+        "StoppedContainerCount": count(&|c| c["State"] == "exited" || c["State"] == "created" || c["State"] == "dead"),
+        "HealthyContainerCount": count(&|c| status(c).contains("(healthy)")),
+        "UnhealthyContainerCount": count(&|c| status(c).contains("(unhealthy)")),
+        "ImageCount": images.as_array().map(|a| a.len()).unwrap_or(0),
+        "VolumeCount": volumes["Volumes"].as_array().map(|a| a.len()).unwrap_or(0),
+    }))
+}
+
+async fn kube_snapshot(state: &AppState, env: &Environment) -> anyhow::Result<Value> {
+    let client = state.kube_client(env).await?;
+    let version = tokio::time::timeout(Duration::from_secs(10), client.apiserver_version()).await??;
+    let nodes: Value = {
+        let req = axum::http::Request::get("/api/v1/nodes").body(Vec::<u8>::new())?;
+        tokio::time::timeout(Duration::from_secs(10), client.request::<Value>(req)).await??
+    };
+    let items = nodes["items"].as_array().cloned().unwrap_or_default();
+    Ok(json!({
+        "Time": now_unix(),
+        "KubernetesVersion": version.git_version,
+        "NodeCount": items.len(),
+    }))
+}
+
+/// Takes one snapshot of one environment and stores it.
+pub async fn snapshot_environment(state: &AppState, env: &Environment) -> Snapshot {
+    let result = match env.kind {
+        EnvironmentKind::Docker => docker_snapshot(state, env).await,
+        k if k.is_kubernetes() => kube_snapshot(state, env).await,
+        _ => Err(anyhow::anyhow!("snapshots not supported for this environment type yet")),
+    };
+    let snap = match result {
+        Ok(data) => {
+            Snapshot { environment_id: env.id, status: 1, taken_at: now_unix() as i64, data, error: String::new() }
+        }
+        Err(e) => Snapshot {
+            environment_id: env.id,
+            status: 2,
+            taken_at: now_unix() as i64,
+            data: json!({}),
+            error: e.to_string(),
+        },
+    };
+    if let Err(e) = state.store().put_snapshot(&snap).await {
+        tracing::warn!(env = env.id, error = %e, "storing snapshot failed");
+    }
+    snap
+}
+
+/// Snapshots every environment concurrently.
+pub async fn snapshot_all(state: &AppState) {
+    let envs = match state.store().environments().await {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::warn!(error = %e, "listing environments for snapshots failed");
+            return;
+        }
+    };
+    let mut set = tokio::task::JoinSet::new();
+    for env in envs {
+        let st = state.clone();
+        set.spawn(async move { snapshot_environment(&st, &env).await });
+    }
+    while set.join_next().await.is_some() {}
+}
+
+/// Runs [`snapshot_all`] every `interval` until `shutdown` fires.
+pub fn spawn_snapshots(state: AppState, interval: Duration, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(interval);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => snapshot_all(&state).await,
+                _ = shutdown.changed() => break,
+            }
+        }
+        tracing::debug!("snapshot job stopped");
+    });
+}

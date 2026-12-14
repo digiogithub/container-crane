@@ -1,9 +1,23 @@
 [package]
 name = "crane-docker"
-description = "Docker Engine and Swarm adapter (bollard) and Docker API proxy."
+description = "Docker Engine and Swarm adapter: engine connector, Docker API reverse proxy, permission mapping."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+crane-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+http = "1"
+http-body-util.workspace = true
+bytes = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+tower-service = "0.3"
+
+[dev-dependencies]

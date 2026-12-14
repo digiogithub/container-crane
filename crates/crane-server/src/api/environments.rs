@@ -1,0 +1,351 @@
+//! Environments: native CRUD, compatible list/get, role bindings and teams admin, and
+//! the Docker API proxy.
+
+use axum::Json;
+use axum::body::{Body, Bytes};
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use crane_compat::endpoints::{Endpoint, endpoint_status, endpoint_type};
+use crane_compat::users::{User as UserDto, UserCreatePayload};
+use crane_core::model::{Environment, EnvironmentKind, GlobalRole, UNASSIGNED_GROUP_ID};
+use crane_core::rbac::{Access, Permission, RoleBinding, Target, effective_access};
+use crane_docker::engine::EngineAddr;
+use crane_store::{NewEnvironment, NewUser};
+use serde::{Deserialize, Serialize};
+
+use super::auth::Auth;
+use super::error::{ApiError, ApiResult, parse_body};
+use crate::state::AppState;
+
+fn compat_type(k: EnvironmentKind) -> i64 {
+    match k {
+        EnvironmentKind::Docker => endpoint_type::DOCKER,
+        EnvironmentKind::DockerAgent => endpoint_type::AGENT_ON_DOCKER,
+        EnvironmentKind::DockerEdgeAgent => endpoint_type::EDGE_AGENT_ON_DOCKER,
+        EnvironmentKind::KubernetesLocal | EnvironmentKind::KubernetesKubeconfig => endpoint_type::KUBERNETES_LOCAL,
+        EnvironmentKind::KubernetesAgent => endpoint_type::AGENT_ON_KUBERNETES,
+        EnvironmentKind::KubernetesEdgeAgent => endpoint_type::EDGE_AGENT_ON_KUBERNETES,
+    }
+}
+
+fn to_compat(e: &Environment, snaps: &[crane_store::Snapshot]) -> Endpoint {
+    let snap = snaps.iter().find(|s| s.environment_id == e.id);
+    Endpoint {
+        id: e.id,
+        name: e.name.clone(),
+        kind: compat_type(e.kind),
+        url: e.url.clone(),
+        public_url: e.public_url.clone().unwrap_or_default(),
+        group_id: e.group_id,
+        tag_ids: e.tag_ids.clone(),
+        status: snap.map(|s| s.status).unwrap_or(endpoint_status::UP),
+        snapshots: snap.filter(|s| s.status == endpoint_status::UP).map(|s| vec![s.data.clone()]).unwrap_or_default(),
+        user_access_policies: Default::default(),
+        team_access_policies: Default::default(),
+    }
+}
+
+async fn access(state: &AppState, auth: &Auth, env: &Environment) -> ApiResult<Access> {
+    let bindings = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
+    Ok(effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &bindings))
+}
+
+async fn visible(state: &AppState, auth: &Auth) -> ApiResult<Vec<Environment>> {
+    let all = state.store().environments().await?;
+    if auth.principal.is_admin() {
+        return Ok(all);
+    }
+    let bindings = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
+    Ok(all
+        .into_iter()
+        .filter(|e| {
+            effective_access(&auth.principal, Target { environment: e.id, group: e.group_id }, &bindings).has_any()
+        })
+        .collect())
+}
+
+/// `GET /api/endpoints` (compatible).
+pub async fn compat_list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<Endpoint>>> {
+    let snaps = state.store().snapshots().await?;
+    Ok(Json(visible(&state, &auth).await?.iter().map(|e| to_compat(e, &snaps)).collect()))
+}
+
+/// `GET /api/endpoints/{id}` (compatible).
+pub async fn compat_get(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Endpoint>> {
+    let env = state.store().environment(id).await?;
+    if !access(&state, &auth, &env).await?.has_any() {
+        return Err(ApiError::forbidden("No access to this environment"));
+    }
+    Ok(Json(to_compat(&env, &state.store().snapshots().await?)))
+}
+
+/// Native environment payload.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct EnvironmentDto {
+    #[serde(default)]
+    pub id: i64,
+    pub name: String,
+    pub kind: EnvironmentKind,
+    pub url: String,
+    #[serde(default)]
+    pub public_url: Option<String>,
+    #[serde(default)]
+    pub group_id: Option<i64>,
+    #[serde(default)]
+    pub tag_ids: Vec<i64>,
+    /// Kubeconfig YAML for `kubernetes_kubeconfig` environments (write-only).
+    #[serde(default, skip_serializing)]
+    pub kubeconfig: Option<String>,
+}
+
+impl From<Environment> for EnvironmentDto {
+    fn from(e: Environment) -> Self {
+        Self {
+            id: e.id,
+            name: e.name,
+            kind: e.kind,
+            url: e.url,
+            public_url: e.public_url,
+            group_id: Some(e.group_id),
+            tag_ids: e.tag_ids,
+            kubeconfig: None,
+        }
+    }
+}
+
+/// `GET /api/crane/environments`.
+pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<EnvironmentDto>>> {
+    Ok(Json(visible(&state, &auth).await?.into_iter().map(Into::into).collect()))
+}
+
+/// `POST /api/crane/environments` (admin).
+pub async fn create(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(p): Json<EnvironmentDto>,
+) -> ApiResult<impl IntoResponse> {
+    auth.require_admin()?;
+    if p.name.trim().is_empty() {
+        return Err(ApiError::bad_request("Name is required"));
+    }
+    let mut url = p.url.clone();
+    let mut kubeconfig_secret = None;
+    match p.kind {
+        EnvironmentKind::Docker => {
+            EngineAddr::parse(&p.url).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        }
+        EnvironmentKind::KubernetesLocal => url = "https://kubernetes.default.svc".into(),
+        EnvironmentKind::KubernetesKubeconfig => {
+            let kc = p.kubeconfig.as_deref().ok_or_else(|| ApiError::bad_request("kubeconfig is required"))?;
+            url = crane_kube::cluster::validate_kubeconfig(kc).map_err(|e| ApiError::bad_request(e.to_string()))?;
+            let ct = state.secrets().encrypt(kc.as_bytes()).map_err(ApiError::internal)?;
+            kubeconfig_secret = Some(state.store().put_secret("kubeconfig", &ct).await?);
+        }
+        _ => return Err(ApiError::bad_request("This environment type is not supported yet")),
+    }
+    let env = state
+        .store()
+        .create_environment(NewEnvironment {
+            id: None,
+            name: p.name.trim().into(),
+            kind: p.kind,
+            url,
+            public_url: p.public_url,
+            group_id: p.group_id.unwrap_or(UNASSIGNED_GROUP_ID),
+            tag_ids: p.tag_ids,
+        })
+        .await?;
+    if let Some(sid) = kubeconfig_secret {
+        state.store().set_environment_config(env.id, &serde_json::json!({ "kubeconfig_secret": sid })).await?;
+    }
+    Ok((StatusCode::CREATED, Json(EnvironmentDto::from(env))))
+}
+
+/// `DELETE /api/crane/environments/{id}` (admin).
+pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    if let Some(sid) = state.store().environment_config(id).await?["kubeconfig_secret"].as_i64() {
+        state.store().delete_secret(sid).await?;
+    }
+    state.store().delete_environment(id).await?;
+    state.forget_engine(id);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Role binding in the native API.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct RoleBindingDto {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(flatten)]
+    pub binding: RoleBinding,
+}
+
+/// `GET /api/crane/role-bindings` (admin).
+pub async fn list_bindings(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<RoleBindingDto>>> {
+    auth.require_admin()?;
+    Ok(Json(
+        state.store().role_bindings().await?.into_iter().map(|(id, binding)| RoleBindingDto { id, binding }).collect(),
+    ))
+}
+
+/// `POST /api/crane/role-bindings` (admin): create or replace.
+pub async fn put_binding(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(b): Json<RoleBinding>,
+) -> ApiResult<impl IntoResponse> {
+    auth.require_admin()?;
+    let id = state.store().put_role_binding(b).await?;
+    Ok((StatusCode::CREATED, Json(RoleBindingDto { id, binding: b })))
+}
+
+/// `DELETE /api/crane/role-bindings/{id}` (admin).
+pub async fn delete_binding(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    state.store().delete_role_binding(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TeamDto {
+    pub name: String,
+    #[serde(default)]
+    pub members: Vec<i64>,
+}
+
+/// `POST /api/crane/teams` (admin).
+pub async fn create_team(
+    State(state): State<AppState>,
+    auth: Auth,
+    Json(t): Json<TeamDto>,
+) -> ApiResult<impl IntoResponse> {
+    auth.require_admin()?;
+    let id = state.store().create_team(t.name.trim()).await?;
+    for m in t.members {
+        state.store().add_team_member(id, m, false).await?;
+    }
+    Ok((StatusCode::CREATED, Json(serde_json::json!({ "id": id }))))
+}
+
+/// `POST /api/users` (compatible, admin): create a user.
+pub async fn create_user(State(state): State<AppState>, auth: Auth, body: Bytes) -> ApiResult<Json<UserDto>> {
+    auth.require_admin()?;
+    let p: UserCreatePayload = parse_body(&body)?;
+    let role =
+        GlobalRole::from_compat_code(p.role.unwrap_or(2)).ok_or_else(|| ApiError::bad_request("Invalid role"))?;
+    let hash = if p.password.is_empty() {
+        None // SSO-only user
+    } else {
+        crane_auth::password::check_policy(&p.password, state.config().password_min_length)
+            .map_err(|e| ApiError::bad_request(e.to_string()))?;
+        Some(crane_auth::password::hash(&p.password).map_err(ApiError::internal)?)
+    };
+    let u = state
+        .store()
+        .create_user(NewUser { id: None, username: p.username.trim().into(), password_hash: hash, role })
+        .await?;
+    Ok(Json(UserDto { id: u.id, username: u.username, role: u.role.compat_code() }))
+}
+
+/// `ANY /api/endpoints/{id}/docker/{*path}`: Docker Engine API proxy with RBAC.
+pub async fn docker_proxy(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, path)): Path<(i64, String)>,
+    req: Request,
+) -> ApiResult<Response> {
+    let env = state.store().environment(id).await?;
+    if env.kind != EnvironmentKind::Docker {
+        return Err(ApiError::bad_request("Not a Docker environment"));
+    }
+    let engine_path = format!("/{path}");
+    let permission = crane_docker::permissions::required(req.method(), &engine_path);
+    let acc = access(&state, &auth, &env).await?;
+    if !acc.has_any() {
+        return Err(ApiError::forbidden("No access to this environment"));
+    }
+    if !acc.allows(permission) {
+        return Err(ApiError::forbidden(format!("Missing permission {}", permission.as_str())));
+    }
+    if acc.ownership_restricted && permission != Permission::ResourceRead {
+        // TODO(CRANE-US-0052): resource ownership; until then standard users act on all
+        // resources their role allows.
+        tracing::debug!(user = auth.user.id, "ownership filtering not implemented yet");
+    }
+    let (client, addr) = state.engine(&env).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let (mut parts, body) = req.into_parts();
+    let pq = match parts.uri.query() {
+        Some(q) => format!("{engine_path}?{q}"),
+        None => engine_path,
+    };
+    parts.uri = pq.parse().map_err(|_| ApiError::bad_request("Invalid path"))?;
+    let res = crane_docker::proxy::forward(&client, &addr, axum::http::Request::from_parts(parts, body))
+        .await
+        .map_err(|e| match e {
+            crane_docker::proxy::ProxyError::BadPath => ApiError::bad_request("Invalid path"),
+            crane_docker::proxy::ProxyError::Unreachable(d) => {
+                ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Docker environment", d)
+            }
+        })?;
+    Ok(res.map(Body::new))
+}
+
+/// `ANY /api/endpoints/{id}/kubernetes/{*path}`: Kubernetes API proxy with RBAC.
+pub async fn kubernetes_proxy(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, path)): Path<(i64, String)>,
+    req: Request,
+) -> ApiResult<Response> {
+    let env = state.store().environment(id).await?;
+    if !env.kind.is_kubernetes() {
+        return Err(ApiError::bad_request("Not a Kubernetes environment"));
+    }
+    let api_path = format!("/{path}");
+    let permission = crane_kube::permissions::required(req.method(), &api_path);
+    let acc = access(&state, &auth, &env).await?;
+    if !acc.has_any() {
+        return Err(ApiError::forbidden("No access to this environment"));
+    }
+    if !acc.allows(permission) {
+        return Err(ApiError::forbidden(format!("Missing permission {}", permission.as_str())));
+    }
+    // TODO(CRANE-US-0019): namespace access lists for non-administrators.
+    let client = state.kube_client(&env).await.map_err(|e| {
+        ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Kubernetes environment", e.to_string())
+    })?;
+    let (mut parts, body) = req.into_parts();
+    parts.uri = match parts.uri.query() {
+        Some(q) => format!("{api_path}?{q}"),
+        None => api_path,
+    }
+    .parse()
+    .map_err(|_| ApiError::bad_request("Invalid path"))?;
+    let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let res = crane_kube::proxy::forward(&client, axum::http::Request::from_parts(parts, bytes)).await.map_err(
+        |e| match e {
+            crane_kube::proxy::ProxyError::BadPath => ApiError::bad_request("Invalid path"),
+            crane_kube::proxy::ProxyError::Unreachable(d) => {
+                ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Kubernetes environment", d)
+            }
+        },
+    )?;
+    Ok(res.map(Body::new))
+}
+
+/// `POST /api/endpoints/{id}/snapshot` (compatible, admin): snapshot now.
+pub async fn compat_snapshot(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    let env = state.store().environment(id).await?;
+    crate::jobs::snapshot_environment(&state, &env).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `POST /api/endpoints/snapshot` (compatible, admin): snapshot every environment.
+pub async fn compat_snapshot_all(State(state): State<AppState>, auth: Auth) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    crate::jobs::snapshot_all(&state).await;
+    Ok(StatusCode::NO_CONTENT)
+}

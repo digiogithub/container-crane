@@ -47,3 +47,19 @@ timeout = "30m"
 hooks = ["pre-push"]
 key_inputs = ["scripts/with-rust.sh rustc --version"]
 env = { CARGO_BUILD_JOBS = "4" }
+
+[gates.chart]
+# Helm chart lint + render matrix.
+cmd = "scripts/chart-test.sh"
+weight = 1
+timeout = "5m"
+hooks = ["pre-commit"]
+key_inputs = ["helm version --short"]
+
+[gates.web]
+# Web UI type check + unit tests (builds the WASM package first if missing).
+cmd = "scripts/with-rust.sh sh -c 'cd web && pnpm install --frozen-lockfile --silent && pnpm check && pnpm test'"
+weight = 2
+timeout = "15m"
+hooks = ["pre-commit"]
+key_inputs = ["node --version", "pnpm --version"]

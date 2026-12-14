@@ -1,1 +1,9 @@
-//! Kubernetes adapter (kube-rs): resources, Helm, kubectl shell, API proxy.
+//! Kubernetes adapter (kube-rs).
+//!
+//! - [`cluster`]: builds clients for in-cluster and kubeconfig environments.
+//! - [`proxy`]: the raw API proxy behind `/api/endpoints/{id}/kubernetes/*`.
+//! - [`permissions`]: which RBAC permission a Kubernetes API call needs.
+
+pub mod cluster;
+pub mod permissions;
+pub mod proxy;

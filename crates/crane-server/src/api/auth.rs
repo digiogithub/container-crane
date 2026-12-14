@@ -1,0 +1,174 @@
+//! Authentication: the `Auth` extractor and `/api/auth` routes.
+//!
+//! Credentials are accepted, in order, from `Authorization: Bearer <jwt>`, `X-API-Key`
+//! and the session cookie set by the web UI. Cookie-authenticated mutating requests must
+//! come from the same origin (`Sec-Fetch-Site` / `Origin`), ADR 0006.
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::{FromRequestParts, State};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use crane_compat::users::{AuthenticatePayload, AuthenticateResponse};
+use crane_core::model::User;
+use crane_core::rbac::Principal;
+
+use super::error::{ApiError, ApiResult, parse_body};
+use crate::state::{AppState, now_unix};
+
+/// Name of the session cookie used by the web UI.
+pub const SESSION_COOKIE: &str = "crane_session";
+
+/// How the caller authenticated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMethod {
+    Bearer,
+    ApiKey,
+    Cookie,
+}
+
+/// An authenticated caller.
+#[derive(Debug, Clone)]
+pub struct Auth {
+    pub user: User,
+    pub principal: Principal,
+    pub method: AuthMethod,
+}
+
+impl Auth {
+    pub fn require_admin(&self) -> ApiResult<()> {
+        if self.principal.is_admin() { Ok(()) } else { Err(ApiError::forbidden("Administrator access required")) }
+    }
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
+        let (k, v) = kv.trim().split_once('=')?;
+        (k == name).then_some(v)
+    })
+}
+
+fn same_origin(headers: &HeaderMap) -> bool {
+    if let Some(site) = headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) {
+        return matches!(site, "same-origin" | "none");
+    }
+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
+    let origin = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
+    match (host, origin) {
+        (Some(h), Some(o)) => o.split_once("://").map(|(_, rest)| rest) == Some(h),
+        _ => false,
+    }
+}
+
+impl FromRequestParts<AppState> for Auth {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Self::Rejection> {
+        let headers = &parts.headers;
+        let bearer = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
+        let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+
+        let (user, method) = if let Some(token) = bearer {
+            (user_from_jwt(state, token).await?, AuthMethod::Bearer)
+        } else if let Some(key) = api_key {
+            let rec = state
+                .store()
+                .use_api_key(&crane_auth::apikey::digest(key))
+                .await
+                .map_err(|_| ApiError::unauthorized())?;
+            (state.store().user(rec.user_id).await.map_err(|_| ApiError::unauthorized())?.user, AuthMethod::ApiKey)
+        } else if let Some(token) = cookie_value(headers, SESSION_COOKIE) {
+            if !matches!(parts.method, Method::GET | Method::HEAD | Method::OPTIONS) && !same_origin(headers) {
+                return Err(ApiError::forbidden("Cross-origin request rejected"));
+            }
+            (user_from_jwt(state, token).await?, AuthMethod::Cookie)
+        } else {
+            return Err(ApiError::unauthorized());
+        };
+        let teams = state.store().teams_of(user.id).await?;
+        let principal = Principal { user_id: user.id, role: user.role, teams };
+        Ok(Auth { user, principal, method })
+    }
+}
+
+async fn user_from_jwt(state: &AppState, token: &str) -> ApiResult<User> {
+    let claims = state.jwt().verify(token, now_unix()).map_err(|_| ApiError::unauthorized())?;
+    let rec = state.store().user(claims.id).await.map_err(|_| ApiError::unauthorized())?;
+    if rec.user.token_version != claims.tv {
+        return Err(ApiError::unauthorized());
+    }
+    Ok(rec.user)
+}
+
+fn session_cookie(state: &AppState, value: &str, max_age: u64) -> HeaderValue {
+    // `Secure` is added once the HTTPS listener lands; the cookie is httpOnly and strict.
+    let _ = state;
+    HeaderValue::from_str(&format!("{SESSION_COOKIE}={value}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}"))
+        .unwrap_or_else(|_| HeaderValue::from_static(""))
+}
+
+fn client_origin(headers: &HeaderMap) -> String {
+    headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(',').next())
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+/// `POST /api/auth`: username/password login. Returns `{"jwt"}` and sets the UI cookie.
+pub async fn login(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+    let p: AuthenticatePayload = parse_body(&body)?;
+    let origin = client_origin(&headers);
+    let now = state.mono_secs();
+    if !state.login_limiter().check(&format!("u:{}", p.username.to_lowercase()), now)
+        || (!origin.is_empty() && !state.login_limiter().check(&format!("ip:{origin}"), now))
+    {
+        return Err(ApiError::too_many());
+    }
+    let store = state.store();
+    let fail = |reason: &'static str| {
+        let (username, origin) = (p.username.clone(), origin.clone());
+        async move {
+            let _ = store.log_auth(&username, &origin, "password", false, reason).await;
+            ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid credentials", "Invalid credentials")
+        }
+    };
+    let Ok(rec) = store.user_by_username(&p.username).await else {
+        // Spend comparable time to avoid username enumeration by timing.
+        let _ = crane_auth::password::hash(&p.password);
+        return Err(fail("unknown user").await);
+    };
+    let Some(hash) = rec.password_hash.as_deref() else { return Err(fail("no local password").await) };
+    let Some(v) = crane_auth::password::verify(&p.password, hash) else { return Err(fail("bad password").await) };
+    if v.needs_rehash {
+        let new_hash = crane_auth::password::hash(&p.password).map_err(ApiError::internal)?;
+        // Rehash without revoking sessions: same password, stronger hash.
+        sqlx_rehash(&state, rec.user.id, &new_hash).await?;
+    }
+    let jwt = state.jwt().issue(&rec.user, now_unix()).map_err(ApiError::internal)?;
+    let _ = store.log_auth(&rec.user.username, &client_origin(&headers), "password", true, "").await;
+    let mut res = Json(AuthenticateResponse { jwt: jwt.clone() }).into_response();
+    res.headers_mut().append(header::SET_COOKIE, session_cookie(&state, &jwt, state.jwt().lifetime_secs()));
+    Ok(res)
+}
+
+async fn sqlx_rehash(state: &AppState, id: i64, hash: &str) -> ApiResult<()> {
+    state.store().replace_password_hash_keep_sessions(id, hash).await?;
+    Ok(())
+}
+
+/// `POST /api/auth/logout`: revokes every session of the caller and clears the cookie.
+pub async fn logout(State(state): State<AppState>, auth: Auth) -> ApiResult<Response> {
+    if auth.method != AuthMethod::ApiKey {
+        state.store().bump_token_version(auth.user.id).await?;
+    }
+    let mut res = StatusCode::NO_CONTENT.into_response();
+    res.headers_mut().append(header::SET_COOKIE, session_cookie(&state, "", 0));
+    Ok(res)
+}

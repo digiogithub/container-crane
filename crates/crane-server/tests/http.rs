@@ -1,53 +1,225 @@
-//! Router-level tests (no network).
+//! Router-level tests (no network): system endpoints and the authentication flow.
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{Request, StatusCode, header};
 use clap::Parser;
 use crane_server::config::Config;
 use crane_server::state::AppState;
 use http_body_util::BodyExt;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
-async fn app() -> axum::Router {
-    let config = Config::parse_from(["container-crane", "--compat-version", "2.45.0"]);
-    let store = crane_store::Store::in_memory().await.unwrap();
-    let secrets = crane_store::crypto::SecretBox::new(&[0u8; 32]).unwrap();
-    crane_server::api::router(AppState::new(config, store, secrets, "test-instance".into()))
+struct App {
+    router: axum::Router,
+    state: AppState,
 }
 
-async fn get_json(path: &str) -> (StatusCode, Value) {
-    let res = app().await.oneshot(Request::get(path).body(Body::empty()).unwrap()).await.unwrap();
-    let status = res.status();
-    let bytes = res.into_body().collect().await.unwrap().to_bytes();
-    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+async fn app_with(args: &[&str]) -> App {
+    let mut argv = vec!["container-crane", "--compat-version", "2.45.0"];
+    argv.extend_from_slice(args);
+    let config = Config::parse_from(argv);
+    let store = crane_store::Store::in_memory().await.unwrap();
+    let secrets = crane_store::crypto::SecretBox::new(&[0u8; 32]).unwrap();
+    let state = AppState::from_parts(config, store, secrets).await.unwrap();
+    App { router: crane_server::api::router(state.clone()), state }
+}
+
+async fn app() -> App {
+    app_with(&[]).await
+}
+
+struct Res {
+    status: StatusCode,
+    headers: axum::http::HeaderMap,
+    body: Value,
+}
+
+impl App {
+    async fn call(&self, req: Request<Body>) -> Res {
+        let res = self.router.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        Res { status, headers, body: serde_json::from_slice(&bytes).unwrap_or(Value::Null) }
+    }
+
+    async fn get(&self, path: &str, auth: Option<(&str, &str)>) -> Res {
+        let mut b = Request::get(path);
+        if let Some((k, v)) = auth {
+            b = b.header(k, v);
+        }
+        self.call(b.body(Body::empty()).unwrap()).await
+    }
+
+    async fn post(&self, path: &str, headers: &[(&str, &str)], body: Value) -> Res {
+        let mut b = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+        for (k, v) in headers {
+            b = b.header(*k, *v);
+        }
+        self.call(b.body(Body::from(body.to_string())).unwrap()).await
+    }
+
+    /// Creates the first admin and logs in; returns the JWT.
+    async fn admin_jwt(&self) -> String {
+        let token = self.state.setup_token().unwrap().to_owned();
+        let r = self
+            .post(
+                "/api/users/admin/init",
+                &[("X-Setup-Token", &token)],
+                json!({"Username": "admin", "Password": "a-very-long-password"}),
+            )
+            .await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        let r = self.post("/api/auth", &[], json!({"username": "admin", "password": "a-very-long-password"})).await;
+        assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+        r.body["jwt"].as_str().unwrap().to_owned()
+    }
 }
 
 #[tokio::test]
 async fn status_is_compatible() {
-    let (code, body) = get_json("/api/status").await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(body["Version"], "2.45.0");
-    assert_eq!(body["InstanceID"], "test-instance");
-}
-
-#[tokio::test]
-async fn system_version_reports_compat_version() {
-    let (code, body) = get_json("/api/system/version").await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(body["ServerVersion"], "2.45.0");
+    let a = app().await;
+    let r = a.get("/api/status", None).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body["Version"], "2.45.0");
+    assert_eq!(r.body["InstanceID"], a.state.instance_id());
+    let r = a.get("/api/system/version", None).await;
+    assert_eq!(r.body["ServerVersion"], "2.45.0");
 }
 
 #[tokio::test]
 async fn unknown_api_route_is_json_404() {
-    let (code, body) = get_json("/api/nope").await;
-    assert_eq!(code, StatusCode::NOT_FOUND);
-    assert!(body["details"].as_str().unwrap().contains("/api/nope"));
+    let r = app().await.get("/api/nope", None).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    assert!(r.body["details"].as_str().unwrap().contains("/api/nope"));
 }
 
 #[tokio::test]
-async fn native_info_has_instance_id() {
-    let (code, body) = get_json("/api/crane/system/info").await;
-    assert_eq!(code, StatusCode::OK);
-    assert_eq!(body["instance_id"], "test-instance");
+async fn admin_init_requires_setup_token_and_runs_once() {
+    let a = app().await;
+    assert_eq!(a.get("/api/users/admin/check", None).await.status, StatusCode::NOT_FOUND);
+    let body = json!({"Username": "admin", "Password": "a-very-long-password"});
+    assert_eq!(a.post("/api/users/admin/init", &[], body.clone()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        a.post("/api/users/admin/init", &[("X-Setup-Token", "wrong")], body.clone()).await.status,
+        StatusCode::FORBIDDEN
+    );
+    a.admin_jwt().await;
+    assert_eq!(a.get("/api/users/admin/check", None).await.status, StatusCode::NO_CONTENT);
+    let token = a.state.setup_token().unwrap().to_owned();
+    assert_eq!(a.post("/api/users/admin/init", &[("X-Setup-Token", &token)], body).await.status, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn admin_init_enforces_password_policy() {
+    let a = app_with(&["--no-setup-token"]).await;
+    let r = a.post("/api/users/admin/init", &[], json!({"Username": "admin", "Password": "short"})).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn closed_setup_window_refuses_init() {
+    let a = app_with(&["--no-setup-token", "--setup-window", "0"]).await;
+    let r =
+        a.post("/api/users/admin/init", &[], json!({"Username": "admin", "Password": "a-very-long-password"})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn login_me_logout_revokes_token() {
+    let a = app().await;
+    let jwt = a.admin_jwt().await;
+    let bearer = format!("Bearer {jwt}");
+    let r = a.get("/api/users/me", Some(("Authorization", &bearer))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.body, json!({"Id": 1, "Username": "admin", "Role": 1}));
+    assert_eq!(a.get("/api/users/me", None).await.status, StatusCode::UNAUTHORIZED);
+    let r = a.post("/api/auth/logout", &[("Authorization", &bearer)], json!({})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+    assert_eq!(a.get("/api/users/me", Some(("Authorization", &bearer))).await.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn login_sets_httponly_cookie_and_cookie_auth_works() {
+    let a = app().await;
+    a.admin_jwt().await;
+    let r = a.post("/api/auth", &[], json!({"Username": "admin", "Password": "a-very-long-password"})).await;
+    let cookie = r.headers.get(header::SET_COOKIE).unwrap().to_str().unwrap().to_owned();
+    assert!(cookie.contains("HttpOnly") && cookie.contains("SameSite=Strict"));
+    let pair = cookie.split(';').next().unwrap();
+    assert_eq!(a.get("/api/users/me", Some(("Cookie", pair))).await.status, StatusCode::OK);
+    // Cross-site mutation with the cookie is rejected.
+    let r = a.post("/api/auth/logout", &[("Cookie", pair), ("Sec-Fetch-Site", "cross-site")], json!({})).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = a.post("/api/auth/logout", &[("Cookie", pair), ("Sec-Fetch-Site", "same-origin")], json!({})).await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn wrong_password_is_rejected_and_logged() {
+    let a = app().await;
+    a.admin_jwt().await;
+    let r = a.post("/api/auth", &[], json!({"Username": "admin", "Password": "nope"})).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let r = a.post("/api/auth", &[], json!({"Username": "ghost", "Password": "nope"})).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // 1 successful login from admin_jwt + 2 failures.
+    assert_eq!(a.state.store().count_auth_log().await.unwrap(), 3);
+}
+
+#[tokio::test]
+async fn login_is_rate_limited() {
+    let a = app().await;
+    a.admin_jwt().await;
+    let mut last = StatusCode::OK;
+    for _ in 0..12 {
+        last = a.post("/api/auth", &[], json!({"Username": "admin", "Password": "nope"})).await.status;
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn api_key_lifecycle() {
+    let a = app().await;
+    let jwt = a.admin_jwt().await;
+    let bearer = format!("Bearer {jwt}");
+    // Wrong password.
+    let r = a
+        .post("/api/users/1/tokens", &[("Authorization", &bearer)], json!({"description": "ci", "password": "bad"}))
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    let r = a
+        .post(
+            "/api/users/1/tokens",
+            &[("Authorization", &bearer)],
+            json!({"description": "ci", "password": "a-very-long-password"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.body);
+    let raw = r.body["rawAPIKey"].as_str().unwrap().to_owned();
+    assert!(raw.starts_with("ccr_"));
+    let key_id = r.body["apiKey"]["id"].as_i64().unwrap();
+
+    let r = a.get("/api/users/me", Some(("X-API-Key", &raw))).await;
+    assert_eq!(r.status, StatusCode::OK);
+    // API keys cannot mint API keys.
+    let r = a
+        .post(
+            "/api/users/1/tokens",
+            &[("X-API-Key", &raw)],
+            json!({"description": "x", "password": "a-very-long-password"}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    let r = a.get("/api/users/1/tokens", Some(("Authorization", &bearer))).await;
+    assert_eq!(r.body.as_array().unwrap().len(), 1);
+    assert!(r.body[0]["lastUsed"].as_i64().unwrap() > 0);
+
+    let del = Request::delete(format!("/api/users/1/tokens/{key_id}"))
+        .header("Authorization", &bearer)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(a.call(del).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(a.get("/api/users/me", Some(("X-API-Key", &raw))).await.status, StatusCode::UNAUTHORIZED);
 }

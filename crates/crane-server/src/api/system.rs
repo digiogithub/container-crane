@@ -38,11 +38,17 @@ pub async fn info(State(state): State<AppState>) -> impl IntoResponse {
     }))
 }
 
-/// JSON 404 for unknown routes, so API clients get a parseable error.
-pub async fn not_found(uri: Uri) -> impl IntoResponse {
-    tracing::debug!(path = %uri.path(), "route not implemented");
-    (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "message": "Not found", "details": format!("{} is not implemented", uri.path()) })),
-    )
+/// Fallback: JSON 404 under `/api/`, otherwise the embedded web UI (SPA routing:
+/// unknown paths serve `index.html`).
+pub async fn not_found(uri: Uri) -> axum::response::Response {
+    let path = uri.path();
+    if path.starts_with("/api/") || path == "/api" {
+        tracing::debug!(path, "route not implemented");
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "message": "Not found", "details": format!("{path} is not implemented") })),
+        )
+            .into_response();
+    }
+    crate::ui::serve(path)
 }

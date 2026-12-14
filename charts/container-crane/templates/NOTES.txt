@@ -1,0 +1,12 @@
+container-crane {{ .Chart.AppVersion }} is installed in namespace {{ .Release.Namespace }}.
+
+{{- if .Values.ingress.enabled }}
+Open: http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host | default "<node-ip>" }}{{ .Values.ingress.path }}
+{{- else }}
+Port-forward: kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "crane.fullname" . }} 9000:{{ .Values.service.httpPort }}
+{{- end }}
+
+{{- if not .Values.admin.existingSecret }}
+Create the first administrator within 5 minutes using the setup token from the log:
+  kubectl -n {{ .Release.Namespace }} logs deploy/{{ include "crane.fullname" . }} | grep setup_token
+{{- end }}

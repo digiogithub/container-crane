@@ -1,0 +1,104 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "crane.fullname" . }}
+  labels: {{- include "crane.labels" . | nindent 4 }}
+spec:
+  replicas: 1   # SQLite is single-writer (ADR 0002)
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- include "crane.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- include "crane.selectorLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "crane.serviceAccountName" . }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: container-crane
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - --data=/data
+            - --bind=0.0.0.0:{{ .Values.service.httpPort }}
+            - --log-format=json
+            {{- if .Values.admin.existingSecret }}
+            - --admin-password-file=/run/secrets/crane-admin/{{ .Values.admin.key }}
+            {{- end }}
+            {{- if .Values.importPortainer.enabled }}
+            - --import-portainer=auto
+            - --import-from=/import
+            {{- end }}
+            {{- range .Values.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          env:
+            {{- if .Values.sso.existingSecret }}
+            - name: CRANE_GITHUB_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.sso.existingSecret }}, key: githubClientSecret, optional: true }
+            - name: CRANE_GOOGLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef: { name: {{ .Values.sso.existingSecret }}, key: googleClientSecret, optional: true }
+            {{- end }}
+            {{- with .Values.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - { name: http, containerPort: {{ .Values.service.httpPort }}, protocol: TCP }
+            - { name: https, containerPort: {{ .Values.service.httpsPort }}, protocol: TCP }
+            {{- if .Values.edge.enabled }}
+            - { name: edge, containerPort: {{ .Values.service.edgePort }}, protocol: TCP }
+            {{- end }}
+          livenessProbe:
+            httpGet: { path: /healthz, port: http }
+            initialDelaySeconds: 5
+            periodSeconds: 20
+          readinessProbe:
+            httpGet: { path: /api/system/status, port: http }
+            periodSeconds: 10
+          securityContext: {{- toYaml .Values.securityContext | nindent 12 }}
+          resources: {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tmp, mountPath: /tmp }
+            {{- if .Values.admin.existingSecret }}
+            - { name: admin, mountPath: /run/secrets/crane-admin, readOnly: true }
+            {{- end }}
+            {{- if .Values.importPortainer.enabled }}
+            - { name: import, mountPath: /import, readOnly: true }
+            {{- end }}
+      volumes:
+        - name: data
+          {{- if .Values.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "crane.pvcName" . }}
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+        - name: tmp
+          emptyDir: {}
+        {{- if .Values.admin.existingSecret }}
+        - name: admin
+          secret:
+            secretName: {{ .Values.admin.existingSecret }}
+        {{- end }}
+        {{- if .Values.importPortainer.enabled }}
+        - name: import
+          persistentVolumeClaim:
+            claimName: {{ required "importPortainer.existingClaim is required" .Values.importPortainer.existingClaim }}
+            readOnly: true
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.affinity }}
+      affinity: {{- toYaml . | nindent 8 }}
+      {{- end }}

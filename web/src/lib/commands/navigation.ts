@@ -1,0 +1,25 @@
+/** A navigation target shown in the sidebar and the command palette. */
+export interface NavItem {
+	id: string;
+	label: string;
+	href: string;
+	/** Inline SVG path data (24x24 viewBox, stroked). */
+	icon: string;
+	/** Sequence shortcut, e.g. `g d`. */
+	keys?: string;
+}
+
+export const mainNav: NavItem[] = [
+	{ id: 'dashboard', label: 'Dashboard', href: '/', keys: 'g h', icon: 'M3 12l9-8 9 8M5 10v10h5v-6h4v6h5V10' },
+	{ id: 'environments', label: 'Environments', href: '/environments', keys: 'g e', icon: 'M4 6h16v5H4zM4 13h16v5H4zM7 8.5h.01M7 15.5h.01' },
+	{ id: 'docker', label: 'Docker', href: '/docker', keys: 'g c', icon: 'M3 13h18c0 4-3.5 7-9 7s-9-3-9-7zM6 9h3v3H6zM10 9h3v3h-3zM14 9h3v3h-3zM10 5h3v3h-3z' },
+	{ id: 'kubernetes', label: 'Kubernetes', href: '/kubernetes', keys: 'g k', icon: 'M12 3l8 4v10l-8 4-8-4V7zM12 8v8M8.5 10l7 4M15.5 10l-7 4' },
+	{ id: 'stacks', label: 'Stacks', href: '/stacks', keys: 'g s', icon: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5' },
+	{ id: 'settings', label: 'Settings', href: '/settings', keys: 'g ,', icon: 'M12 9a3 3 0 100 6 3 3 0 000-6zM19 12l2-1-1-3-2 .3-1.3-1.3.3-2-3-1-1 2h-2l-1-2-3 1 .3 2L6 7.3 4 7 3 10l2 1v2l-2 1 1 3 2-.3 1.3 1.3-.3 2 3 1 1-2h2l1 2 3-1-.3-2 1.3-1.3 2 .3 1-3-2-1z' }
+];
+
+export const demoNav: NavItem[] = [
+	{ id: 'demo-table', label: 'Table demo (100k rows)', href: '/demo/table', icon: 'M4 5h16v14H4zM4 10h16M4 15h16M10 5v14' },
+	{ id: 'demo-logs', label: 'Log viewer demo', href: '/demo/logs', icon: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5' },
+	{ id: 'demo-terminal', label: 'Terminal demo', href: '/demo/terminal', icon: 'M4 5h16v14H4zM7 10l3 2-3 2M12 15h5' }
+];

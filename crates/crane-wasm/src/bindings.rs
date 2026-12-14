@@ -1,0 +1,111 @@
+//! Thin `wasm-bindgen` layer over the pure modules. Plain data only crosses the
+//! boundary: strings, `Uint32Array`/`Uint8Array` and string arrays.
+
+use wasm_bindgen::prelude::*;
+
+use crate::logs::{self, Level};
+
+/// Log line buffer used by the log viewer worker.
+#[wasm_bindgen(js_name = LogBuffer)]
+pub struct JsLogBuffer {
+    inner: logs::LogBuffer,
+}
+
+#[wasm_bindgen(js_class = LogBuffer)]
+impl JsLogBuffer {
+    #[wasm_bindgen(constructor)]
+    pub fn new(max_lines: u32) -> JsLogBuffer {
+        JsLogBuffer { inner: logs::LogBuffer::new(max_lines as usize) }
+    }
+
+    /// Appends a text chunk; returns the number of complete lines added.
+    pub fn push(&mut self, chunk: &str) -> u32 {
+        self.inner.push(chunk) as u32
+    }
+
+    /// Commits the pending partial line; returns whether a line was added.
+    pub fn flush(&mut self) -> bool {
+        self.inner.flush()
+    }
+
+    pub fn len(&self) -> u32 {
+        self.inner.len() as u32
+    }
+
+    #[wasm_bindgen(js_name = isEmpty)]
+    pub fn is_empty(&self) -> bool {
+        self.inner.is_empty()
+    }
+
+    /// Lines evicted so far (as a JS number; exact up to 2^53).
+    pub fn dropped(&self) -> f64 {
+        self.inner.dropped() as f64
+    }
+
+    pub fn clear(&mut self) {
+        self.inner.clear();
+    }
+
+    /// Indices of matching lines. Throws on an invalid regular expression.
+    pub fn filter(&self, query: &str, is_regex: bool, case_sensitive: bool) -> Result<Vec<u32>, JsError> {
+        self.inner.filter(query, is_regex, case_sensitive).map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// Indices of lines at `level` (`error`/`warn`/`info`/`debug`) or more severe.
+    /// An empty or unknown level returns every line.
+    #[wasm_bindgen(js_name = filterLevel)]
+    pub fn filter_level(&self, level: &str) -> Vec<u32> {
+        match Level::parse(level) {
+            Some(min) => self.inner.filter_level(min),
+            None => (0..self.inner.len() as u32).collect(),
+        }
+    }
+
+    /// Text and level filter in one pass. Throws on an invalid regular expression.
+    pub fn search(&self, query: &str, is_regex: bool, case_sensitive: bool, level: &str) -> Result<Vec<u32>, JsError> {
+        self.inner
+            .search(query, is_regex, case_sensitive, Level::parse(level))
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// Raw lines (ANSI codes kept) in `start..end`.
+    pub fn lines(&self, start: u32, end: u32) -> Vec<String> {
+        self.inner.lines(start as usize, end as usize, false)
+    }
+
+    /// ANSI-stripped lines in `start..end`.
+    #[wasm_bindgen(js_name = linesPlain)]
+    pub fn lines_plain(&self, start: u32, end: u32) -> Vec<String> {
+        self.inner.lines(start as usize, end as usize, true)
+    }
+
+    /// Lines at the given indices (e.g. a visible window of filter results).
+    #[wasm_bindgen(js_name = linesAt)]
+    pub fn lines_at(&self, indices: &[u32], plain: bool) -> Vec<String> {
+        self.inner.lines_at(indices, plain)
+    }
+
+    /// Levels at the given indices: 0 unknown, 1 debug, 2 info, 3 warn, 4 error.
+    #[wasm_bindgen(js_name = levelsAt)]
+    pub fn levels_at(&self, indices: &[u32]) -> Vec<u8> {
+        self.inner.levels_at(indices)
+    }
+}
+
+/// Validates multi-document YAML; returns `{ok, documents, diagnostics:[{document,line,column,severity,message}]}` as JSON.
+#[wasm_bindgen(js_name = yamlValidate)]
+pub fn yaml_validate(text: &str) -> String {
+    crate::yaml::validate_json(text)
+}
+
+/// Strips ANSI escape sequences.
+#[wasm_bindgen(js_name = stripAnsi)]
+pub fn strip_ansi(text: &str) -> String {
+    crate::ansi::strip(text)
+}
+
+/// Level of a single line (`error`, `warn`, `info`, `debug` or empty).
+#[wasm_bindgen(js_name = detectLevel)]
+pub fn detect_level(line: &str) -> String {
+    logs::detect_level(&crate::ansi::strip(line)).as_str().to_owned()
+}

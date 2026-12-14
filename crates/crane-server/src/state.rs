@@ -1,32 +1,86 @@
 //! Shared application state.
 
-use std::sync::Arc;
-use std::time::Instant;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
-use crane_store::Store;
+use base64::Engine;
+use crane_auth::jwt::JwtKeys;
+use crane_auth::oauth::{Endpoints, Provider, ProviderKind};
+use crane_auth::ratelimit::RateLimiter;
+use crane_core::model::{Environment, EnvironmentKind, GlobalRole};
+use crane_docker::engine::{EngineAddr, EngineClient, EngineError};
 use crane_store::crypto::SecretBox;
+use crane_store::{NewUser, Store};
 
 use crate::config::Config;
 
 /// State shared by every handler.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct AppState {
     inner: Arc<Inner>,
 }
 
-#[derive(Debug)]
 struct Inner {
     config: Config,
     store: Store,
     secrets: SecretBox,
+    jwt: JwtKeys,
+    login_limiter: RateLimiter,
+    setup_token: Option<String>,
+    providers: Vec<Provider>,
+    http: reqwest::Client,
+    engines: Mutex<HashMap<i64, (String, EngineClient<axum::body::Body>)>>,
+    kube_clients: tokio::sync::Mutex<HashMap<i64, kube::Client>>,
     instance_id: String,
     started: Instant,
 }
 
+impl std::fmt::Debug for AppState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppState").field("instance_id", &self.inner.instance_id).finish_non_exhaustive()
+    }
+}
+
 impl AppState {
-    pub fn new(config: Config, store: Store, secrets: SecretBox, instance_id: String) -> Self {
-        Self { inner: Arc::new(Inner { config, store, secrets, instance_id, started: Instant::now() }) }
+    /// Builds the state from already opened parts (also used by tests).
+    pub async fn from_parts(config: Config, store: Store, secrets: SecretBox) -> anyhow::Result<Self> {
+        let instance_id = instance_id(&store).await?;
+        let jwt = JwtKeys::new(&jwt_key(&store, &secrets).await?, config.session_timeout)?;
+        bootstrap_admin(&config, &store).await?;
+        let setup_token = if config.no_setup_token || store.count_admins().await? > 0 {
+            None
+        } else {
+            let t = crane_auth::random_token();
+            tracing::warn!(
+                setup_token = %t,
+                window_secs = config.setup_window,
+                "no administrator yet: create one with this setup token (X-Setup-Token) before the window closes"
+            );
+            Some(t)
+        };
+        let providers = providers(&config);
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(15))
+            .user_agent(concat!("container-crane/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            inner: Arc::new(Inner {
+                config,
+                store,
+                secrets,
+                jwt,
+                login_limiter: RateLimiter::new(10, 0.2),
+                setup_token,
+                providers,
+                http,
+                engines: Mutex::new(HashMap::new()),
+                kube_clients: tokio::sync::Mutex::new(HashMap::new()),
+                instance_id,
+                started: Instant::now(),
+            }),
+        })
     }
 
     /// Opens the data directory: database (with migrations), secret key, instance id.
@@ -37,8 +91,7 @@ impl AppState {
         let key_path = config.secret_key_file.clone().unwrap_or_else(|| data.join("secret.key"));
         let secrets = SecretBox::load_or_create(&key_path)
             .with_context(|| format!("loading secret key {}", key_path.display()))?;
-        let instance_id = instance_id(&store).await?;
-        Ok(Self::new(config, store, secrets, instance_id))
+        Self::from_parts(config, store, secrets).await
     }
 
     pub fn config(&self) -> &Config {
@@ -53,6 +106,78 @@ impl AppState {
         &self.inner.secrets
     }
 
+    pub fn jwt(&self) -> &JwtKeys {
+        &self.inner.jwt
+    }
+
+    pub fn login_limiter(&self) -> &RateLimiter {
+        &self.inner.login_limiter
+    }
+
+    pub fn setup_token(&self) -> Option<&str> {
+        self.inner.setup_token.as_deref()
+    }
+
+    /// Whether the first-administrator window is still open.
+    pub fn setup_window_open(&self) -> bool {
+        self.inner.started.elapsed().as_secs() < self.inner.config.setup_window
+    }
+
+    /// Configured SSO providers.
+    pub fn providers(&self) -> &[Provider] {
+        &self.inner.providers
+    }
+
+    pub fn provider(&self, kind: ProviderKind) -> Option<&Provider> {
+        self.inner.providers.iter().find(|p| p.kind == kind)
+    }
+
+    /// Pooled HTTP client for a Docker environment (re-created when its URL changes).
+    pub fn engine(&self, env: &Environment) -> Result<(EngineClient<axum::body::Body>, EngineAddr), EngineError> {
+        let addr = EngineAddr::parse(&env.url)?;
+        let mut map = self.inner.engines.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((url, c)) = map.get(&env.id)
+            && *url == env.url
+        {
+            return Ok((c.clone(), addr));
+        }
+        let c = crane_docker::engine::client(&addr);
+        map.insert(env.id, (env.url.clone(), c.clone()));
+        Ok((c, addr))
+    }
+
+    pub fn forget_engine(&self, id: i64) {
+        self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+        if let Ok(mut m) = self.inner.kube_clients.try_lock() {
+            m.remove(&id);
+        }
+    }
+
+    /// Kubernetes client for an environment (cached).
+    pub async fn kube_client(&self, env: &Environment) -> anyhow::Result<kube::Client> {
+        let mut map = self.inner.kube_clients.lock().await;
+        if let Some(c) = map.get(&env.id) {
+            return Ok(c.clone());
+        }
+        let client = match env.kind {
+            EnvironmentKind::KubernetesLocal => crane_kube::cluster::in_cluster()?,
+            EnvironmentKind::KubernetesKubeconfig => {
+                let cfg = self.store().environment_config(env.id).await?;
+                let sid = cfg["kubeconfig_secret"].as_i64().context("environment has no kubeconfig")?;
+                let yaml = String::from_utf8(self.secrets().decrypt(&self.store().secret(sid).await?)?)?;
+                crane_kube::cluster::from_kubeconfig(&yaml).await?
+            }
+            _ => anyhow::bail!("not a Kubernetes environment reachable directly"),
+        };
+        map.insert(env.id, client.clone());
+        Ok(client)
+    }
+
+    /// Outbound HTTP client (identity providers).
+    pub fn http(&self) -> &reqwest::Client {
+        &self.inner.http
+    }
+
     pub fn instance_id(&self) -> &str {
         &self.inner.instance_id
     }
@@ -60,6 +185,58 @@ impl AppState {
     pub fn uptime_secs(&self) -> u64 {
         self.inner.started.elapsed().as_secs()
     }
+
+    /// Monotonic seconds since start (rate limiting).
+    pub fn mono_secs(&self) -> f64 {
+        self.inner.started.elapsed().as_secs_f64()
+    }
+}
+
+/// Wall-clock seconds since the Unix epoch.
+pub fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// Builds the SSO providers enabled by the configuration.
+fn providers(config: &Config) -> Vec<Provider> {
+    let base = config.public_url.as_deref().unwrap_or("http://localhost:9000").trim_end_matches('/').to_owned();
+    let mut out = Vec::new();
+    let mut add =
+        |kind: ProviderKind, id: &Option<String>, secret: &Option<String>, endpoints: Endpoints, hd: Option<String>| {
+            if let (Some(id), Some(secret)) = (id, secret) {
+                let endpoints = match &config.oauth_test_base {
+                    Some(t) => Endpoints {
+                        authorize: format!("{t}/authorize"),
+                        token: format!("{t}/token"),
+                        api_or_issuer: match kind {
+                            ProviderKind::GitHub => t.clone(),
+                            ProviderKind::Google => endpoints.api_or_issuer,
+                        },
+                    },
+                    None => endpoints,
+                };
+                out.push(Provider {
+                    kind,
+                    client_id: id.clone(),
+                    client_secret: secret.clone(),
+                    redirect_uri: format!("{base}/api/auth/oauth/{}/callback", kind.id()),
+                    endpoints,
+                    hosted_domain: hd,
+                });
+            }
+        };
+    add(ProviderKind::GitHub, &config.github_client_id, &config.github_client_secret, Endpoints::github(), None);
+    add(
+        ProviderKind::Google,
+        &config.google_client_id,
+        &config.google_client_secret,
+        Endpoints::google(),
+        config.google_hosted_domain.clone(),
+    );
+    if !out.is_empty() && config.public_url.is_none() {
+        tracing::warn!("SSO enabled without --public-url; redirect URIs use http://localhost:9000");
+    }
+    out
 }
 
 /// Reads the instance id from the settings, creating it on first start.
@@ -72,21 +249,71 @@ async fn instance_id(store: &Store) -> anyhow::Result<String> {
     Ok(id)
 }
 
+/// Loads the JWT signing key (stored encrypted), generating it on first start.
+async fn jwt_key(store: &Store, secrets: &SecretBox) -> anyhow::Result<Vec<u8>> {
+    let b64 = base64::engine::general_purpose::STANDARD;
+    if let Some(enc) = store.setting::<String>("jwt_key").await? {
+        let ct = b64.decode(enc).context("decoding jwt key")?;
+        return secrets.decrypt(&ct).context("decrypting jwt key (wrong secret key file?)");
+    }
+    let key = crane_auth::jwt::generate_key();
+    store.set_setting("jwt_key", &b64.encode(secrets.encrypt(&key)?)).await?;
+    Ok(key)
+}
+
+/// Creates the `admin` user from `--admin-password-file` when no user exists.
+async fn bootstrap_admin(config: &Config, store: &Store) -> anyhow::Result<()> {
+    let Some(path) = &config.admin_password_file else { return Ok(()) };
+    if !store.users().await?.is_empty() {
+        return Ok(());
+    }
+    let pw = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let pw = pw.trim_end_matches(['\n', '\r']);
+    let hash = crane_auth::password::hash(pw)?;
+    store
+        .create_user(NewUser { id: None, username: "admin".into(), password_hash: Some(hash), role: GlobalRole::Admin })
+        .await?;
+    tracing::info!("created initial administrator 'admin' from the admin password file");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use clap::Parser;
 
     #[tokio::test]
-    async fn open_is_idempotent_and_keeps_instance_id() {
+    async fn open_is_idempotent_and_keeps_ids_and_keys() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = Config::parse_from(["container-crane", "--data", dir.path().to_str().unwrap()]);
         let a = AppState::open(cfg.clone()).await.unwrap();
         let id = a.instance_id().to_owned();
+        let user = crane_core::model::User { id: 1, username: "x".into(), role: GlobalRole::User, token_version: 0 };
+        let token = a.jwt().issue(&user, now_unix()).unwrap();
+        assert!(a.setup_token().is_some());
         drop(a);
         let b = AppState::open(cfg).await.unwrap();
         assert_eq!(b.instance_id(), id);
-        assert!(dir.path().join("crane.db").exists());
-        assert!(dir.path().join("secret.key").exists());
+        assert!(b.jwt().verify(&token, now_unix()).is_ok(), "signing key must survive restarts");
+    }
+
+    #[tokio::test]
+    async fn admin_password_file_bootstraps_admin() {
+        let dir = tempfile::tempdir().unwrap();
+        let pw = dir.path().join("pw");
+        std::fs::write(&pw, "a-long-admin-password\n").unwrap();
+        let cfg = Config::parse_from([
+            "container-crane",
+            "--data",
+            dir.path().to_str().unwrap(),
+            "--admin-password-file",
+            pw.to_str().unwrap(),
+        ]);
+        let s = AppState::open(cfg).await.unwrap();
+        assert!(s.setup_token().is_none());
+        let admin = s.store().user_by_username("admin").await.unwrap();
+        assert!(
+            crane_auth::password::verify("a-long-admin-password", admin.password_hash.as_deref().unwrap()).is_some()
+        );
     }
 }

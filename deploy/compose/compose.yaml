@@ -1,0 +1,27 @@
+# container-crane on a standalone Docker host.
+#   docker compose up -d
+# Then open http://<host>:9000 and create the first administrator within 5 minutes
+# using the setup token printed by `docker compose logs container-crane`.
+name: container-crane
+
+services:
+  container-crane:
+    image: ${CRANE_IMAGE:-ghcr.io/digiogithub/container-crane:latest}  # placeholder until publishing is decided
+    restart: unless-stopped
+    # Root is needed to use the host's Docker socket on most hosts. To harden, run as
+    # 1000 and add the socket's group instead:  user: "1000"  group_add: ["<docker gid>"]
+    user: "0"
+    command: ["--data", "/data"]
+    ports:
+      - "9000:9000"   # HTTP
+      - "9443:9443"   # HTTPS (self-signed by default)
+      # - "8000:8000" # edge tunnel, only when edge agents are used
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - crane_data:/data
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/container-crane", "--version"]
+      interval: 30s
+
+volumes:
+  crane_data:
