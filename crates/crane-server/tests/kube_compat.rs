@@ -450,6 +450,39 @@ async fn kubernetes_helpers_storage_and_policies() {
     let (st, v) = s.req(&admin, M::POST, &k("/namespaces"), Some(json!({"Name": c}))).await;
     assert_eq!(st, 200, "{v}");
 
+    // Resource over-commit: allowed by default; when off, quotas must fit the capacity
+    // minus the reserve.
+    let (st, v) = s.req(&admin, M::GET, &k("/resource_overcommit"), None).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!((v["enabled"].as_bool(), v["reservePercent"].as_i64()), (Some(true), Some(20)));
+    let cpu = v["capacity"]["cpu"].as_i64().unwrap();
+    assert!(cpu > 0, "{v}");
+    let big = format!("{}m", cpu * 2);
+    let quota = |cpu: &str| json!({"ResourceQuota": {"enabled": true, "cpu": cpu, "memory": "64Mi"}});
+    assert_eq!(
+        s.req(&admin, M::PUT, &k(&format!("/namespaces/{c}")), Some(quota(&big))).await.0,
+        200,
+        "over-commit allowed"
+    );
+    let (st, v) =
+        s.req(&admin, M::PUT, &k("/resource_overcommit"), Some(json!({"enabled": false, "reservePercent": 20}))).await;
+    assert_eq!(st, 200, "{v}");
+    let (st, v) = s.req(&admin, M::PUT, &k(&format!("/namespaces/{c}")), Some(quota(&big))).await;
+    assert_eq!(st, 400, "{v}");
+    assert!(v.to_string().contains("over-commit"), "{v}");
+    assert_eq!(s.req(&admin, M::PUT, &k(&format!("/namespaces/{c}")), Some(quota("10m"))).await.0, 200);
+    assert_eq!(
+        s.req(&admin, M::PUT, &k("/resource_overcommit"), Some(json!({"enabled": true, "reservePercent": 95}))).await.0,
+        400
+    );
+    s.req(&admin, M::PUT, &k("/resource_overcommit"), Some(json!({"enabled": true}))).await;
+    assert_eq!(
+        s.req(&admin, M::PUT, &k(&format!("/namespaces/{c}")), Some(json!({"ResourceQuota": {"enabled": false}})))
+            .await
+            .0,
+        200
+    );
+
     // A standard user granted namespace C.
     let (_, u) = s
         .req(&admin, M::POST, "/api/users", Some(json!({"Username": "ops", "Password": "ops-password-123", "Role": 2})))

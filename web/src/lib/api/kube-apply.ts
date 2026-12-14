@@ -40,6 +40,22 @@ export interface IngressControllerWrite {
 	Availability: boolean;
 }
 
+/** CPU in millicores, memory in bytes. */
+export interface ResourceAmount {
+	cpu: number;
+	memory: number;
+}
+
+/** Whether namespace quotas may add up to more than the cluster's capacity. */
+export interface ResourceOvercommit {
+	enabled: boolean;
+	/** Share of the capacity kept for the system when over-commit is off. */
+	reservePercent: number;
+	capacity: ResourceAmount;
+	/** Sum of every namespace quota. */
+	assigned: ResourceAmount;
+}
+
 export interface StorageClass {
 	metadata: { name: string; annotations?: Record<string, string> };
 	provisioner?: string;
@@ -95,6 +111,9 @@ export function helper(env: number) {
 		updateIngressControllers: (items: IngressControllerWrite[]) => http.put<null>(`${base}/ingresscontrollers`, items, quiet),
 		storageClasses: () => http.get<{ items: StorageClass[] }>(`${base}/storage_classes`, quiet),
 		/** Makes `name` the only default storage class (needs environment management). */
+		resourceOvercommit: () => http.get<ResourceOvercommit>(`${base}/resource_overcommit`, quiet),
+		/** Allows or limits quota over-commit (needs environment management). */
+		setResourceOvercommit: (enabled: boolean, reservePercent: number) => http.put<ResourceOvercommit>(`${base}/resource_overcommit`, { enabled, reservePercent }, quiet),
 		setDefaultStorageClass: (name: string) => http.put<null>(`${base}/storage_classes/${encodeURIComponent(name)}/default`, undefined, quiet)
 	};
 }

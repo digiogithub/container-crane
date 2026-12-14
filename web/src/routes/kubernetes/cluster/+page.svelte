@@ -3,7 +3,7 @@
 	import Badge from '#lib/components/Badge.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import type { ApiError } from '#lib/api/client.ts';
-	import { describeError, helper, isDefaultStorageClass, type IngressController, type StorageClass } from '#lib/api/kube-apply.ts';
+	import { describeError, helper, isDefaultStorageClass, type IngressController, type ResourceOvercommit, type StorageClass } from '#lib/api/kube-apply.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 
@@ -18,6 +18,10 @@
 	let storage = $state<StorageClass[]>([]);
 	let storageError = $state<ApiError | null>(null);
 	let saveError = $state<string | null>(null);
+	let overcommit = $state<ResourceOvercommit | null>(null);
+	let overcommitError = $state<ApiError | null>(null);
+	let ocEnabled = $state(true);
+	let ocReserve = $state(20);
 	let busy = $state<string | null>(null);
 
 	async function loadClasses() {
@@ -35,7 +39,31 @@
 		storage = r.data?.items ?? [];
 	}
 
+	async function loadOvercommit() {
+		const r = await h.resourceOvercommit();
+		if (!r.ok) return void (overcommitError = r.error);
+		overcommitError = null;
+		overcommit = r.data;
+		ocEnabled = r.data.enabled;
+		ocReserve = r.data.reservePercent;
+	}
+
+	async function saveOvercommit() {
+		busy = 'overcommit';
+		saveError = null;
+		const r = await h.setResourceOvercommit(ocEnabled, ocReserve);
+		busy = null;
+		if (!r.ok) return void (saveError = refusal(r.error));
+		overcommit = r.data;
+		toasts.success(ocEnabled ? 'Resource over-commit allowed.' : 'Namespace quotas now have to fit the cluster.');
+	}
+
+	const ocDirty = $derived(!!overcommit && (overcommit.enabled !== ocEnabled || (!ocEnabled && overcommit.reservePercent !== ocReserve)));
+	const cores = (m: number) => (m / 1000).toFixed(2);
+	const gib = (b: number) => (b / 1024 ** 3).toFixed(2);
+
 	onMount(() => {
+		void loadOvercommit();
 		void loadClasses();
 		void loadStorage();
 	});
@@ -75,6 +103,25 @@
 
 <p class="muted">Changes here need the environment management permission (environment administrators).</p>
 {#if saveError}<p class="form-error" role="alert">{saveError}</p>{/if}
+
+<section class="card">
+	<h2>Resource over-commit</h2>
+	<p class="muted small">When over-commit is off, the CPU and memory quotas of all namespaces together have to fit in the nodes' allocatable capacity minus a reserve kept for the system. Existing quotas are not changed; new or edited ones are checked.</p>
+	{#if overcommitError}
+		<ErrorState error={overcommitError} onretry={loadOvercommit} />
+	{:else if overcommit}
+		<p class="small">
+			Capacity: {cores(overcommit.capacity.cpu)} CPU, {gib(overcommit.capacity.memory)} GiB · assigned to quotas: {cores(overcommit.assigned.cpu)} CPU, {gib(overcommit.assigned.memory)} GiB
+		</p>
+		<label class="check"><input type="checkbox" bind:checked={ocEnabled} /> Allow quotas to exceed the cluster's capacity</label>
+		{#if !ocEnabled}
+			<label class="reserve">System reserve <input type="number" min="0" max="90" bind:value={ocReserve} /> %</label>
+		{/if}
+		<div class="btn-row">
+			<button class="btn primary" type="button" disabled={!ocDirty || busy === 'overcommit' || ocReserve < 0 || ocReserve > 90} onclick={saveOvercommit}>{busy === 'overcommit' ? 'Saving…' : 'Save'}</button>
+		</div>
+	{/if}
+</section>
 
 <section class="card">
 	<h2>Ingress classes</h2>
@@ -142,6 +189,16 @@
 	h2 {
 		margin: 0 0 8px;
 		font-size: 15px;
+	}
+	.check,
+	.reserve {
+		display: flex;
+		gap: 6px;
+		align-items: center;
+		margin: 6px 0;
+	}
+	.reserve input {
+		width: 70px;
 	}
 	table {
 		width: 100%;

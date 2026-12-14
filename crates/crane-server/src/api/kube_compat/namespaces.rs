@@ -196,11 +196,15 @@ pub async fn get_one(
 }
 
 /// Creates, replaces or removes the managed quota of `ns`.
-async fn apply_quota(ctx: &Ctx, ns: &str, q: &ResourceQuotaInput) -> ApiResult<()> {
+async fn apply_quota(state: &AppState, ctx: &Ctx, ns: &str, q: &ResourceQuotaInput) -> ApiResult<()> {
     let api: Api<ResourceQuota> = ctx.api(Some(ns));
     let existing = quotas(ctx, Some(ns)).await?;
     let current = pick_quota(ns, &existing);
-    match (quota_for(ns, q)?, current) {
+    let want = quota_for(ns, q)?;
+    if let Some(w) = &want {
+        super::overcommit::check(state, ctx, ns, w).await?;
+    }
+    match (want, current) {
         (Some(mut want), Some(cur)) => {
             let name = cur.metadata.name.clone().unwrap_or_else(|| quota_name(ns));
             want.metadata.name = Some(name.clone());
@@ -244,6 +248,9 @@ pub async fn create(
         Some(q) => quota_for(&p.name, q)?,
         None => None,
     };
+    if let Some(q) = &quota {
+        super::overcommit::check(&state, &ctx, &p.name, q).await?;
+    }
     let mut ann: StringMap = p.annotations.clone().unwrap_or_default();
     let owner = if p.owner.is_empty() { auth.user.username.clone() } else { p.owner.clone() };
     ann.insert(OWNER_ANNOTATION.into(), owner);
@@ -275,7 +282,7 @@ async fn do_update(state: &AppState, ctx: &Ctx, ns: &str, p: &NamespaceDetails) 
         api.replace(ns, &PostParams::default(), &cur).await.map_err(kube_err)?;
     }
     if let Some(q) = &p.resourcequota {
-        apply_quota(ctx, ns, q).await?;
+        apply_quota(state, ctx, ns, q).await?;
     }
     details(state, ctx, ns, true).await
 }

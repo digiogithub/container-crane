@@ -16,6 +16,7 @@ mod ingress_ctl;
 mod manifests;
 mod namespaces;
 mod network;
+mod overcommit;
 mod rbac;
 mod storage;
 mod workloads;
@@ -138,6 +139,7 @@ pub fn routes() -> Router<AppState> {
         )
         .route(&r("/ingresscontrollers"), get(ingress_ctl::list).put(ingress_ctl::update))
         .route(&r("/namespaces/{ns}/ingresscontrollers"), get(ingress_ctl::list_ns).put(ingress_ctl::update_ns))
+        .route(&r("/resource_overcommit"), get(overcommit::get).put(overcommit::put))
         .route(&r("/describe"), get(describe::describe))
         .route(&r("/manifests/dry_run"), post(manifests::dry_run))
         .route(&r("/metrics/applications_resources"), get(storage::applications_resources))
