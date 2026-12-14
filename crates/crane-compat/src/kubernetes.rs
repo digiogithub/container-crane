@@ -518,9 +518,9 @@ pub struct VolumeInfo {
     pub storage_class: Option<StorageClass>,
 }
 
-/// Body of `POST /api/kubernetes/{id}/nodes/{name}/drain` (all optional). Only the
-/// default behaviour is implemented: DaemonSet pods and mirror pods are skipped and
-/// the eviction API is used.
+/// Body of `POST /api/kubernetes/{id}/nodes/{name}/drain` (all optional, `kubectl drain`
+/// meanings). A missing option keeps the lenient default: DaemonSet pods skipped, pods
+/// with emptyDir data and unmanaged pods evicted, eviction API, one attempt.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub struct DrainPayload {

@@ -67,8 +67,27 @@ pub async fn nodes(State(state): State<AppState>, auth: Auth, Path(id): Path<i64
     Ok(Json(list.items))
 }
 
-/// `POST /api/kubernetes/{id}/nodes/{name}/drain`: cordon, then evict every pod that is
-/// not a DaemonSet or mirror pod (needs `environment.manage`).
+/// Drain options from the payload: a missing option keeps the lenient default, a given
+/// one has its `kubectl drain` meaning; a negative grace period or a zero timeout means
+/// none (as with kubectl).
+pub fn drain_options(p: &DrainPayload) -> crane_kube::nodes::DrainOptions {
+    let d = crane_kube::nodes::DrainOptions::default();
+    crane_kube::nodes::DrainOptions {
+        ignore_daemonsets: p.ignoredaemonsets.unwrap_or(d.ignore_daemonsets),
+        delete_emptydir_data: p.deleteemptydirdata.unwrap_or(d.delete_emptydir_data),
+        force: p.force.unwrap_or(d.force),
+        disable_eviction: p.disableeviction.unwrap_or(d.disable_eviction),
+        grace_period_seconds: p.graceperiodseconds.and_then(|g| u32::try_from(g).ok()),
+        timeout: p
+            .timeoutseconds
+            .filter(|t| *t > 0)
+            .map(|t| std::time::Duration::from_secs(t.unsigned_abs().min(3600))),
+    }
+}
+
+/// `POST /api/kubernetes/{id}/nodes/{name}/drain` (needs `environment.manage`): unless
+/// the options forbid removing some pod (409, nothing changed), cordon, then evict or
+/// delete every pod that is not a DaemonSet, mirror or finished pod.
 pub async fn drain(
     State(state): State<AppState>,
     auth: Auth,
@@ -78,13 +97,16 @@ pub async fn drain(
     let ctx = Ctx::new(&state, &auth, id, Permission::EnvironmentManage).await?;
     ctx.cluster()?;
     object_name(&name)?;
-    if !body.iter().all(u8::is_ascii_whitespace) {
-        // Options are accepted for compatibility; the default drain is always used.
-        let _: DrainPayload = crate::api::error::parse_body(&body)?;
-    }
-    let report = crane_kube::nodes::drain(&ctx.client, &name)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Node operation failed", e.to_string()))?;
+    let payload: DrainPayload = if body.iter().all(u8::is_ascii_whitespace) {
+        DrainPayload::default()
+    } else {
+        crate::api::error::parse_body(&body)?
+    };
+    let opts = drain_options(&payload);
+    let report = crane_kube::nodes::drain_with(&ctx.client, &name, &opts).await.map_err(|e| match e {
+        crane_kube::nodes::NodeError::Blocked(_) => ApiError::conflict(e.to_string()),
+        e => ApiError::new(StatusCode::BAD_GATEWAY, "Node operation failed", e.to_string()),
+    })?;
     if !report.failed.is_empty() {
         return Err(ApiError::conflict(format!("Some pods could not be evicted: {}", report.failed.join("; "))));
     }

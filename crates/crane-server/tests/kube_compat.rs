@@ -410,10 +410,25 @@ async fn kubernetes_helpers() {
     assert_eq!(s.req(&admin, M::DELETE, &k(&format!("/namespaces/{a}/secrets/creds")), None).await.0, 204);
     assert_eq!(s.req(&admin, M::GET, &k(&format!("/namespaces/{a}/secrets/creds")), None).await.0, 404);
 
-    // Drain the node, then make it schedulable again.
-    let (st, v) =
-        s.req(&admin, M::POST, &k(&format!("/nodes/{node}/drain")), Some(json!({"IgnoreDaemonSets": true}))).await;
+    // A pod no controller recreates blocks a drain without Force: nothing changes.
+    let bare = json!({"apiVersion": "v1", "kind": "Pod", "metadata": {"name": "bare"},
+        "spec": {"containers": [{"name": "p", "image": "rancher/mirrored-pause:3.6",
+            "resources": {"limits": {"cpu": "10m", "memory": "16Mi"}}}]}});
+    let (st, v) = s.req(&admin, M::POST, &raw(&format!("/api/v1/namespaces/{a}/pods")), Some(bare)).await;
+    assert_eq!(st, 201, "{v}");
+    let (st, v) = s.req(&admin, M::POST, &k(&format!("/nodes/{node}/drain")), Some(json!({"Force": false}))).await;
+    assert_eq!(st, 409, "{v}");
+    assert!(v.to_string().contains(&format!("{a}/bare")), "{v}");
+    let (_, n) = s.req(&admin, M::GET, &k("/nodes"), None).await;
+    assert_ne!(n[0]["spec"]["unschedulable"], true, "a blocked drain does not cordon");
+
+    // Drain the node with options, then make it schedulable again.
+    let opts = json!({"IgnoreDaemonSets": true, "Force": true, "GracePeriodSeconds": 0, "TimeoutSeconds": 30});
+    let (st, v) = s.req(&admin, M::POST, &k(&format!("/nodes/{node}/drain")), Some(opts)).await;
     assert_eq!(st, 204, "{v}");
+    let bare_gone =
+        || async { s.req(&admin, M::GET, &raw(&format!("/api/v1/namespaces/{a}/pods/bare")), None).await.0 == 404 };
+    assert!(eventually(bare_gone).await, "the unmanaged pod is removed");
     let (_, n) = s.req(&admin, M::GET, &k("/nodes"), None).await;
     assert_eq!(n[0]["spec"]["unschedulable"], true);
     s.req(&admin, M::POST, &format!("/api/crane/environments/{id}/nodes/{node}/uncordon"), None).await;
