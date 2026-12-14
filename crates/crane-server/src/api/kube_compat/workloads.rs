@@ -500,10 +500,11 @@ pub fn storage_class_dto(s: &StorageClass) -> ScDto {
         name: s.metadata.name.clone().unwrap_or_default(),
         provisioner: s.provisioner.clone(),
         reclaim_policy: s.reclaim_policy.clone().unwrap_or_else(|| "Delete".into()),
+        volume_binding_mode: s.volume_binding_mode.clone().unwrap_or_else(|| "Immediate".into()),
         allow_volume_expansion: s.allow_volume_expansion.unwrap_or(false),
-        is_default: annotations(&s.metadata)
-            .get("storageclass.kubernetes.io/is-default-class")
-            .is_some_and(|v| v == "true"),
+        is_default: ["storageclass.kubernetes.io/is-default-class", "storageclass.beta.kubernetes.io/is-default-class"]
+            .iter()
+            .any(|k| annotations(&s.metadata).get(*k).is_some_and(|v| v == "true")),
         parameters: s.parameters.clone().unwrap_or_default(),
         labels: labels(&s.metadata),
         annotations: annotations(&s.metadata),
@@ -519,6 +520,8 @@ pub fn pv_dto(p: &PersistentVolume) -> PvDto {
         labels: labels(&p.metadata),
         annotations: annotations(&p.metadata),
         access_modes: spec.and_then(|s| s.access_modes.clone()).unwrap_or_default(),
+        human_readable_access_modes: spec.and_then(|s| s.access_modes.clone()).unwrap_or_default(),
+        csi: spec.and_then(|s| s.csi.as_ref()).and_then(|c| serde_json::to_value(c).ok()),
         capacity: spec.and_then(|s| s.capacity.as_ref()).and_then(|c| serde_json::to_value(c).ok()).unwrap_or_default(),
         claim_ref: spec
             .and_then(|s| s.claim_ref.as_ref())
@@ -542,6 +545,7 @@ pub fn pvc_dto(c: &PersistentVolumeClaim, class: Option<&StorageClass>, owners: 
         namespace: c.metadata.namespace.clone().unwrap_or_default(),
         labels: labels(&c.metadata),
         access_modes: spec.and_then(|s| s.access_modes.clone()).unwrap_or_default(),
+        human_readable_access_modes: spec.and_then(|s| s.access_modes.clone()).unwrap_or_default(),
         phase: enum_text(c.status.as_ref().and_then(|s| s.phase.as_ref())),
         storage_class: spec.and_then(|s| s.storage_class_name.clone()).unwrap_or_default(),
         storage: quantity_bytes(&storage).unwrap_or(0),
@@ -553,6 +557,67 @@ pub fn pvc_dto(c: &PersistentVolumeClaim, class: Option<&StorageClass>, owners: 
         allow_volume_expansion: class.and_then(|s| s.allow_volume_expansion).unwrap_or(false),
         owning_applications: owners,
     }
+}
+
+/// Claims in `ns` (or everywhere) in the reference's shape, with their storage class's
+/// expansion flag and the applications mounting them.
+pub async fn claim_list(ctx: &Ctx, ns: Option<&str>) -> ApiResult<Vec<PvcDto>> {
+    let lp = ListParams::default();
+    let claims = ctx.list::<PersistentVolumeClaim>(ns, &lp).await?;
+    let classes = Api::<StorageClass>::all(ctx.client.clone()).list(&lp).await.map_err(kube_err)?.items;
+    let apps = load(ctx, ns).await?;
+    Ok(claims.iter().map(|c| claim_dto(c, &classes, &apps)).collect())
+}
+
+fn claim_dto(c: &PersistentVolumeClaim, classes: &[StorageClass], apps: &[App]) -> PvcDto {
+    let cns = c.metadata.namespace.clone().unwrap_or_default();
+    let name = c.metadata.name.clone().unwrap_or_default();
+    let class_name = c.spec.as_ref().and_then(|s| s.storage_class_name.as_deref());
+    let class = classes.iter().find(|s| s.metadata.name.as_deref() == class_name);
+    let owners =
+        apps.iter().filter(|a| a.dto.namespace == cns && a.claims.contains(&name)).map(|a| a.dto.clone()).collect();
+    pvc_dto(c, class, owners)
+}
+
+/// `GET /api/kubernetes/{id}/namespaces/{ns}/persistent_volume_claims/{name}`.
+pub async fn claim(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, ns, name)): Path<(i64, String, String)>,
+) -> ApiResult<Json<PvcDto>> {
+    let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
+    ctx.namespace(&ns)?;
+    object_name(&name)?;
+    let c = ctx.api::<PersistentVolumeClaim>(Some(&ns)).get(&name).await.map_err(kube_err)?;
+    let classes =
+        Api::<StorageClass>::all(ctx.client.clone()).list(&ListParams::default()).await.map_err(kube_err)?.items;
+    let apps = load(&ctx, Some(&ns)).await?;
+    Ok(Json(claim_dto(&c, &classes, &apps)))
+}
+
+/// `GET /api/kubernetes/{id}/persistent_volumes/{name}` (environment administrators).
+pub async fn persistent_volume(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, name)): Path<(i64, String)>,
+) -> ApiResult<Json<PvDto>> {
+    let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
+    ctx.cluster()?;
+    super::loose_name(&name)?;
+    let pv = Api::<PersistentVolume>::all(ctx.client.clone()).get(&name).await.map_err(kube_err)?;
+    Ok(Json(pv_dto(&pv)))
+}
+
+/// `GET /api/kubernetes/{id}/storage_classes/{name}` (readable by everyone with access).
+pub async fn storage_class(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, name)): Path<(i64, String)>,
+) -> ApiResult<Json<ScDto>> {
+    let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
+    super::loose_name(&name)?;
+    let sc = Api::<StorageClass>::all(ctx.client.clone()).get(&name).await.map_err(kube_err)?;
+    Ok(Json(storage_class_dto(&sc)))
 }
 
 /// Volume view of claims in `ns` (or everywhere), keyed `namespace/name`.

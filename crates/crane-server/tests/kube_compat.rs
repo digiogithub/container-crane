@@ -329,10 +329,24 @@ async fn kubernetes_helpers() {
     assert!(ann.is_null() || ann.get("crane.test/rev").is_none(), "{v}");
     let (_, rs) = s.req(&admin, M::GET, &k(&format!("/namespaces/{a}/replicasets")), None).await;
     assert!(!rs["items"].as_array().unwrap().is_empty());
+    // Storage lists use the reference's shapes (arrays of K8s* objects, not raw lists).
     let (_, v) = s.req(&admin, M::GET, &k("/persistent_volume_claims"), None).await;
-    assert!(v["items"].as_array().unwrap().iter().any(|c| c["metadata"]["name"] == "data"));
-    assert_eq!(s.req(&admin, M::GET, &k("/storage_classes"), None).await.0, 200);
-    assert_eq!(s.req(&admin, M::GET, &k("/persistent_volumes"), None).await.0, 200);
+    let data = v.as_array().unwrap().iter().find(|c| c["name"] == "data").cloned().expect("the claim is listed");
+    assert_eq!(data["namespace"], a);
+    assert_eq!(data["humanReadableAccessModes"], json!(["ReadWriteOnce"]));
+    assert_eq!(data["owningApplications"][0]["Name"], "web", "{data}");
+    let (st, one) = s.req(&admin, M::GET, &k(&format!("/namespaces/{a}/persistent_volume_claims/data")), None).await;
+    assert_eq!((st, &one["name"], &one["owningApplications"][0]["Name"]), (200, &json!("data"), &json!("web")));
+    let (_, ns_claims) = s.req(&admin, M::GET, &k(&format!("/namespaces/{a}/persistent_volume_claims")), None).await;
+    assert_eq!(ns_claims.as_array().map(Vec::len), Some(1), "{ns_claims}");
+    let (_, classes) = s.req(&admin, M::GET, &k("/storage_classes"), None).await;
+    let lp = classes.as_array().unwrap().iter().find(|c| c["name"] == "local-path").cloned().expect("k3s class");
+    assert_eq!((lp["provisioner"].as_str(), lp["isDefault"].as_bool()), (Some("rancher.io/local-path"), Some(true)));
+    let (st, one) = s.req(&admin, M::GET, &k("/storage_classes/local-path"), None).await;
+    assert_eq!((st, &one["volumeBindingMode"]), (200, &json!("WaitForFirstConsumer")), "{one}");
+    assert_eq!(s.req(&admin, M::GET, &k("/storage_classes/crane-kc-none"), None).await.0, 404);
+    let (st, pvs) = s.req(&admin, M::GET, &k("/persistent_volumes"), None).await;
+    assert!(st == 200 && pvs.is_array(), "{pvs}");
     assert_eq!(s.req(&admin, M::GET, &k("/jobs"), None).await.1["kind"], "JobList");
     assert_eq!(s.req(&admin, M::GET, &k("/cron_jobs"), None).await.1["kind"], "CronJobList");
     let (_, lim) = s.req(&admin, M::GET, &k("/max_resource_limits"), None).await;
@@ -702,6 +716,22 @@ async fn kubernetes_helpers_storage_and_policies() {
     let (st, v) = s.req(&ops, M::PUT, &resize("grow"), Some(json!({"size": "2Gi"}))).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["spec"]["resources"]["requests"]["storage"], "2Gi");
+    // The reference's form: name and namespace in the body, 204.
+    let bulk = k("/persistent_volume_claims/resize");
+    let (st, v) = s.req(&ops, M::PUT, &bulk, Some(json!({"name": "grow", "namespace": c, "newSize": "3Gi"}))).await;
+    assert_eq!(st, 204, "{v}");
+    let (_, p) =
+        s.req(&admin, M::GET, &raw(&format!("/api/v1/namespaces/{c}/persistentvolumeclaims/grow")), None).await;
+    assert_eq!(p["spec"]["resources"]["requests"]["storage"], "3Gi");
+    let wrong = json!({"name": "grow", "namespace": "kube-system", "newSize": "4Gi"});
+    assert_eq!(s.req(&ops, M::PUT, &bulk, Some(wrong)).await.0, 403, "namespace outside the user's access");
+    let (_, pv) = s.req(&admin, M::GET, &k("/persistent_volumes/crane-kc-pv"), None).await;
+    assert_eq!(
+        (&pv["name"], &pv["humanReadableAccessModes"]),
+        (&json!("crane-kc-pv"), &json!(["ReadWriteOnce"])),
+        "{pv}"
+    );
+    assert_eq!(s.req(&ops, M::GET, &k("/persistent_volumes/crane-kc-pv"), None).await.0, 403);
 
     let reclaim = k("/persistent_volumes/crane-kc-pv/reclaim_policy");
     assert_eq!(s.req(&ops, M::PUT, &reclaim, Some(json!({"reclaimPolicy": "Delete"}))).await.0, 403);
@@ -709,24 +739,31 @@ async fn kubernetes_helpers_storage_and_policies() {
     let (st, v) = s.req(&admin, M::PUT, &reclaim, Some(json!({"ReclaimPolicy": "delete"}))).await;
     assert_eq!((st, v["spec"]["persistentVolumeReclaimPolicy"].as_str()), (200, Some("Delete")), "{v}");
     s.req(&admin, M::PUT, &reclaim, Some(json!({"reclaimPolicy": "Retain"}))).await;
+    let by_body = k("/persistent_volumes/reclaim_policy");
+    let body = json!({"name": "crane-kc-pv", "reclaimPolicy": "Delete"});
+    assert_eq!(s.req(&ops, M::PUT, &by_body, Some(body.clone())).await.0, 403);
+    assert_eq!(s.req(&admin, M::PUT, &by_body, Some(body)).await.0, 204);
+    let (_, pv) = s.req(&admin, M::GET, &k("/persistent_volumes/crane-kc-pv"), None).await;
+    assert_eq!(pv["persistentVolumeReclaimPolicy"], "Delete");
+    s.req(&admin, M::PUT, &by_body, Some(json!({"name": "crane-kc-pv", "reclaimPolicy": "Retain"}))).await;
 
     let (_, classes) = s.req(&admin, M::GET, &k("/storage_classes"), None).await;
-    let default_before: Vec<String> = classes["items"]
+    let default_before: Vec<String> = classes
         .as_array()
         .unwrap()
         .iter()
-        .filter(|c| c["metadata"]["annotations"]["storageclass.kubernetes.io/is-default-class"] == "true")
-        .filter_map(|c| c["metadata"]["name"].as_str().map(str::to_owned))
+        .filter(|c| c["isDefault"] == true)
+        .filter_map(|c| c["name"].as_str().map(str::to_owned))
         .collect();
     assert_eq!(s.req(&ops, M::PUT, &k("/storage_classes/crane-kc-expand/default"), None).await.0, 403);
     assert_eq!(s.req(&admin, M::PUT, &k("/storage_classes/crane-kc-expand/default"), None).await.0, 204);
     let (_, classes) = s.req(&admin, M::GET, &k("/storage_classes"), None).await;
-    let defaults: Vec<&str> = classes["items"]
+    let defaults: Vec<&str> = classes
         .as_array()
         .unwrap()
         .iter()
-        .filter(|c| c["metadata"]["annotations"]["storageclass.kubernetes.io/is-default-class"] == "true")
-        .filter_map(|c| c["metadata"]["name"].as_str())
+        .filter(|c| c["isDefault"] == true)
+        .filter_map(|c| c["name"].as_str())
         .collect();
     assert_eq!(defaults, ["crane-kc-expand"]);
     assert_eq!(s.req(&admin, M::PUT, &k("/storage_classes/crane-kc-missing/default"), None).await.0, 404);
@@ -803,9 +840,11 @@ async fn kubernetes_helpers_storage_and_policies() {
         .req(&admin, M::POST, &k("/persistent_volumes/delete"), Some(json!(["crane-kc-pv", "crane-kc-missing"])))
         .await;
     assert_eq!(st, 204, "{v}");
-    for n in ["crane-kc-expand", "crane-kc-fixed"] {
-        s.req(&admin, M::DELETE, &raw(&format!("/apis/storage.k8s.io/v1/storageclasses/{n}")), None).await;
-    }
+    let sc_delete = k("/storage_classes/delete");
+    assert_eq!(s.req(&ops, M::POST, &sc_delete, Some(json!(["crane-kc-fixed"]))).await.0, 403);
+    let names = json!(["crane-kc-expand", "crane-kc-fixed", "crane-kc-none"]);
+    assert_eq!(s.req(&admin, M::POST, &sc_delete, Some(names)).await.0, 204);
+    assert_eq!(s.req(&admin, M::GET, &k("/storage_classes/crane-kc-fixed"), None).await.0, 404);
     s.req(&admin, M::DELETE, &raw("/apis/networking.k8s.io/v1/ingressclasses/crane-kc-nginx"), None).await;
     let (st, v) = s.req(&admin, M::DELETE, &k("/namespaces"), Some(json!([c]))).await;
     assert_eq!(st, 200, "{v}");

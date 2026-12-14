@@ -48,12 +48,29 @@ pub async fn resize_pvc(
     body: Bytes,
 ) -> ApiResult<Json<PersistentVolumeClaim>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::Create).await?;
-    ctx.namespace(&ns)?;
-    object_name(&name)?;
     let p: PvcResize = parse_kube(&body)?;
-    let size = p.size.trim();
-    let api = ctx.api::<PersistentVolumeClaim>(Some(&ns));
-    let pvc = api.get(&name).await.map_err(kube_err)?;
+    Ok(Json(grow_claim(&ctx, &ns, &name, p.size.trim()).await?))
+}
+
+/// `PUT /api/kubernetes/{id}/persistent_volume_claims/resize` `{"name", "namespace",
+/// "newSize"}` (the reference's form of the route above): 204.
+pub async fn resize_claim(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let ctx = Ctx::new(&state, &auth, id, Permission::Create).await?;
+    let p: PvcResize = parse_kube(&body)?;
+    grow_claim(&ctx, p.namespace.trim(), p.name.trim(), p.size.trim()).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn grow_claim(ctx: &Ctx, ns: &str, name: &str, size: &str) -> ApiResult<PersistentVolumeClaim> {
+    ctx.namespace(ns)?;
+    object_name(name)?;
+    let api = ctx.api::<PersistentVolumeClaim>(Some(ns));
+    let pvc = api.get(name).await.map_err(kube_err)?;
     let current = pvc
         .spec
         .as_ref()
@@ -74,9 +91,9 @@ pub async fn resize_pvc(
         return Err(ApiError::bad_request(format!("Storage class {class} does not allow volume expansion")));
     }
     let patch = json!({"spec": {"resources": {"requests": {"storage": size}}}});
-    let pvc = api.patch(&name, &PatchParams::default(), &Patch::Merge(&patch)).await.map_err(kube_err)?;
+    let pvc = api.patch(name, &PatchParams::default(), &Patch::Merge(&patch)).await.map_err(kube_err)?;
     tracing::info!(env = ctx.env.id, namespace = %ns, claim = %name, size, "volume claim resized");
-    Ok(Json(pvc))
+    Ok(pvc)
 }
 
 async fn cluster_admin(state: &AppState, auth: &Auth, id: i64) -> ApiResult<Ctx> {
@@ -117,18 +134,57 @@ pub async fn reclaim_policy(
     body: Bytes,
 ) -> ApiResult<Json<PersistentVolume>> {
     let ctx = cluster_admin(&state, &auth, id).await?;
-    loose_name(&name)?;
     let p: ReclaimPolicyWrite = parse_kube(&body)?;
+    Ok(Json(set_reclaim(&ctx, &name, &p.reclaimpolicy).await?))
+}
+
+/// `PUT /api/kubernetes/{id}/persistent_volumes/reclaim_policy` `{"name",
+/// "reclaimPolicy"}` (the reference's form of the route above): 204.
+pub async fn reclaim_policy_by_body(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let ctx = cluster_admin(&state, &auth, id).await?;
+    let p: ReclaimPolicyWrite = parse_kube(&body)?;
+    set_reclaim(&ctx, p.name.trim(), &p.reclaimpolicy).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_reclaim(ctx: &Ctx, name: &str, wanted: &str) -> ApiResult<PersistentVolume> {
+    loose_name(name)?;
     let policy = ["Retain", "Delete", "Recycle"]
         .into_iter()
-        .find(|v| v.eq_ignore_ascii_case(p.reclaimpolicy.trim()))
+        .find(|v| v.eq_ignore_ascii_case(wanted.trim()))
         .ok_or_else(|| ApiError::bad_request("reclaimPolicy must be Retain, Delete or Recycle"))?;
     let patch = json!({"spec": {"persistentVolumeReclaimPolicy": policy}});
-    let pv = Api::<PersistentVolume>::all(ctx.client.clone())
-        .patch(&name, &PatchParams::default(), &Patch::Merge(&patch))
+    Api::<PersistentVolume>::all(ctx.client.clone())
+        .patch(name, &PatchParams::default(), &Patch::Merge(&patch))
         .await
-        .map_err(kube_err)?;
-    Ok(Json(pv))
+        .map_err(kube_err)
+}
+
+/// `POST /api/kubernetes/{id}/storage_classes/delete` with `["name", ...]` (environment
+/// administrators); missing classes are ignored.
+pub async fn delete_storage_classes(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    let ctx = cluster_admin(&state, &auth, id).await?;
+    let names: Vec<String> = serde_json::from_slice(&body).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    names.iter().try_for_each(|n| loose_name(n))?;
+    let api = Api::<StorageClass>::all(ctx.client.clone());
+    for n in &names {
+        match api.delete(n, &Default::default()).await {
+            Ok(_) => tracing::info!(env = ctx.env.id, class = %n, "storage class deleted"),
+            Err(kube::Error::Api(s)) if s.code == 404 => {}
+            Err(e) => return Err(kube_err(e)),
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 fn is_default(sc: &StorageClass) -> bool {

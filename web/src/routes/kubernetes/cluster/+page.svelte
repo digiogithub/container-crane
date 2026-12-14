@@ -3,7 +3,7 @@
 	import Badge from '#lib/components/Badge.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import type { ApiError } from '#lib/api/client.ts';
-	import { describeError, helper, isDefaultStorageClass, type IngressController, type ResourceOvercommit, type StorageClass } from '#lib/api/kube-apply.ts';
+	import { describeError, helper, type IngressController, type ResourceOvercommit, type StorageClass } from '#lib/api/kube-apply.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 
@@ -36,7 +36,7 @@
 		const r = await h.storageClasses();
 		if (!r.ok) return void (storageError = r.error);
 		storageError = null;
-		storage = r.data?.items ?? [];
+		storage = r.data ?? [];
 	}
 
 	async function loadOvercommit() {
@@ -161,18 +161,18 @@
 		<table class="table">
 			<thead><tr><th>Name</th><th>Provisioner</th><th>Reclaim</th><th>Binding</th><th>Expansion</th><th></th></tr></thead>
 			<tbody>
-				{#each storage as sc (sc.metadata.name)}
+				{#each storage as sc (sc.name)}
 					<tr>
-						<td class="mono">{sc.metadata.name}</td>
-						<td class="mono small">{sc.provisioner ?? ''}</td>
-						<td>{sc.reclaimPolicy ?? 'Delete'}</td>
-						<td>{sc.volumeBindingMode ?? 'Immediate'}</td>
+						<td class="mono">{sc.name}</td>
+						<td class="mono small">{sc.provisioner}</td>
+						<td>{sc.reclaimPolicy}</td>
+						<td>{sc.volumeBindingMode}</td>
 						<td>{sc.allowVolumeExpansion ? 'yes' : 'no'}</td>
 						<td>
-							{#if isDefaultStorageClass(sc)}
+							{#if sc.isDefault}
 								<Badge tone="ok">default</Badge>
 							{:else}
-								<button class="btn small" type="button" disabled={!!busy} onclick={() => makeDefault(sc.metadata.name)}>{busy === `sc:${sc.metadata.name}` ? 'Setting…' : 'Make default'}</button>
+								<button class="btn small" type="button" disabled={!!busy} onclick={() => makeDefault(sc.name)}>{busy === `sc:${sc.name}` ? 'Setting…' : 'Make default'}</button>
 							{/if}
 						</td>
 					</tr>

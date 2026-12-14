@@ -489,6 +489,8 @@ pub struct PersistentVolumeClaim {
     pub namespace: String,
     pub labels: StringMap,
     pub access_modes: Vec<String>,
+    /// The access modes spelled out (`ReadWriteOnce`, ...), as the reference lists them.
+    pub human_readable_access_modes: Vec<String>,
     pub phase: String,
     pub storage_class: String,
     pub storage_request: String,
@@ -510,7 +512,11 @@ pub struct PersistentVolume {
     pub labels: StringMap,
     pub annotations: StringMap,
     pub access_modes: Vec<String>,
+    pub human_readable_access_modes: Vec<String>,
     pub capacity: Value,
+    /// The CSI source of the volume, when it has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub csi: Option<Value>,
     pub claim_ref: Value,
     pub storage_class_name: String,
     pub persistent_volume_reclaim_policy: String,
@@ -526,6 +532,8 @@ pub struct StorageClass {
     pub name: String,
     pub provisioner: String,
     pub reclaim_policy: String,
+    /// `Immediate` or `WaitForFirstConsumer` (ours; not in the reference's type).
+    pub volume_binding_mode: String,
     pub allow_volume_expansion: bool,
     pub is_default: bool,
     pub parameters: StringMap,
@@ -619,8 +627,14 @@ pub struct ApplicationResource {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub struct PvcResize {
-    #[serde(default, alias = "storage")]
+    /// `newsize` is the reference's body (`PUT .../persistent_volume_claims/resize`).
+    #[serde(default, alias = "storage", alias = "newsize")]
     pub size: String,
+    /// Claim name and namespace, for the reference's route (not in the path).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub namespace: String,
 }
 
 /// Body of `PUT /api/kubernetes/{id}/persistent_volumes/{name}/reclaim_policy`.
@@ -629,6 +643,9 @@ pub struct PvcResize {
 pub struct ReclaimPolicyWrite {
     #[serde(default, alias = "policy", alias = "persistentvolumereclaimpolicy")]
     pub reclaimpolicy: String,
+    /// Volume name, for the reference's route (not in the path).
+    #[serde(default)]
+    pub name: String,
 }
 
 /// Body of `POST /api/kubernetes/{id}/manifests/dry_run`: the reference's `manifests`

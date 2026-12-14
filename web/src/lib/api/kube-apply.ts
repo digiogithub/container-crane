@@ -56,18 +56,20 @@ export interface ResourceOvercommit {
 	assigned: ResourceAmount;
 }
 
+/** A storage class as `GET /api/kubernetes/{id}/storage_classes` lists it. */
 export interface StorageClass {
-	metadata: { name: string; annotations?: Record<string, string> };
-	provisioner?: string;
-	reclaimPolicy?: string;
-	volumeBindingMode?: string;
-	allowVolumeExpansion?: boolean;
-}
-
-/** Whether a storage class carries the default-class annotation. */
-export function isDefaultStorageClass(sc: StorageClass): boolean {
-	const a = sc.metadata.annotations ?? {};
-	return a['storageclass.kubernetes.io/is-default-class'] === 'true' || a['storageclass.beta.kubernetes.io/is-default-class'] === 'true';
+	name: string;
+	provisioner: string;
+	reclaimPolicy: string;
+	volumeBindingMode: string;
+	allowVolumeExpansion: boolean;
+	/** Carries the (GA or beta) default-class annotation. */
+	isDefault: boolean;
+	parameters: Record<string, string>;
+	labels: Record<string, string>;
+	annotations: Record<string, string>;
+	mountOptions: string[];
+	creationDate: string;
 }
 
 export interface ReviewedItem extends PlanItem {
@@ -109,7 +111,7 @@ export function helper(env: number) {
 			}),
 		/** Sets which classes may be used environment-wide (needs environment management). */
 		updateIngressControllers: (items: IngressControllerWrite[]) => http.put<null>(`${base}/ingresscontrollers`, items, quiet),
-		storageClasses: () => http.get<{ items: StorageClass[] }>(`${base}/storage_classes`, quiet),
+		storageClasses: () => http.get<StorageClass[]>(`${base}/storage_classes`, quiet),
 		/** Makes `name` the only default storage class (needs environment management). */
 		resourceOvercommit: () => http.get<ResourceOvercommit>(`${base}/resource_overcommit`, quiet),
 		/** Allows or limits quota over-commit (needs environment management). */

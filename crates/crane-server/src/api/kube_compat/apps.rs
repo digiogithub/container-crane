@@ -18,6 +18,8 @@ use kube::Api;
 use kube::api::{ListParams, LogParams, Patch, PatchParams};
 use serde_json::{Value, json};
 
+use crane_compat::kubernetes::{PersistentVolume as PvDto, PersistentVolumeClaim as PvcDto, StorageClass as ScDto};
+
 use super::{Ctx, delete_namespaced, kube_err, object_name, parse_namespaced};
 use crate::api::auth::Auth;
 use crate::api::error::{ApiError, ApiResult};
@@ -284,10 +286,9 @@ pub async fn delete_cron_jobs(
 // --- storage ------------------------------------------------------------------------------
 
 /// `GET /api/kubernetes/{id}/persistent_volume_claims`.
-pub async fn pvcs(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+pub async fn pvcs(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Vec<PvcDto>>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
-    let items = ctx.list::<PersistentVolumeClaim>(None, &ListParams::default()).await?;
-    Ok(list_of("PersistentVolumeClaim", json!(items)))
+    Ok(Json(super::workloads::claim_list(&ctx, None).await?))
 }
 
 /// `GET /api/kubernetes/{id}/namespaces/{ns}/persistent_volume_claims`.
@@ -295,11 +296,10 @@ pub async fn ns_pvcs(
     State(state): State<AppState>,
     auth: Auth,
     Path((id, ns)): Path<(i64, String)>,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<Vec<PvcDto>>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
     ctx.namespace(&ns)?;
-    let items = ctx.list::<PersistentVolumeClaim>(Some(&ns), &ListParams::default()).await?;
-    Ok(list_of("PersistentVolumeClaim", json!(items)))
+    Ok(Json(super::workloads::claim_list(&ctx, Some(&ns)).await?))
 }
 
 /// `POST /api/kubernetes/{id}/persistent_volume_claims/delete`.
@@ -316,20 +316,24 @@ pub async fn delete_pvcs(
 }
 
 /// `GET /api/kubernetes/{id}/persistent_volumes` (cluster-wide: environment administrators).
-pub async fn pvs(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+pub async fn pvs(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Vec<PvDto>>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
     ctx.cluster()?;
     let items =
         Api::<PersistentVolume>::all(ctx.client.clone()).list(&ListParams::default()).await.map_err(kube_err)?;
-    Ok(list_of("PersistentVolume", json!(items.items)))
+    Ok(Json(items.items.iter().map(super::workloads::pv_dto).collect()))
 }
 
 /// `GET /api/kubernetes/{id}/storage_classes` (readable by everyone with access, like
 /// ingress classes: volume forms need them).
-pub async fn storage_classes(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Value>> {
+pub async fn storage_classes(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<ScDto>>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
     let items = Api::<StorageClass>::all(ctx.client.clone()).list(&ListParams::default()).await.map_err(kube_err)?;
-    Ok(list_of("StorageClass", json!(items.items)))
+    Ok(Json(items.items.iter().map(super::workloads::storage_class_dto).collect()))
 }
 
 // --- capacity -----------------------------------------------------------------------------
