@@ -28,10 +28,14 @@ JSON (inspect outputs, Helm values).
   `await init()` the WASM module once and expose an API via `comlink`; large buffers
   are transferred (`Comlink.transfer`), not copied. A small pool (one per concern) is
   created lazily.
-- The same Rust functions are unit-tested natively (`cargo test -p crane-wasm`) and with
-  `wasm-bindgen-test` for the boundary.
-- Fallback: if WASM fails to load (very old browser), features degrade to a JS
-  implementation of the trivial cases (substring filter) with a visible notice.
+- The same Rust functions are unit-tested natively (`cargo test -p crane-wasm`); the
+  boundary is tested from vitest, which loads the built module (`initSync`) and checks the
+  bindings, instead of `wasm-bindgen-test` (no headless browser needed).
+- Fallback: if WASM fails to load (old browser, a CSP without `wasm-unsafe-eval`), the
+  log worker switches to TypeScript twins of `LogBuffer`/`StreamDecoder`
+  (`web/src/lib/workers/logs-fallback.ts`) with the same results (checked against the WASM
+  build in vitest), a 200k-line limit and a visible "basic mode" notice. Searches repeated
+  on a growing buffer only scan the new lines in both engines (`searchFrom`).
 
 ## Consequences
 

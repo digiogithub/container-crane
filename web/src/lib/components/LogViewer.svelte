@@ -30,6 +30,8 @@
 	// Not $state: Svelte's dev-mode proxy tagging would call into the comlink proxy.
 	let worker: LogWorker | null = null;
 	let ready = $state(false);
+	/** `js` when the worker fell back to the TypeScript engine. */
+	let engine = $state<'wasm' | 'js'>('wasm');
 	let loadError = $state<string | null>(null);
 	let text = $state('');
 	let regex = $state(false);
@@ -93,6 +95,7 @@
 			.then((w) => {
 				if (disposed) return w.terminate();
 				worker = w;
+				engine = w.engine;
 				ready = true;
 				const flush = async () => {
 					if (!pending && !pendingBytes.length && !ended) return;
@@ -204,7 +207,9 @@
 		{:else}
 			{matches.length.toLocaleString()} matching of {total.toLocaleString()} lines{dropped ? ` (${dropped.toLocaleString()} evicted)` : ''} · search {searchMs.toFixed(1)} ms{status
 				? ` · ${status}`
-				: ''}
+				: ''}{#if engine === 'js'}
+				<span title="The WebAssembly module could not be loaded: logs are processed in JavaScript and fewer lines are kept."> · basic mode</span>
+			{/if}
 		{/if}
 	</p>
 	<div class="lines" bind:this={scrollEl} {onscroll} role="log" aria-label="Log lines" tabindex="-1">

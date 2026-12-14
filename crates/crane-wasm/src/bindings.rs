@@ -69,6 +69,21 @@ impl JsLogBuffer {
             .map_err(|e| JsError::new(&e.to_string()))
     }
 
+    /// [`search`](Self::search) over the lines from `start` on (indices stay absolute).
+    #[wasm_bindgen(js_name = searchFrom)]
+    pub fn search_from(
+        &self,
+        query: &str,
+        is_regex: bool,
+        case_sensitive: bool,
+        level: &str,
+        start: u32,
+    ) -> Result<Vec<u32>, JsError> {
+        self.inner
+            .search_from(query, is_regex, case_sensitive, Level::parse(level), start as usize)
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
     /// Raw lines (ANSI codes kept) in `start..end`.
     pub fn lines(&self, start: u32, end: u32) -> Vec<String> {
         self.inner.lines(start as usize, end as usize, false)

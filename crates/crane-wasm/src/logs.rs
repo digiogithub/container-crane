@@ -270,16 +270,34 @@ impl LogBuffer {
         case_sensitive: bool,
         min_level: Option<Level>,
     ) -> Result<Vec<u32>, FilterError> {
+        self.search_from(query, is_regex, case_sensitive, min_level, 0)
+    }
+
+    /// Like [`LogBuffer::search`], over the lines from `start` on (indices stay absolute
+    /// within the buffer), so callers can extend an earlier result with new lines only.
+    pub fn search_from(
+        &self,
+        query: &str,
+        is_regex: bool,
+        case_sensitive: bool,
+        min_level: Option<Level>,
+        start: usize,
+    ) -> Result<Vec<u32>, FilterError> {
         let matcher = Matcher::new(query, is_regex, case_sensitive)?;
-        Ok(self.collect(|line| {
+        Ok(self.collect_from(start, |line| {
             min_level.is_none_or(|min| line.level >= min && line.level != Level::Unknown)
                 && matcher.is_match(line.plain())
         }))
     }
 
-    fn collect(&self, mut keep: impl FnMut(&Line) -> bool) -> Vec<u32> {
+    fn collect(&self, keep: impl FnMut(&Line) -> bool) -> Vec<u32> {
+        self.collect_from(0, keep)
+    }
+
+    fn collect_from(&self, start: usize, mut keep: impl FnMut(&Line) -> bool) -> Vec<u32> {
         // Buffers larger than u32::MAX lines are not supported by the JS side either.
-        self.lines.iter().enumerate().filter(|(_, l)| keep(l)).map(|(i, _)| i as u32).collect()
+        let start = start.min(self.lines.len());
+        self.lines.range(start..).enumerate().filter(|(_, l)| keep(l)).map(|(i, _)| (start + i) as u32).collect()
     }
 
     /// Lines in `start..end` (clamped). `plain` selects ANSI-stripped text.
@@ -371,6 +389,19 @@ mod tests {
         assert_eq!(b.filter("error here", false, false).unwrap(), vec![0]);
         assert_eq!(b.lines(0, 1, true), vec!["ERROR here"]);
         assert_eq!(b.lines(0, 1, false), vec!["\x1b[31mERR\x1b[0mOR here"]);
+    }
+
+    #[test]
+    fn search_from_extends_an_earlier_result() {
+        let mut b = LogBuffer::new(100);
+        b.push("a error\nb info\nc error\n");
+        let first = b.search("error", false, false, None).unwrap();
+        b.push("d error\ne debug\n");
+        let mut extended = first.clone();
+        extended.extend(b.search_from("error", false, false, None, 3).unwrap());
+        assert_eq!(extended, b.search("error", false, false, None).unwrap());
+        assert_eq!(b.search_from("", false, false, None, 99).unwrap(), Vec::<u32>::new());
+        assert_eq!(b.search_from("", false, false, Some(Level::Error), 1).unwrap(), vec![2, 3]);
     }
 
     #[test]
