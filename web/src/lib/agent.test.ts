@@ -52,5 +52,8 @@ describe("agent helpers", () => {
     expect(s).toContain("-e EDGE_INSECURE_POLL=1 \\");
     expect(s).not.toContain("-p ");
     expect(s.trim().endsWith("portainer/agent:2.27.9")).toBe(true);
+    expect(s).not.toContain("EDGE_ASYNC");
+    const a = edgeAgentRunSnippet({ edgeId: "id-1", edgeKey: "a2V5", asyncMode: true });
+    expect(a).toContain("-e EDGE_ASYNC=1 \\");
   });
 });

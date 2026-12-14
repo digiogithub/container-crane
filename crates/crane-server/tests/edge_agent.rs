@@ -216,3 +216,120 @@ async fn real_edge_agent() {
     // Only the agent's unauthenticated ping answers without a signature.
     assert!(ping.starts_with("HTTP/1.1 204"), "{ping}");
 }
+
+/// Async mode (`EDGE_ASYNC=1`) with the real agent: it pings without a tunnel, pushes a
+/// full Docker snapshot and then patches against it, and runs a queued container stop.
+/// The agent runs on the default bridge network (its snapshot inspects its own
+/// container by host name, which the host network breaks), so the server listens on
+/// the bridge's gateway address.
+#[tokio::test]
+#[ignore = "needs CRANE_TEST_EDGE_AGENT (agent image), busybox:latest and a local Docker daemon"]
+async fn real_async_edge_agent() {
+    let image = std::env::var("CRANE_TEST_EDGE_AGENT").expect("CRANE_TEST_EDGE_AGENT");
+    let out = Command::new("docker")
+        .args(["--context", "default", "network", "inspect", "bridge", "-f", "{{(index .IPAM.Config 0).Gateway}}"])
+        .output()
+        .unwrap();
+    let gateway = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+    assert!(!gateway.is_empty(), "no bridge gateway");
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = tmp.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let http = tokio::net::TcpListener::bind((gateway.as_str(), 0)).await.unwrap();
+    let base = format!("http://{gateway}:{}", http.local_addr().unwrap().port());
+    let config = Config::parse_from([
+        "container-crane",
+        "--data",
+        tmp.path().join("data").to_str().unwrap(),
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+        "--tunnel-disabled",
+        "--edge-checkin-interval",
+        "2",
+        "--edge-async-snapshot-interval",
+        "4",
+        "--snapshot-interval",
+        "0",
+    ]);
+    let state = AppState::open(config).await.unwrap();
+    let app = crane_server::api::router(state.clone());
+    tokio::spawn(async move { axum::serve(http, app).await });
+    let c = reqwest::Client::new();
+    let jwt: Value = c
+        .post(format!("{base}/api/auth"))
+        .json(&json!({"Username": "admin", "Password": "admin-password-123"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let auth = format!("Bearer {}", jwt["jwt"].as_str().unwrap());
+    let get = async |path: &str| -> (u16, Value) {
+        let r = c.get(format!("{base}{path}")).header("Authorization", &auth).send().await.unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    };
+    let env: Value = c
+        .post(format!("{base}/api/crane/environments"))
+        .header("Authorization", &auth)
+        .json(&json!({"name": "edge-async", "kind": "docker_edge_agent", "url": base}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = env["id"].as_i64().expect("environment created");
+    let key = env["edge"]["edge_key"].as_str().unwrap().to_owned();
+    let edge_id = env["edge"]["edge_id"].as_str().unwrap().to_owned();
+
+    let pid = std::process::id();
+    let target = format!("crane-async-target-{pid}");
+    let out = Command::new("docker")
+        .args(["--context", "default", "run", "-d", "--name", &target, "--label", "crane.test=1"])
+        .args(["busybox:latest", "sleep", "600"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let _target = Agent(target.clone());
+    let name = format!("crane-edge-async-test-{pid}");
+    let out = Command::new("docker")
+        .args(["--context", "default", "run", "-d", "--name", &name, "--label", "crane.test=1"])
+        .args(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
+        .args(["-e", "EDGE=1", "-e", "EDGE_ASYNC=1", "-e", &format!("EDGE_ID={edge_id}")])
+        .args(["-e", &format!("EDGE_KEY={key}"), "-e", "EDGE_INSECURE_POLL=1", &image])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let _agent = Agent(name);
+
+    // The agent's first request comes after its 60 s fail-safe ping interval.
+    let ep = format!("/api/endpoints/{id}");
+    wait_for("the first async ping", 90, async || get(&ep).await.1["Edge"]["AsyncMode"] == true).await;
+    let (_, e) = get(&ep).await;
+    assert_eq!((e["Heartbeat"].as_bool(), e["Status"].as_i64()), (Some(true), Some(1)), "{e}");
+    let docker = format!("{ep}/docker");
+    let running = async |name: &str| -> Option<bool> {
+        let (s, list) = get(&format!("{docker}/containers/json?all=1")).await;
+        (s == 200).then_some(())?;
+        let c = list.as_array()?.iter().find(|c| c["Names"][0] == format!("/{name}"))?.clone();
+        Some(c["State"] == "running")
+    };
+    wait_for("a snapshot listing the target", 30, async || running(&target).await == Some(true)).await;
+    let (_, e) = get(&ep).await;
+    assert!(e["Snapshots"][0]["ContainerCount"].as_i64().unwrap_or(0) >= 2, "{e}");
+
+    // A stop is queued, run by the agent, and seen in a later (patched) snapshot.
+    let r =
+        c.post(format!("{base}{docker}/containers/{target}/stop")).header("Authorization", &auth).send().await.unwrap();
+    assert_eq!(r.status().as_u16(), 202);
+    wait_for("the agent to stop the target", 30, async || {
+        let out = Command::new("docker")
+            .args(["--context", "default", "inspect", "-f", "{{.State.Running}}", &target])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).trim() == "false"
+    })
+    .await;
+    wait_for("a snapshot showing it stopped", 30, async || running(&target).await == Some(false)).await;
+}

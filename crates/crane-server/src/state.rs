@@ -17,6 +17,10 @@ use crane_store::{NewUser, Store};
 
 use crate::config::Config;
 
+/// Why an async edge environment cannot be reached directly.
+pub const ASYNC_EDGE: &str = "This edge agent runs in async mode: the server only sees its snapshots and sends it \
+     queued commands (no direct connection)";
+
 /// Settings an administrator changed through `PUT /api/settings` (overrides of the
 /// command-line defaults), stored as one record.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -295,6 +299,9 @@ impl AppState {
     /// settings change).
     pub async fn engine(&self, env: &Environment) -> anyhow::Result<(EngineClient<axum::body::Body>, EngineAddr)> {
         let mut config = self.store().environment_config(env.id).await?;
+        if env.kind.is_edge() && config["edge_async"] == true {
+            anyhow::bail!(ASYNC_EDGE);
+        }
         let addr = if env.kind.is_edge() {
             let port = self.inner.tunnels.local_port(env.id, self.edge_wait(&config)).await?;
             EngineAddr::Tcp { host: "127.0.0.1".into(), port }
@@ -392,6 +399,9 @@ impl AppState {
     /// agent authenticates to the API server with its own service account.
     async fn agent_kube_client(&self, env: &Environment) -> anyhow::Result<kube::Client> {
         let mut config = self.store().environment_config(env.id).await?;
+        if env.kind.is_edge() && config["edge_async"] == true {
+            anyhow::bail!(ASYNC_EDGE);
+        }
         let (addr, engine): (EngineAddr, EngineClient<kube::client::Body>) = if env.kind.is_edge() {
             let port = self.inner.tunnels.local_port(env.id, self.edge_wait(&config)).await?;
             let addr = EngineAddr::Tcp { host: "127.0.0.1".into(), port };

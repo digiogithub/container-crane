@@ -45,8 +45,9 @@
 	let edgeOpen = $state(false);
 	let edgeId = $state('');
 	let edgeInsecure = $state(false);
+	let edgeAsync = $state(false);
 	const edgeSnippet = $derived(
-		edgeEnv?.edge && edgeId ? edgeAgentRunSnippet({ edgeId, edgeKey: edgeEnv.edge.edge_key, insecurePoll: edgeInsecure }) : ''
+		edgeEnv?.edge && edgeId ? edgeAgentRunSnippet({ edgeId, edgeKey: edgeEnv.edge.edge_key, insecurePoll: edgeInsecure, asyncMode: edgeAsync }) : ''
 	);
 
 	function showEdge(env: Environment) {
@@ -352,7 +353,11 @@
 			{#if env.edge}
 				<p class="edge-state">
 					<Badge tone={env.edge.heartbeat ? 'ok' : 'muted'}>{env.edge.heartbeat ? 'heartbeat' : 'no heartbeat'}</Badge>
-					<Badge tone={env.edge.tunnel === 'ACTIVE' ? 'ok' : 'muted'}>tunnel {env.edge.tunnel.toLowerCase()}</Badge>
+					{#if env.edge.async_mode}
+						<Badge tone="muted">async</Badge>
+					{:else}
+						<Badge tone={env.edge.tunnel === 'ACTIVE' ? 'ok' : 'muted'}>tunnel {env.edge.tunnel.toLowerCase()}</Badge>
+					{/if}
 					<span class="muted">{heartbeatText(env)}{env.edge.agent_version ? ` · agent ${env.edge.agent_version}` : ''}</span>
 				</p>
 			{/if}
@@ -505,6 +510,7 @@
 				<div class="btn-row"><button class="btn small" type="button" onclick={() => copyText(edgeEnv?.edge?.edge_key ?? '')}>Copy key</button></div>
 			</div>
 			<label class="inline"><input type="checkbox" bind:checked={edgeInsecure} /> Accept a self-signed server certificate (<code>EDGE_INSECURE_POLL</code>)</label>
+			<label class="inline"><input type="checkbox" bind:checked={edgeAsync} /> Async mode (<code>EDGE_ASYNC</code>): no tunnel; the agent sends snapshots and runs queued start, stop, restart, kill and delete commands</label>
 			<div>
 				<p class="step">Start the agent on the Docker host</p>
 				{#if edgeSnippet}

@@ -122,6 +122,8 @@ export interface EdgeView {
   last_check_in: number | null;
   heartbeat: boolean;
   tunnel: "IDLE" | "REQUIRED" | "ACTIVE";
+  /** The agent pushes snapshots and fetches queued commands (no tunnel). */
+  async_mode: boolean;
   agent_version: string | null;
   server_url: string;
   tunnel_addr: string;

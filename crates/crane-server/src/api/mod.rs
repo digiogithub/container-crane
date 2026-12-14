@@ -11,6 +11,7 @@ mod backup;
 mod backup_s3;
 mod docker_extra;
 mod edge;
+mod edge_async;
 mod environments;
 pub mod error;
 pub mod gitops;
@@ -130,7 +131,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/edge_configurations/{config}/files", get(edge::nothing_here))
         .route("/api/edge_configurations/{config}/{state}", put(edge::nothing_here))
         .route("/api/endpoints/global-key", post(edge::unsupported_mode))
-        .route("/api/endpoints/edge/async", post(edge::unsupported_mode))
+        .route("/api/endpoints/edge/async", post(edge_async::poll))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/docker/{id}/dashboard", get(docker_extra::dashboard))
         .route("/api/docker/{id}/images", get(docker_extra::images))

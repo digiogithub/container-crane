@@ -192,6 +192,11 @@ pub struct Config {
     #[arg(long, env = "CRANE_EDGE_CHECKIN_INTERVAL", default_value_t = 5)]
     pub edge_checkin_interval: u64,
 
+    /// Seconds between Docker snapshots of async edge agents (told to them in every
+    /// answer; they ping and fetch commands every check-in interval).
+    #[arg(long, env = "CRANE_EDGE_ASYNC_SNAPSHOT_INTERVAL", default_value_t = 60)]
+    pub edge_async_snapshot_interval: u64,
+
     /// Seconds without traffic after which an edge tunnel is closed.
     #[arg(long, env = "CRANE_EDGE_TUNNEL_IDLE", default_value_t = 300)]
     pub edge_tunnel_idle: u64,

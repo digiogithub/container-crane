@@ -196,5 +196,57 @@ repository (zlib, `develop`, 2.45.0):
     bound to 127.0.0.1 only.
   - **Not supported yet:** edge stacks, edge jobs, edge configurations (their agent
     endpoints answer 404 after the edge-ID check; we never announce any), automatic
-    onboarding with a global key (`POST /api/endpoints/global-key` → 400), async mode
-    (`/api/endpoints/edge/async` → 400), edge groups and the waiting room.
+    onboarding with a global key (`POST /api/endpoints/global-key` → 400), edge groups
+    and the waiting room. Async mode: see below.
+- Async edge agents (amended 2026-12-14, CRANE-US-0057, verified against edge agent
+  2.27.9 in local Docker). Async mode is not part of the reference CE API; José asked
+  for it anyway. The protocol was learned by observing the agent image's requests
+  against a capture server and from a prose description of the agent's public
+  (zlib) code; nothing was copied.
+  - **Wire protocol:** the agent (`EDGE_ASYNC=1`) never opens a tunnel. It posts JSON
+    to `POST /api/endpoints/edge/async` with the usual edge headers; the body is
+    `{endpointId, metaFields, commandTimestamp?, snapshot?}`, gzip-compressed
+    (`Content-Encoding: gzip`) when it carries a snapshot. The answer must be 200 with
+    `{pingInterval, snapshotInterval, commandInterval}` (nanoseconds), `endpointID`,
+    `commands` and `needFullSnapshot`; a non-200 makes it forget its environment.
+    Until it gets non-zero intervals it pings once a minute (its "fail-safe"), so the
+    first request arrives about 60 s after start. We answer ping and command interval
+    = the check-in interval, snapshot interval = `--edge-async-snapshot-interval`
+    (default 60 s).
+  - **Snapshots:** the first is a full `docker` object (the reference DockerSnapshot:
+    summary counts, `DockerSnapshotRaw` with containers, images, volumes, networks,
+    info and version, `DiagnosticsData`); later ones are RFC 6902 `dockerPatch`
+    operations against that **same** full snapshot plus `dockerHash`, the 32-bit
+    FNV-1a of its exact bytes. We keep those bytes as the baseline (table
+    `edge_async_snapshots`) and the patched result as current; a hash that does not
+    match (the agent silently moves its baseline after an empty diff) or a patch that
+    does not apply answers `needFullSnapshot`, and the agent resends a full one at
+    once. The stored environment snapshot is the summary without the raw data. A
+    Kubernetes agent sends a full `kubernetes` object each time; only its summary is
+    kept (no Kubernetes API for async environments).
+  - **Commands:** queued per environment (table `edge_async_commands`) with strictly
+    increasing nanosecond timestamps. Command polls carry `commandTimestamp`, the
+    timestamp of the last command the agent ran; we drop everything up to it and hand
+    out the rest (50 at a time). Pings get no commands. The agent reports no result
+    per command; the next snapshot shows the effect.
+  - **Docker API of an async environment** (after the usual permission checks): reads
+    of `/_ping`, `/version`, `/info`, `/containers/json` (`all`), `/images/json`,
+    `/volumes` and `/networks` come from the current snapshot (lists filtered for
+    ownership-restricted roles); container start, stop, restart, kill and delete,
+    image delete and volume delete become commands (202); anything else answers 501.
+    Writes are refused to ownership-restricted roles, since ownership cannot be
+    checked without inspecting the engine. Everything that needs the engine (stacks,
+    exec, logs, explicit snapshots, Kubernetes) fails fast with a clear error instead
+    of waiting for a tunnel.
+  - **Mode and authentication:** an environment is async while its agent uses the async
+    endpoint (config `edge_async`; a poll of `/edge/status` turns it back); there is no
+    creation flag. The caller is matched to an environment by its pinned edge ID
+    (constant-time) before the body is read or decompressed (bodies up to 32 MiB,
+    64 MiB decompressed), and a body naming another environment is refused.
+    Agents started with a global key (no `endpointId`) are matched the same way.
+    De-association also clears the queue and the snapshot. Compatible view:
+    `Edge {AsyncMode, PingInterval, SnapshotInterval, CommandInterval}` and the list
+    filter `edgeAsync`.
+  - **Not supported:** edge stacks, jobs, logs and configurations over async commands
+    (no edge stacks yet), metaFields (edge groups, tags), container create and
+    everything else the agent cannot run.

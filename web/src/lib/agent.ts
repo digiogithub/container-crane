@@ -74,6 +74,8 @@ export function edgeAgentRunSnippet(options: {
   secret?: string;
   image?: string;
   insecurePoll?: boolean;
+  /** Async mode: the agent pushes snapshots and fetches commands, no tunnel. */
+  asyncMode?: boolean;
 }): string {
   const lines = [
     "docker run -d \\",
@@ -87,6 +89,7 @@ export function edgeAgentRunSnippet(options: {
     `  -e EDGE_KEY=${shellQuote(options.edgeKey)} \\`,
   ];
   if (options.insecurePoll) lines.push("  -e EDGE_INSECURE_POLL=1 \\");
+  if (options.asyncMode) lines.push("  -e EDGE_ASYNC=1 \\");
   if (options.secret)
     lines.push(`  -e AGENT_SECRET=${shellQuote(options.secret)} \\`);
   lines.push(`  ${options.image ?? EDGE_AGENT_IMAGE}`);

@@ -115,6 +115,8 @@ struct EndpointFilter {
     tags_partial: bool,
     ids: Vec<i64>,
     exclude: Vec<i64>,
+    /// `edgeAsync`: keep only async (true) or only standard (false) edge environments.
+    edge_async: Option<bool>,
 }
 
 impl EndpointFilter {
@@ -132,6 +134,7 @@ impl EndpointFilter {
                 "tagsPartialMatch" => f.tags_partial = v == "true",
                 "endpointIds" => f.ids.extend(ids()),
                 "excludeIds" => f.exclude.extend(ids()),
+                "edgeAsync" => f.edge_async = v.parse().ok(),
                 _ => {}
             }
         }
@@ -149,6 +152,7 @@ impl EndpointFilter {
             && (self.tag_ids.is_empty() || tags)
             && (self.ids.is_empty() || self.ids.contains(&e.id))
             && !self.exclude.contains(&e.id)
+            && self.edge_async.is_none_or(|a| !e.edge.is_edge || e.edge.edge.async_mode == a)
             && self
                 .search
                 .as_ref()
@@ -659,7 +663,7 @@ pub async fn create_user(State(state): State<AppState>, auth: Auth, body: Bytes)
 
 /// `/images/create`, optionally behind an API version prefix (`/v1.45/images/create`).
 /// Engine path without its API version prefix (`/v1.45/build` → `/build`).
-fn unversioned(path: &str) -> String {
+pub(super) fn unversioned(path: &str) -> String {
     match path.strip_prefix("/v").and_then(|r| r.split_once('/')) {
         Some((ver, r)) if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.') => format!("/{r}"),
         _ => path.to_owned(),
@@ -758,6 +762,10 @@ pub async fn docker_proxy(
     }
     if !acc.allows(permission) {
         return Err(ApiError::forbidden(format!("Missing permission {}", permission.as_str())));
+    }
+    if super::edge_async::is_async(&state, &env).await? {
+        let path = unversioned(&engine_path);
+        return super::edge_async::docker(&state, &auth, &env, &acc, req.method(), &path, req.uri().query()).await;
     }
     let (mut client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
     // Agents on a Swarm cluster run per-container calls on the node the client names;

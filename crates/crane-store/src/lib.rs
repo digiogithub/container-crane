@@ -4,6 +4,7 @@
 mod activity;
 mod apikeys;
 pub mod crypto;
+mod edge_async;
 mod environments;
 mod gitops;
 mod groups;
@@ -33,6 +34,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 
 pub use activity::{ActivityEntry, AuthLogEntry, LogFilter, MAX_PAGE as LOG_MAX_PAGE, NewActivity};
 pub use apikeys::ApiKeyRecord;
+pub use edge_async::EdgeCommand;
 pub use environments::NewEnvironment;
 pub use gitops::GitSource;
 pub use groups::{EnvironmentUpdate, GroupRecord, TagRecord};

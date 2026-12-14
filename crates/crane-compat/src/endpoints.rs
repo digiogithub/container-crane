@@ -60,6 +60,21 @@ pub struct EdgeFields {
     pub last_check_in_date: i64,
     /// Whether the agent polled recently (within twice its interval plus 20 seconds).
     pub heartbeat: bool,
+    /// Async mode and its intervals.
+    pub edge: EdgeSettings,
+    /// Not served: whether this is an edge environment (for filters).
+    #[serde(skip)]
+    pub is_edge: bool,
+}
+
+/// `portainer.EnvironmentEdgeSettings` (intervals in seconds).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct EdgeSettings {
+    pub async_mode: bool,
+    pub ping_interval: i64,
+    pub snapshot_interval: i64,
+    pub command_interval: i64,
 }
 
 /// What users who are not administrators of the environment may do with containers

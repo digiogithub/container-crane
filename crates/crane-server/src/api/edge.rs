@@ -19,7 +19,7 @@ use crate::state::{AppState, now_unix};
 
 /// Every refused edge call gets this same answer (unknown environment, not an edge
 /// one, missing or wrong edge ID), so a caller learns nothing from the difference.
-fn refused() -> ApiError {
+pub(super) fn refused() -> ApiError {
     ApiError::forbidden("Invalid Edge identifier")
 }
 
@@ -82,7 +82,7 @@ pub(crate) fn edge_config(
     Ok((server, config))
 }
 
-fn checkin_of(state: &AppState, config: &serde_json::Value) -> u64 {
+pub(super) fn checkin_of(state: &AppState, config: &serde_json::Value) -> u64 {
     config["edge_checkin_interval"].as_u64().unwrap_or(state.config().edge_checkin_interval).max(1)
 }
 
@@ -120,6 +120,17 @@ pub(crate) fn compat_fields(
         edge_checkin_interval: checkin as i64,
         last_check_in_date: state.tunnels().last_check_in(env.id).unwrap_or(0) as i64,
         heartbeat: heartbeat(state, env.id, checkin),
+        edge: if config["edge_async"] == true {
+            crane_compat::endpoints::EdgeSettings {
+                async_mode: true,
+                ping_interval: checkin as i64,
+                snapshot_interval: state.config().edge_async_snapshot_interval as i64,
+                command_interval: checkin as i64,
+            }
+        } else {
+            Default::default()
+        },
+        is_edge: true,
     }
 }
 
@@ -137,8 +148,10 @@ pub struct EdgeView {
     /// Unix time of the last poll seen by this process.
     pub last_check_in: Option<u64>,
     pub heartbeat: bool,
-    /// `IDLE`, `REQUIRED` or `ACTIVE`.
+    /// `IDLE`, `REQUIRED` or `ACTIVE` (always `IDLE` in async mode).
     pub tunnel: &'static str,
+    /// The agent pushes snapshots and fetches commands instead of opening a tunnel.
+    pub async_mode: bool,
     pub agent_version: Option<String>,
     pub server_url: String,
     pub tunnel_addr: String,
@@ -155,6 +168,7 @@ pub(crate) fn view(state: &AppState, env: &Environment, config: &serde_json::Val
             last_check_in: state.tunnels().last_check_in(env.id),
             heartbeat: heartbeat(state, env.id, checkin),
             tunnel: state.tunnels().status(env.id),
+            async_mode: config["edge_async"] == true,
             agent_version: state
                 .tunnels()
                 .agent_version(env.id)
@@ -165,12 +179,12 @@ pub(crate) fn view(state: &AppState, env: &Environment, config: &serde_json::Val
     })
 }
 
-fn header_str<'a>(h: &'a HeaderMap, k: &str) -> Option<&'a str> {
+pub(super) fn header_str<'a>(h: &'a HeaderMap, k: &str) -> Option<&'a str> {
     h.get(k).and_then(|v| v.to_str().ok()).map(str::trim).filter(|v| !v.is_empty())
 }
 
 /// The environment an edge call is about, checking the caller's edge ID.
-async fn edge_env(
+pub(super) async fn edge_env(
     state: &AppState,
     id: i64,
     headers: &HeaderMap,
@@ -205,19 +219,29 @@ pub async fn disassociate(
     patch.insert("edge_id".into(), uuid::Uuid::new_v4().to_string().into());
     patch.insert("edge_associated_at".into(), serde_json::Value::Null);
     patch.insert("agent_version".into(), serde_json::Value::Null);
+    patch.insert("edge_async".into(), serde_json::Value::Null);
     state.store().merge_environment_config(id, &patch).await?;
+    state.store().clear_edge_async(id).await?;
     state.tunnels().forget(id);
     state.forget_engine(id);
     tracing::info!(env = id, "edge agent de-associated; edge ID rotated");
     Ok(StatusCode::NO_CONTENT)
 }
 
-pub async fn status(State(state): State<AppState>, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Response> {
-    let (mut env, config, edge_id) = edge_env(&state, id, &headers).await?;
-    let edge_id = edge_id.as_str();
-    let version = header_str(&headers, HEADER_EDGE_VERSION).map(|v| v.chars().take(64).collect::<String>());
+/// Records what a valid poll says about the agent: first association, version,
+/// platform and mode (`async_mode`). Returns whether this was its first poll and the
+/// version it gave.
+pub(super) async fn record_agent(
+    state: &AppState,
+    env: &mut Environment,
+    config: &serde_json::Value,
+    headers: &HeaderMap,
+    async_mode: bool,
+) -> ApiResult<(bool, Option<String>)> {
+    let id = env.id;
+    let version = header_str(headers, HEADER_EDGE_VERSION).map(|v| v.chars().take(64).collect::<String>());
     // The agent says which platform it runs on.
-    let kind = match header_str(&headers, HEADER_EDGE_PLATFORM) {
+    let kind = match header_str(headers, HEADER_EDGE_PLATFORM) {
         Some("2") => EnvironmentKind::KubernetesEdgeAgent,
         Some("1" | "3") => EnvironmentKind::DockerEdgeAgent,
         _ => env.kind,
@@ -232,16 +256,31 @@ pub async fn status(State(state): State<AppState>, Path(id): Path<i64>, headers:
     {
         patch.insert("agent_version".into(), v.clone().into());
     }
+    if (config["edge_async"] == true) != async_mode {
+        patch.insert("edge_async".into(), async_mode.into());
+    }
     if !patch.is_empty() {
         state.store().merge_environment_config(id, &patch).await?;
     }
-    if kind != env.kind {
+    let kind_changed = kind != env.kind;
+    if kind_changed {
         state.store().set_environment_kind(id, kind).await?;
         env.kind = kind;
+    }
+    if kind_changed || patch.contains_key("edge_async") {
         state.forget_engine(id);
     }
     if first {
-        tracing::info!(environment = id, kind = ?kind, "edge agent polled for the first time");
+        tracing::info!(environment = id, kind = ?kind, async_mode, "edge agent polled for the first time");
+    }
+    Ok((first, version))
+}
+
+pub async fn status(State(state): State<AppState>, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Response> {
+    let (mut env, config, edge_id) = edge_env(&state, id, &headers).await?;
+    let edge_id = edge_id.as_str();
+    let (first, version) = record_agent(&state, &mut env, &config, &headers, false).await?;
+    if first {
         // First snapshot through the tunnel, so the environment shows its contents.
         let st = state.clone();
         let e = env.clone();
@@ -292,12 +331,9 @@ pub async fn nothing_here(
     Err(ApiError::not_found("Edge stacks, jobs and configurations are not supported"))
 }
 
-/// `POST /api/endpoints/global-key` (auto-onboarding with a global key) and
-/// `POST /api/endpoints/edge/async` (async mode): not supported.
+/// `POST /api/endpoints/global-key` (auto-onboarding with a global key): not supported.
 pub async fn unsupported_mode() -> ApiError {
-    ApiError::bad_request(
-        "Edge auto-onboarding and async mode are not supported; create the environment and use its edge key",
-    )
+    ApiError::bad_request("Edge auto-onboarding is not supported; create the environment and use its edge key")
 }
 
 #[cfg(test)]

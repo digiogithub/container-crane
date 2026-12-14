@@ -70,8 +70,14 @@ pub async fn snapshot_environment(state: &AppState, env: &Environment) -> Snapsh
 /// tunnel is already open or `open_tunnel` asks for it (otherwise their previous
 /// snapshot is kept, with the status their agent's heartbeat gives).
 pub async fn snapshot_environment_with(state: &AppState, env: &Environment, open_tunnel: bool) -> Snapshot {
-    if env.kind.is_edge() && !open_tunnel && !state.tunnels().is_active(env.id) {
-        let config = state.store().environment_config(env.id).await.unwrap_or_default();
+    let config = if env.kind.is_edge() {
+        state.store().environment_config(env.id).await.unwrap_or_default()
+    } else {
+        Value::Null
+    };
+    // Async edge agents push their snapshots; there is nothing to fetch.
+    let push = config["edge_async"] == true;
+    if env.kind.is_edge() && (push || (!open_tunnel && !state.tunnels().is_active(env.id))) {
         let checkin = config["edge_checkin_interval"].as_u64().unwrap_or(state.config().edge_checkin_interval);
         let alive = crate::api::edge_heartbeat(state, env.id, checkin);
         let previous =
