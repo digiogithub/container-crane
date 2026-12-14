@@ -2,6 +2,9 @@
 import { http, request, send, type RequestOptions } from './client';
 import type {
 	ActivityEntry,
+	McpGrantKind,
+	McpWriteAccess,
+	McpWriteGrants,
 	AuthLogEntry,
 	DrainReport,
 	EndpointGroup,
@@ -191,6 +194,13 @@ export const environments = {
 	endpoints: (options?: RequestOptions) => http.get<Endpoint[]>('/api/endpoints', options),
 	update: (id: number, update: EndpointUpdate) => http.put<Endpoint>(`/api/endpoints/${id}`, update),
 	snapshot: (id: number) => http.post<null>(`/api/endpoints/${id}/snapshot`, undefined, { timeout: 30_000 })
+};
+
+/** Who may use the MCP management tools (ADR 0014): off unless granted. */
+export const mcpGrants = {
+	list: () => http.get<McpWriteGrants>('/api/crane/mcp/write-grants'),
+	set: (kind: McpGrantKind, id: number, enabled: boolean) => http.put<null>(`/api/crane/mcp/write-grants/${kind}/${id}`, { enabled }),
+	access: (userId?: number) => http.get<McpWriteAccess>(`/api/crane/mcp/write-access${userId ? `?user_id=${userId}` : ''}`)
 };
 
 export const instanceSettings = {

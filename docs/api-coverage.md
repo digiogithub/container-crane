@@ -230,4 +230,7 @@ password from `--admin-password-file`. Test: `import.rs::imports_through_the_api
 
 | Method | Path | Status | Notes | Test |
 |---|---|---|---|---|
-| POST | `/mcp` | ✅ | Streamable HTTP, stateless; `X-API-Key` or `Authorization` only (no cookie); 23 tools calling the API in process; `McpEnabled`/`McpWriteTools` settings | `docker_proxy.rs::mcp_tools_act_as_the_caller` |
+| POST | `/mcp` | ✅ | Streamable HTTP, stateless; `X-API-Key` or `Authorization` only (no cookie); 23 tools calling the API in process; `McpEnabled`/`McpWriteTools` settings; management tools only for granted users | `docker_proxy.rs::mcp_tools_act_as_the_caller` |
+| GET | `/api/crane/mcp/write-grants` | ✅ | admin: `{global, roles, teams, users}` | `docker_proxy.rs::mcp_tools_act_as_the_caller` |
+| PUT | `/api/crane/mcp/write-grants/{user\|team\|role}/{id}` | ✅ | admin, `{enabled}`; role 1 administrators, 2 standard users; grants removed with their user/team | `docker_proxy.rs::mcp_tools_act_as_the_caller`, store `mcp::grants_round_trip` |
+| GET | `/api/crane/mcp/write-access[?user_id=]` | ✅ | effective access and the grants behind it (other users: admin) | `docker_proxy.rs::mcp_tools_act_as_the_caller` |

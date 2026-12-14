@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import type { ApiError } from '#lib/api/client.ts';
-	import { instanceSettings } from '#lib/api/crane.ts';
+	import { instanceSettings, mcpGrants, teams as teamsApi } from '#lib/api/crane.ts';
+	import type { McpGrantKind, McpWriteGrants, Team } from '#lib/api/types.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 
 	let error = $state<ApiError | null>(null);
@@ -12,6 +13,8 @@
 	let mcpEnabled = $state(true);
 	let mcpWrite = $state(true);
 	let mcpBusy = $state(false);
+	let grants = $state<McpWriteGrants>({ global: true, roles: [], teams: [], users: [] });
+	let teamList = $state<Team[]>([]);
 	let formError = $state<string | null>(null);
 	let busy = $state(false);
 
@@ -24,6 +27,22 @@
 		mcpEnabled = r.data?.McpEnabled ?? true;
 		mcpWrite = r.data?.McpWriteTools ?? true;
 		loaded = true;
+		const [g, t] = await Promise.all([mcpGrants.list(), teamsApi.list()]);
+		if (g.ok && g.data) grants = g.data;
+		if (t.ok) teamList = (t.data ?? []).slice().sort((a, b) => a.Name.localeCompare(b.Name));
+	}
+
+	const granted = (kind: 'roles' | 'teams', id: number) => grants[kind].includes(id);
+
+	/** Grants or revokes management tools for a role or a team; reloads on failure. */
+	async function setGrant(kind: McpGrantKind, id: number, enabled: boolean) {
+		mcpBusy = true;
+		const r = await mcpGrants.set(kind, id, enabled);
+		mcpBusy = false;
+		if (!r.ok) return void load();
+		const key = kind === 'role' ? 'roles' : 'teams';
+		grants[key] = enabled ? [...grants[key], id] : grants[key].filter((x) => x !== id);
+		toasts.success('MCP access saved.');
 	}
 
 	onMount(() => void load());
@@ -86,9 +105,25 @@
 			<p class="hint">Serves <code class="mono">/mcp</code>: users connect agents with an API key, and the agent acts with that user's rights.</p>
 			<label class="inline"
 				><input type="checkbox" bind:checked={mcpWrite} disabled={mcpBusy || !mcpEnabled} onchange={() => saveMcp({ McpWriteTools: mcpWrite })} /> Allow management tools (start/stop, scale,
-				redeploy...)</label
+				redeploy...) at all</label
 			>
-			<p class="hint">Off: agents can only read (lists, status, logs). Every change an agent makes is in the activity log.</p>
+			<p class="hint">
+				Upper limit for everyone. Off: agents can only read (lists, status, logs). On: only the roles, teams and users granted below
+				(or in Users) get them, and each change still needs the user's own permissions. Every change an agent makes is in the activity log.
+			</p>
+			<fieldset class="grants" disabled={mcpBusy || !mcpEnabled || !mcpWrite}>
+				<legend>Management tools are granted to</legend>
+				<label class="inline"><input type="checkbox" checked={granted('roles', 1)} onchange={(e) => setGrant('role', 1, e.currentTarget.checked)} /> All administrators</label>
+				<label class="inline"><input type="checkbox" checked={granted('roles', 2)} onchange={(e) => setGrant('role', 2, e.currentTarget.checked)} /> All standard users</label>
+				{#each teamList as t (t.Id)}
+					<label class="inline"
+						><input type="checkbox" checked={granted('teams', t.Id)} onchange={(e) => setGrant('team', t.Id, e.currentTarget.checked)} /> Team {t.Name}</label
+					>
+				{:else}
+					<p class="muted">No teams yet.</p>
+				{/each}
+				<p class="hint">Nothing is granted by default. Individual users: Settings → Users.</p>
+			</fieldset>
 		</div>
 	</section>
 {/if}
@@ -96,5 +131,16 @@
 <style>
 	.hint {
 		margin: -4px 0 4px 24px;
+	}
+	.grants {
+		border: 1px solid var(--border, currentColor);
+		border-radius: 6px;
+		padding: 8px 12px;
+		margin-left: 24px;
+		display: grid;
+		gap: 4px;
+	}
+	.grants .hint {
+		margin: 4px 0 0;
 	}
 </style>

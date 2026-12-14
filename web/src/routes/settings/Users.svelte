@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
-	import { users } from '#lib/api/crane.ts';
+	import { mcpGrants, users } from '#lib/api/crane.ts';
 	import type { ApiError } from '#lib/api/client.ts';
 	import type { User, UserRole } from '#lib/api/types.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
@@ -14,6 +14,8 @@
 	let password = $state('');
 	let role = $state<UserRole>(2);
 	let formError = $state<string | null>(null);
+	let mcpUsers = $state<number[]>([]);
+	let mcpRoles = $state<number[]>([]);
 
 	async function load() {
 		const r = await users.list();
@@ -21,6 +23,19 @@
 			list = (r.data ?? []).slice().sort((a, b) => a.Username.localeCompare(b.Username));
 			error = null;
 		} else error = r.error;
+		const g = await mcpGrants.list();
+		if (g.ok && g.data) {
+			mcpUsers = g.data.users;
+			mcpRoles = g.data.global ? g.data.roles : [];
+		}
+	}
+
+	/** Grants or revokes MCP management tools for one user. */
+	async function setMcp(u: User, enabled: boolean) {
+		const r = await mcpGrants.set('user', u.Id, enabled);
+		if (!r.ok) return void load();
+		mcpUsers = enabled ? [...mcpUsers, u.Id] : mcpUsers.filter((x) => x !== u.Id);
+		toasts.success(`MCP management tools ${enabled ? 'granted to' : 'revoked from'} ${u.Username}.`);
 	}
 
 	onMount(() => void load());
@@ -50,13 +65,19 @@
 	<h2>Users</h2>
 	{#if error}<ErrorState {error} onretry={load} />{/if}
 	<table class="simple">
-		<thead><tr><th>ID</th><th>Username</th><th>Role</th><th></th></tr></thead>
+		<thead><tr><th>ID</th><th>Username</th><th>Role</th><th title="MCP management tools for this user's agents (granted individually; roles and teams in Instance settings)">Agent management</th><th></th></tr></thead>
 		<tbody>
 			{#each list as u (u.Id)}
 				<tr>
 					<td>{u.Id}</td>
 					<td>{u.Username}{#if u.Id === session.user?.Id}<span class="muted"> (you)</span>{/if}</td>
 					<td>{u.Role === 1 ? 'Administrator' : 'User'}</td>
+					<td
+						><label class="inline"
+							><input type="checkbox" checked={mcpUsers.includes(u.Id)} onchange={(e) => setMcp(u, e.currentTarget.checked)} aria-label={`MCP management tools for ${u.Username}`} />
+							{#if mcpRoles.includes(u.Role)}<span class="muted">also via role</span>{/if}</label
+						></td
+					>
 					<td><button class="btn small" type="button" disabled={u.Id === session.user?.Id} onclick={() => remove(u)}>Delete</button></td>
 				</tr>
 			{/each}

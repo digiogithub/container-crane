@@ -1319,9 +1319,23 @@ async fn mcp_tools_act_as_the_caller() {
     assert_eq!(s, StatusCode::OK, "{r}");
     assert_eq!(r["result"]["serverInfo"]["name"], "container-crane", "{r}");
 
+    // Management tools are off until granted (ADR 0014), even for administrators.
+    let tool_names = |r: &Value| -> Vec<String> {
+        r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str().map(str::to_owned)).collect()
+    };
     let (_, r) = mcp(&t, &auth, "tools/list", json!({})).await;
-    let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(names.contains(&"container_logs") && names.contains(&"container_action"), "{names:?}");
+    let names = tool_names(&r);
+    assert!(names.iter().any(|n| n == "container_logs") && !names.iter().any(|n| n == "container_action"), "{names:?}");
+    let start =
+        json!({"name": "container_action", "arguments": {"environment_id": id, "container": "abc", "action": "start"}});
+    let (_, r) = mcp(&t, &auth, "tools/call", start.clone()).await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    let (s, _) =
+        call(&t.router, Method::PUT, "/api/crane/mcp/write-grants/role/1", &t.admin, Some(json!({"enabled": true})))
+            .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, r) = mcp(&t, &auth, "tools/list", json!({})).await;
+    assert!(tool_names(&r).iter().any(|n| n == "container_action"));
 
     let (_, r) = mcp(&t, &auth, "tools/call", json!({"name": "list_environments", "arguments": {}})).await;
     let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
@@ -1357,7 +1371,8 @@ async fn mcp_tools_act_as_the_caller() {
         Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
     )
     .await;
-    let dev = format!("Bearer {}", login(&t.router, "dev", "dev-password-123").await);
+    let dev_jwt = login(&t.router, "dev", "dev-password-123").await;
+    let dev = format!("Bearer {dev_jwt}");
     let (_, r) = mcp(
         &t,
         &[("authorization", dev.as_str())],
@@ -1368,11 +1383,76 @@ async fn mcp_tools_act_as_the_caller() {
     assert_eq!(r["result"]["isError"], true, "{r}");
     assert!(r["result"]["content"][0]["text"].as_str().unwrap_or_default().starts_with("403"), "{r}");
 
-    // Administrators can switch management tools off, or the whole endpoint.
+    // Grants per user or team; RBAC still applies on top of a grant.
+    let (_, users) = call(&t.router, Method::GET, "/api/users", &t.admin, None).await;
+    let dev_id = users.as_array().unwrap().iter().find(|u| u["Username"] == "dev").unwrap()["Id"].as_i64().unwrap();
+    let (_, team) = call(&t.router, Method::POST, "/api/teams", &t.admin, Some(json!({"Name": "ops"}))).await;
+    let team_id = team["Id"].as_i64().unwrap();
+    let dev_auth = [("authorization", dev.as_str())];
+    let (_, r) = mcp(&t, &dev_auth, "tools/list", json!({})).await;
+    assert!(!tool_names(&r).iter().any(|n| n == "container_action"), "standard role not granted");
+    let (s, _) = call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/crane/mcp/write-grants/team/{team_id}"),
+        &dev_jwt,
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "only administrators grant");
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/crane/mcp/write-grants/team/{team_id}"),
+        &t.admin,
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    call(
+        &t.router,
+        Method::POST,
+        "/api/team_memberships",
+        &t.admin,
+        Some(json!({"UserID": dev_id, "TeamID": team_id, "Role": 2})),
+    )
+    .await;
+    let (_, acc) =
+        call(&t.router, Method::GET, &format!("/api/crane/mcp/write-access?user_id={dev_id}"), &t.admin, None).await;
+    assert_eq!(
+        (acc["allowed"].as_bool(), acc["sources"][0].as_str()),
+        (Some(true), Some(format!("team:{team_id}").as_str())),
+        "{acc}"
+    );
+    let (_, r) = mcp(&t, &dev_auth, "tools/list", json!({})).await;
+    assert!(tool_names(&r).iter().any(|n| n == "container_action"));
+    let (_, r) = mcp(&t, &dev_auth, "tools/call", start.clone()).await;
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap_or_default().starts_with("403"), "{r}");
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/crane/mcp/write-grants/team/{team_id}"),
+        &t.admin,
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/crane/mcp/write-grants/user/{dev_id}"),
+        &t.admin,
+        Some(json!({"enabled": true})),
+    )
+    .await;
+    let (_, acc) = call(&t.router, Method::GET, "/api/crane/mcp/write-access", &dev_jwt, None).await;
+    assert_eq!(acc["sources"], json!(["user"]), "{acc}");
+    let (s, _) = call(&t.router, Method::GET, "/api/crane/mcp/write-access?user_id=1", &dev_jwt, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // The global switch caps every grant; administrators can also turn the endpoint off.
     call(&t.router, Method::PUT, "/api/settings", &t.admin, Some(json!({"McpWriteTools": false}))).await;
     let (_, r) = mcp(&t, &auth, "tools/list", json!({})).await;
-    let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
-    assert!(names.contains(&"container_logs") && !names.contains(&"container_action"), "{names:?}");
+    let names = tool_names(&r);
+    assert!(names.iter().any(|n| n == "container_logs") && !names.iter().any(|n| n == "container_action"), "{names:?}");
     let (_, r) = mcp(
         &t,
         &auth,

@@ -402,3 +402,22 @@ export interface InstanceSettings {
 	McpWriteTools: boolean;
 	[key: string]: unknown;
 }
+
+/** Subject of an MCP management-tools grant; role 1 = administrators, 2 = standard users. */
+export type McpGrantKind = 'user' | 'team' | 'role';
+
+export interface McpWriteGrants {
+	/** Global upper bound (McpWriteTools). */
+	global: boolean;
+	roles: number[];
+	teams: number[];
+	users: number[];
+}
+
+export interface McpWriteAccess {
+	user_id: number;
+	allowed: boolean;
+	global: boolean;
+	/** Grants that apply: 'user', 'role:1', 'team:3'. */
+	sources: string[];
+}

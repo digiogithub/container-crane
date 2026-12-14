@@ -126,7 +126,8 @@ pub struct Settings {
     /// container-crane: `/mcp` endpoint for agents (ADR 0014).
     #[serde(rename = "McpEnabled")]
     pub mcp_enabled: bool,
-    /// container-crane: MCP management tools offered.
+    /// container-crane: upper bound for the MCP management tools; users still need a
+    /// grant (user, team or account role) and RBAC permission.
     #[serde(rename = "McpWriteTools")]
     pub mcp_write_tools: bool,
     pub black_listed_labels: Vec<serde_json::Value>,

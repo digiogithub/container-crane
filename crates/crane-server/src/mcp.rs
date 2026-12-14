@@ -35,9 +35,8 @@ const MAX_LOG_BYTES: usize = 256 * 1024;
 /// The `/mcp` service: checks that a header credential is present (the UI cookie is not
 /// accepted), then hands the request to the MCP transport.
 pub fn router(state: AppState, api: Router) -> Router {
-    let st = state.clone();
     let service = StreamableHttpService::new(
-        move || Ok(CraneMcp { api: api.clone(), state: st.clone() }),
+        move || Ok(CraneMcp { api: api.clone() }),
         Arc::new(LocalSessionManager::default()),
         StreamableHttpServerConfig::default()
             .with_legacy_session_mode(false)
@@ -76,7 +75,6 @@ fn credential(h: &HeaderMap) -> Vec<(header::HeaderName, HeaderValue)> {
 #[derive(Clone)]
 struct CraneMcp {
     api: Router,
-    state: AppState,
 }
 
 /// A tool failure shown to the agent (not a protocol error).
@@ -144,8 +142,13 @@ impl CraneMcp {
         Ok(serde_json::from_slice(&b).unwrap_or(Value::Null))
     }
 
-    async fn writes_enabled(&self) -> bool {
-        self.state.runtime_settings().await.mcp_write_tools.unwrap_or(true)
+    /// Whether the caller may use management tools: the global cap, a grant for the
+    /// user, one of their teams or their role (ADR 0014). Errors count as no.
+    async fn writes_enabled(&self, c: &Caller) -> bool {
+        match self.get(c, "/api/crane/mcp/write-access").await {
+            Ok(v) => v["allowed"] == true,
+            Err(_) => false,
+        }
     }
 }
 
@@ -572,9 +575,11 @@ impl rmcp::ServerHandler for CraneMcp {
     async fn list_tools(
         &self,
         _request: Option<PaginatedRequestParams>,
-        _context: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
-        let writes = self.writes_enabled().await;
+        let headers =
+            context.extensions.get::<axum::http::request::Parts>().map(|p| credential(&p.headers)).unwrap_or_default();
+        let writes = self.writes_enabled(&Caller { headers }).await;
         let tools = TOOLS.iter().filter(|d| writes || !d.write).map(tool).collect();
         Ok(ListToolsResult { tools, ..Default::default() })
     }
@@ -590,9 +595,10 @@ impl rmcp::ServerHandler for CraneMcp {
         let Some(def) = TOOLS.iter().find(|d| d.name == request.name) else {
             return Err(McpError::invalid_params(format!("unknown tool {}", request.name), None));
         };
-        if def.write && !self.writes_enabled().await {
+        if def.write && !self.writes_enabled(&caller).await {
             return Ok(CallToolResponse::Complete(CallToolResult::error(vec![Content::text(
-                "Management tools are disabled by the administrator",
+                "Management tools are not enabled for this user; an administrator can grant them \
+                 to the user, one of their teams or their role",
             )])));
         }
         let args = Args(request.arguments.unwrap_or_default());

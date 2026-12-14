@@ -33,9 +33,17 @@ must never get more power than the person who connects it.
   Management tools carry MCP annotations (`destructiveHint`, `idempotentHint`) so
   clients ask before running them.
 - **Settings** (administrators, `PUT /api/settings`): `McpEnabled` (default true) turns
-  the endpoint off (404); `McpWriteTools` (default true) hides and refuses management
-  tools for everyone. Defaults are on because an API key already grants the same power
-  through REST; the switch exists for operators who want read-only agents.
+  the endpoint off (404); `McpWriteTools` (default true) is the global upper limit for
+  management tools.
+- **Management tools are opt-in** (amended 2026-12-14, owner's decision; replaces the
+  original "on for everyone by default"): nobody gets them until an administrator grants
+  them to an account role (all administrators, all standard users), a team or an
+  individual user (`/api/crane/mcp/write-grants`; Settings → Instance for roles and
+  teams, Settings → Users per user). A user has them when `McpWriteTools` is on and any
+  grant matches them; tools they lack are neither listed nor callable. RBAC still
+  applies to every call made with them. Grants are stored in `mcp_write_grants` and
+  removed with their user or team. Existing installations lose management tools on
+  upgrade until an administrator grants them (safer default).
 
 ## Alternatives
 

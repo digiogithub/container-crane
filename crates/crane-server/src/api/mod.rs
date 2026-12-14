@@ -14,6 +14,7 @@ mod groups;
 mod helm;
 mod kube_compat;
 mod kubeconfig;
+pub(crate) mod mcp_access;
 mod ownership;
 mod registries;
 mod security;
@@ -173,6 +174,9 @@ fn api_router(state: AppState) -> Router {
         .route("/api/crane/auth/providers", get(sso::providers))
         .route("/api/crane/sso/identities", get(sso::list_identities).post(sso::add_identity))
         .route("/api/crane/sso/identities/{id}", delete(sso::delete_identity))
+        .route("/api/crane/mcp/write-grants", get(mcp_access::list))
+        .route("/api/crane/mcp/write-grants/{kind}/{id}", put(mcp_access::set))
+        .route("/api/crane/mcp/write-access", get(mcp_access::access))
         .route("/api/crane/sso/domain-rules", get(sso::list_rules).post(sso::create_rule))
         .route("/api/crane/sso/domain-rules/{id}", put(sso::update_rule).delete(sso::delete_rule))
         .route("/api/crane/sso/pending", get(sso::list_pending))
