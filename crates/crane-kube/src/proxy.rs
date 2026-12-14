@@ -76,4 +76,29 @@ mod tests {
         assert_eq!(v["kind"], "NamespaceList");
         assert_eq!(v["auth"], "Bearer abc", "kubeconfig credentials, not the caller's");
     }
+
+    /// An aggregated API whose backend is down (metrics-server scaled to zero) answers 503:
+    /// the proxy passes it through instead of retrying with backoff.
+    #[tokio::test]
+    async fn passes_service_unavailable_through_without_retrying() {
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+        let app = axum::Router::new().route(
+            "/apis/metrics.k8s.io/v1beta1/nodes",
+            axum::routing::get(move || {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                async { (axum::http::StatusCode::SERVICE_UNAVAILABLE, "unavailable") }
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        let kc = crate::cluster::tests::KC.replace("http://127.0.0.1:6443", &format!("http://{addr}"));
+        let client = crate::cluster::from_kubeconfig(&kc).await.unwrap();
+        let req = Request::get("/apis/metrics.k8s.io/v1beta1/nodes").body(Bytes::new()).unwrap();
+        let res =
+            tokio::time::timeout(std::time::Duration::from_secs(5), forward(&client, req)).await.unwrap().unwrap();
+        assert_eq!(res.status(), 503);
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 }

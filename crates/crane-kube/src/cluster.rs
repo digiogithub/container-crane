@@ -34,7 +34,13 @@ pub async fn from_kubeconfig(yaml: &str) -> Result<kube::Client, ClusterError> {
     client(kubeconfig_config(yaml).await?)
 }
 
-pub fn client(cfg: kube::Config) -> Result<kube::Client, ClusterError> {
+///
+/// kube-rs retries 429/503/504 answers by default (up to 15 times, with backoff up to
+/// minutes). That is off here: these clients serve interactive requests and the API
+/// proxy, which must pass such answers through at once (an aggregated API whose backend
+/// is down, such as metrics-server, answers 503 and would otherwise hang the request).
+pub fn client(mut cfg: kube::Config) -> Result<kube::Client, ClusterError> {
+    cfg.default_retry = false;
     kube::Client::try_from(cfg).map_err(|e| ClusterError::Client(e.to_string()))
 }
 
