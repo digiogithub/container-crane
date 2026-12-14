@@ -573,6 +573,11 @@ pub async fn auto_update_tick(state: &AppState) {
 /// notified once (until a check succeeds again).
 static FAILING: Mutex<Option<HashSet<i64>>> = Mutex::new(None);
 
+/// Whether the last automatic update check of stack `id` failed.
+pub fn auto_update_failing(id: i64) -> bool {
+    FAILING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.contains(&id))
+}
+
 fn auto_update_ok(id: i64) {
     if let Some(set) = FAILING.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         set.remove(&id);

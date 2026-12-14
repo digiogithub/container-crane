@@ -7,6 +7,7 @@
 
 pub mod edge;
 pub mod endpoints;
+pub mod gitops;
 pub mod groups;
 pub mod input;
 pub mod kubernetes;

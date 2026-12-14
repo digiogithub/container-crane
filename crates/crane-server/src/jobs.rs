@@ -160,7 +160,10 @@ pub fn spawn_git_auto_update(state: AppState, mut shutdown: tokio::sync::watch::
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = tick.tick() => crate::api::stacks::auto_update_tick(&state).await,
+                _ = tick.tick() => {
+                    crate::api::stacks::auto_update_tick(&state).await;
+                    crate::api::gitops::check_tick(&state).await;
+                }
                 _ = shutdown.changed() => break,
             }
         }

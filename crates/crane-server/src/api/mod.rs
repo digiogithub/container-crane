@@ -13,6 +13,7 @@ mod docker_extra;
 mod edge;
 mod environments;
 pub mod error;
+pub mod gitops;
 mod groups;
 mod helm;
 mod kube_compat;
@@ -202,6 +203,21 @@ fn api_router(state: AppState) -> Router {
         .route("/api/stacks/{id}/git/redeploy", put(stacks::git_redeploy))
         .route("/api/stacks/webhooks/{webhook}", post(stacks::webhook))
         .route("/api/stacks/{id}", get(stacks::get).put(stacks::update).delete(stacks::delete))
+        .route("/api/gitops/sources", get(gitops::list_sources))
+        .route("/api/gitops/sources/summary", get(gitops::sources_summary))
+        .route("/api/gitops/sources/git", post(gitops::create_source))
+        .route("/api/gitops/sources/test", post(gitops::test_new))
+        .route(
+            "/api/gitops/sources/{id}",
+            get(gitops::get_source).put(gitops::update_source).delete(gitops::delete_source),
+        )
+        .route("/api/gitops/sources/{id}/access", put(gitops::update_access))
+        .route("/api/gitops/sources/{id}/test", post(gitops::test_stored))
+        .route("/api/gitops/sources/{id}/workflows", get(gitops::source_workflows))
+        .route("/api/gitops/workflows", get(gitops::list_workflows))
+        .route("/api/gitops/workflows/summary", get(gitops::workflows_summary))
+        .route("/api/gitops/workflows/{id}", get(gitops::get_workflow))
+        .route("/api/gitops/repo/file/preview", post(gitops::preview))
         .route("/api/stacks/{id}/file", get(stacks::file))
         .route("/api/stacks/{id}/associate", put(stacks::associate))
         .route("/api/stacks/name/{name}", delete(stacks::delete_by_name))

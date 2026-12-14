@@ -59,7 +59,7 @@ async fn check_swarm(state: &AppState, env: &Environment, kind: i64, given: Opti
 const ENTRY: &str = "docker-compose.yml";
 const MANIFEST: &str = "manifest.yml";
 
-mod status {
+pub(crate) mod status {
     pub const ACTIVE: i64 = 1;
     pub const INACTIVE: i64 = 2;
     pub const DEPLOYING: i64 = 3;
@@ -108,7 +108,7 @@ pub struct LegacyQuery {
     method: String,
 }
 
-async fn env_access(state: &AppState, auth: &Auth, env: &Environment) -> ApiResult<Access> {
+pub(crate) async fn env_access(state: &AppState, auth: &Auth, env: &Environment) -> ApiResult<Access> {
     let b = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
     Ok(effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &b))
 }
@@ -682,8 +682,9 @@ pub(crate) mod git;
 #[path = "stacks_migrate.rs"]
 mod migrate;
 pub use git::{
-    auto_update_tick, create_repository_kubernetes, create_repository_standalone, create_repository_swarm,
-    git_redeploy, git_update, webhook,
+    auto_update_failing, auto_update_json as git_auto_update_json, auto_update_tick, config_json as git_config_json,
+    create_repository_kubernetes, create_repository_standalone, create_repository_swarm, git_redeploy, git_update,
+    webhook,
 };
 pub use migrate::migrate;
 

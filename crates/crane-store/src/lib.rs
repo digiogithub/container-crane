@@ -5,6 +5,7 @@ mod activity;
 mod apikeys;
 pub mod crypto;
 mod environments;
+mod gitops;
 mod groups;
 mod helm;
 mod import;
@@ -33,6 +34,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 pub use activity::{ActivityEntry, AuthLogEntry, LogFilter, MAX_PAGE as LOG_MAX_PAGE, NewActivity};
 pub use apikeys::ApiKeyRecord;
 pub use environments::NewEnvironment;
+pub use gitops::GitSource;
 pub use groups::{EnvironmentUpdate, GroupRecord, TagRecord};
 pub use helm::HelmRepository;
 pub use mcp::{McpGrant, McpGrantKind};

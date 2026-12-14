@@ -200,6 +200,21 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/stacks/create/kubernetes/url` | ✅ | `{StackName, Namespace, ManifestURL}`; http(s) only, 5 MiB cap, 30 s timeout, must parse as a manifest; `ComposeFormat: true` → 400; then as `create/kubernetes/string` | `kube_compat.rs::kubernetes_helpers_storage_and_policies` (ignored, k3s) |
 | POST | `/api/stacks/webhooks/{uuid}` (compose/Swarm stacks stored as a file) | ✅ | `Webhook` (UUID) on the create bodies and on `PUT /api/stacks/{id}` (`""` removes it); unauthenticated call → 202, pulls the images and redeploys the stored file with the permissions of the user who last deployed it (security settings re-checked); Kubernetes file stacks: not offered | `stacks.rs::compose_lifecycle_against_local_docker` (ignored, Docker) |
 
+## GitOps (ADR 0017)
+
+| Method | Path | Status | Notes | Test |
+|--------|------|--------|-------|------|
+| GET | `/api/gitops/sources` | ✅ | visible sources (admins: all; others: public, owned or shared, never `administratorsOnly`) with `usedBy`/`environments`; `search`, `status`, `type`, `sort`, `order`, `start`, `limit`, total in `X-Total-Count`; Git stack repositories without a source get a private one (owner: the stack's creator, credentials copied) | `gitops.rs::sources_workflows_and_preview` |
+| GET | `/api/gitops/sources/summary` | ✅ | counts per status | `gitops.rs::sources_workflows_and_preview` |
+| POST | `/api/gitops/sources/git` | ✅ | 201 `portainer.Source`, checked once (`git ls-remote`); `administratorsOnly` for admins only; 409 on a taken name | `gitops.rs::sources_workflows_and_preview` |
+| POST | `/api/gitops/sources/test` | ✅ | `{success, error}` for unsaved settings; http(s) only | `gitops.rs::sources_workflows_and_preview` |
+| GET/PUT/DELETE | `/api/gitops/sources/{id}` | ✅ | detail without the password; update/delete by owner or admin; empty password keeps the stored one; delete is 409 while a stack or custom template uses the repository | `gitops.rs::sources_workflows_and_preview` |
+| PUT | `/api/gitops/sources/{id}/access` | ✅ | admin; `{public, users, teams}` | `gitops.rs::sources_workflows_and_preview` |
+| POST | `/api/gitops/sources/{id}/test` | ✅ | stored settings (recorded as status) by anyone who sees it; overrides only owner/admin (not recorded) | `gitops.rs::sources_workflows_and_preview` |
+| GET | `/api/gitops/sources/{id}/workflows` | ✅ | visible Git stacks with the source's URL | `gitops.rs::sources_workflows_and_preview` |
+| GET | `/api/gitops/workflows`, `/workflows/{id}`, `/workflows/summary` | ✅ | one workflow per visible Git stack; phases source (source status, or error after a failed auto-update), artifact (stack status), target (environment snapshot); overall = worst; filters `status`, `type`, `platform`, `endpointIds`; no edge stack workflows | `gitops.rs::sources_workflows_and_preview` |
+| POST | `/api/gitops/repo/file/preview` | ✅ | `{FileContent}`; `sourceID` uses the source's credentials (visibility checked) or `repository` + credentials; ≤ 1 MiB, paths and symlinks may not leave the repository | `gitops.rs::sources_workflows_and_preview` |
+
 ## Native API (`/api/crane/*`, not part of the compatible surface)
 
 | Method | Path | Notes | Test |
