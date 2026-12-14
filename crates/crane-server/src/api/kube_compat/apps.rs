@@ -18,7 +18,10 @@ use kube::Api;
 use kube::api::{ListParams, LogParams, Patch, PatchParams};
 use serde_json::{Value, json};
 
-use crane_compat::kubernetes::{PersistentVolume as PvDto, PersistentVolumeClaim as PvcDto, StorageClass as ScDto};
+use crane_compat::kubernetes::{
+    CronJob as CronJobDto, Job as JobDto, PersistentVolume as PvDto, PersistentVolumeClaim as PvcDto,
+    StorageClass as ScDto,
+};
 
 use super::{Ctx, delete_namespaced, kube_err, object_name, parse_namespaced};
 use crate::api::auth::Auth;
@@ -203,20 +206,113 @@ pub async fn pod_log(
 
 // --- jobs and cron jobs -------------------------------------------------------------------
 
-/// `GET /api/kubernetes/{id}/jobs` (`namespace` optional).
+/// `GET /api/kubernetes/{id}/jobs` (`namespace` optional; jobs created by cron jobs only
+/// with `includeCronJobChildren=true`).
 pub async fn jobs(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<i64>,
     Query(q): Q,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<Vec<JobDto>>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
-    let ns = q.get("namespace").filter(|n| !n.is_empty());
+    let ns = q.get("namespace").filter(|n| !n.is_empty()).map(String::as_str);
     if let Some(n) = ns {
         ctx.namespace(n)?;
     }
-    let items = ctx.list::<Job>(ns.map(String::as_str), &ListParams::default()).await?;
-    Ok(list_of("Job", json!(items)))
+    let with_children = super::flag(&q, "includeCronJobChildren");
+    let view = JobView::load(&state, &ctx, ns).await?;
+    Ok(Json(view.jobs.iter().filter(|j| with_children || cron_owner(j).is_none()).map(|j| view.dto(j)).collect()))
+}
+
+/// Jobs and their pods in one or all namespaces, with the system-namespace overrides.
+struct JobView {
+    jobs: Vec<Job>,
+    pods: Vec<Pod>,
+    system: serde_json::Map<String, Value>,
+    now: k8s_openapi::jiff::Timestamp,
+}
+
+impl JobView {
+    async fn load(state: &AppState, ctx: &Ctx, ns: Option<&str>) -> ApiResult<Self> {
+        let jobs = ctx.list::<Job>(ns, &ListParams::default()).await?;
+        let pods = ctx.list::<Pod>(ns, &ListParams::default().labels("job-name")).await?;
+        let system = super::namespaces::overrides(state, ctx.env.id).await?;
+        Ok(Self { jobs, pods, system, now: k8s_openapi::jiff::Timestamp::now() })
+    }
+
+    fn dto(&self, j: &Job) -> JobDto {
+        let ns = j.metadata.namespace.clone().unwrap_or_default();
+        let name = j.metadata.name.clone().unwrap_or_default();
+        let spec = j.spec.as_ref();
+        let container = spec.and_then(|s| s.template.spec.as_ref()).and_then(|p| p.containers.first());
+        let status = j.status.as_ref();
+        let condition = |t: &str| {
+            status
+                .and_then(|s| s.conditions.as_ref())
+                .and_then(|c| c.iter().find(|c| c.type_ == t && c.status == "True"))
+        };
+        let failed = condition("Failed");
+        let state = if failed.is_some() {
+            "Failed"
+        } else if condition("Complete").is_some() {
+            "Succeeded"
+        } else if status.and_then(|s| s.active).unwrap_or(0) > 0 {
+            "Running"
+        } else {
+            "Pending"
+        };
+        let start = status.and_then(|s| s.start_time.as_ref()).map(|t| t.0);
+        let finish = status
+            .and_then(|s| s.completion_time.as_ref())
+            .map(|t| t.0)
+            .or_else(|| failed.and_then(|c| c.last_transition_time.as_ref()).map(|t| t.0));
+        let duration = start.map(|s| duration_text(finish.unwrap_or(self.now).duration_since(s))).unwrap_or_default();
+        let uid = j.metadata.uid.as_deref();
+        let pod_name = self
+            .pods
+            .iter()
+            .filter(|p| p.metadata.namespace.as_deref() == Some(ns.as_str()))
+            .filter(|p| p.metadata.owner_references.iter().flatten().any(|o| Some(o.uid.as_str()) == uid))
+            .max_by_key(|p| p.metadata.creation_timestamp.as_ref().map(|t| t.0))
+            .and_then(|p| p.metadata.name.clone())
+            .unwrap_or_default();
+        JobDto {
+            id: uid.unwrap_or_default().to_owned(),
+            is_system: super::namespaces::is_system(&ns, &self.system),
+            name,
+            namespace: ns,
+            command: container.map(command_text).unwrap_or_default(),
+            container: container.and_then(|c| serde_json::to_value(c).ok()).unwrap_or_default(),
+            backoff_limit: spec.and_then(|s| s.backoff_limit).unwrap_or(6),
+            completions: spec.and_then(|s| s.completions).unwrap_or(1),
+            status: state.into(),
+            failed_reason: failed.and_then(|c| c.message.clone()).unwrap_or_default(),
+            start_time: start.map(|t| t.to_string()).unwrap_or_default(),
+            finish_time: finish.map(|t| t.to_string()).unwrap_or_default(),
+            duration,
+            pod_name,
+        }
+    }
+}
+
+/// Name of the cron job that created `j`, if any.
+fn cron_owner(j: &Job) -> Option<&str> {
+    j.metadata.owner_references.iter().flatten().find(|o| o.kind == "CronJob").map(|o| o.uid.as_str())
+}
+
+fn command_text(c: &k8s_openapi::api::core::v1::Container) -> String {
+    c.command.iter().chain(c.args.iter()).flatten().map(String::as_str).collect::<Vec<_>>().join(" ")
+}
+
+/// `1h2m3s`, `4m0s`, `12s` (whole seconds, never negative).
+fn duration_text(d: k8s_openapi::jiff::SignedDuration) -> String {
+    let s = d.as_secs().max(0);
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    match (h, m) {
+        (0, 0) => format!("{s}s"),
+        (0, _) => format!("{m}m{s}s"),
+        _ => format!("{h}h{m}m{s}s"),
+    }
 }
 
 /// `POST /api/kubernetes/{id}/jobs/delete` `{"<namespace>": ["name"]}`.
@@ -254,20 +350,50 @@ where
     Ok(())
 }
 
-/// `GET /api/kubernetes/{id}/cron_jobs` (`namespace` optional).
+/// `GET /api/kubernetes/{id}/cron_jobs` (`namespace` optional), each with its jobs.
 pub async fn cron_jobs(
     State(state): State<AppState>,
     auth: Auth,
     Path(id): Path<i64>,
     Query(q): Q,
-) -> ApiResult<Json<Value>> {
+) -> ApiResult<Json<Vec<CronJobDto>>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
-    let ns = q.get("namespace").filter(|n| !n.is_empty());
+    let ns = q.get("namespace").filter(|n| !n.is_empty()).map(String::as_str);
     if let Some(n) = ns {
         ctx.namespace(n)?;
     }
-    let items = ctx.list::<CronJob>(ns.map(String::as_str), &ListParams::default()).await?;
-    Ok(list_of("CronJob", json!(items)))
+    let crons = ctx.list::<CronJob>(ns, &ListParams::default()).await?;
+    let view = JobView::load(&state, &ctx, ns).await?;
+    Ok(Json(
+        crons
+            .iter()
+            .map(|c| {
+                let cns = c.metadata.namespace.clone().unwrap_or_default();
+                let uid = c.metadata.uid.as_deref();
+                let spec = c.spec.as_ref();
+                let container = spec
+                    .and_then(|s| s.job_template.spec.as_ref())
+                    .and_then(|j| j.template.spec.as_ref())
+                    .and_then(|p| p.containers.first());
+                CronJobDto {
+                    id: uid.unwrap_or_default().to_owned(),
+                    name: c.metadata.name.clone().unwrap_or_default(),
+                    is_system: super::namespaces::is_system(&cns, &view.system),
+                    command: container.map(command_text).unwrap_or_default(),
+                    schedule: spec.map(|s| s.schedule.clone()).unwrap_or_default(),
+                    suspend: spec.and_then(|s| s.suspend).unwrap_or(false),
+                    timezone: spec.and_then(|s| s.time_zone.clone()).unwrap_or_default(),
+                    jobs: view
+                        .jobs
+                        .iter()
+                        .filter(|j| uid.is_some() && cron_owner(j) == uid)
+                        .map(|j| view.dto(j))
+                        .collect(),
+                    namespace: cns,
+                }
+            })
+            .collect(),
+    ))
 }
 
 /// `POST /api/kubernetes/{id}/cron_jobs/delete`.

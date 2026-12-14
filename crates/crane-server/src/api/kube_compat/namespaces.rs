@@ -45,7 +45,7 @@ pub fn is_system(name: &str, overrides: &Map<String, Value>) -> bool {
     overrides.get(name).and_then(Value::as_bool).unwrap_or(DEFAULT_SYSTEM.contains(&name))
 }
 
-async fn overrides(state: &AppState, env: i64) -> ApiResult<Map<String, Value>> {
+pub(super) async fn overrides(state: &AppState, env: i64) -> ApiResult<Map<String, Value>> {
     let c = state.store().environment_config(env).await?;
     Ok(c.get(SYSTEM_KEY).and_then(Value::as_object).cloned().unwrap_or_default())
 }

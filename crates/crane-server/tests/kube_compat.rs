@@ -347,8 +347,50 @@ async fn kubernetes_helpers() {
     assert_eq!(s.req(&admin, M::GET, &k("/storage_classes/crane-kc-none"), None).await.0, 404);
     let (st, pvs) = s.req(&admin, M::GET, &k("/persistent_volumes"), None).await;
     assert!(st == 200 && pvs.is_array(), "{pvs}");
-    assert_eq!(s.req(&admin, M::GET, &k("/jobs"), None).await.1["kind"], "JobList");
-    assert_eq!(s.req(&admin, M::GET, &k("/cron_jobs"), None).await.1["kind"], "CronJobList");
+    // Jobs and cron jobs in the reference's shapes; a cron job's jobs are listed under it
+    // and left out of the job list unless includeCronJobChildren is set.
+    let tpl = json!({"spec": {"restartPolicy": "Never", "containers": [{"name": "run",
+        "image": "rancher/mirrored-pause:3.6", "command": ["/pause"], "args": ["--x"]}]}});
+    let job = |name: &str, owner: Option<(&str, &str)>| {
+        let mut j = json!({"apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": name},
+            "spec": {"backoffLimit": 2, "template": tpl}});
+        if let Some((cname, uid)) = owner {
+            j["metadata"]["ownerReferences"] =
+                json!([{"apiVersion": "batch/v1", "kind": "CronJob", "name": cname, "uid": uid}]);
+        }
+        j
+    };
+    let jobs_url = raw(&format!("/apis/batch/v1/namespaces/{a}/jobs"));
+    assert_eq!(s.req(&admin, M::POST, &jobs_url, Some(job("once", None))).await.0, 201);
+    let cron = json!({"apiVersion": "batch/v1", "kind": "CronJob", "metadata": {"name": "nightly"},
+        "spec": {"schedule": "0 3 * * *", "timeZone": "Europe/Madrid", "suspend": true,
+            "jobTemplate": {"spec": {"template": tpl}}}});
+    let (st, cj) = s.req(&admin, M::POST, &raw(&format!("/apis/batch/v1/namespaces/{a}/cronjobs")), Some(cron)).await;
+    assert_eq!(st, 201, "{cj}");
+    let child = job("nightly-1", Some(("nightly", cj["metadata"]["uid"].as_str().unwrap())));
+    assert_eq!(s.req(&admin, M::POST, &jobs_url, Some(child)).await.0, 201);
+    let (st, list) = s.req(&admin, M::GET, &k(&format!("/jobs?namespace={a}")), None).await;
+    assert_eq!(st, 200, "{list}");
+    assert_eq!(names(&list, "Name"), ["once"]);
+    let once = &list[0];
+    assert_eq!(
+        (&once["Namespace"], &once["Command"], &once["BackoffLimit"]),
+        (&json!(a), &json!("/pause --x"), &json!(2))
+    );
+    assert_eq!((&once["IsSystem"], &once["Container"]["name"]), (&json!(false), &json!("run")), "{once}");
+    assert!(["Pending", "Running"].contains(&once["Status"].as_str().unwrap()), "{once}");
+    let (_, all) = s.req(&admin, M::GET, &k(&format!("/jobs?namespace={a}&includeCronJobChildren=true")), None).await;
+    assert_eq!(all.as_array().map(Vec::len), Some(2), "{all}");
+    let (st, crons) = s.req(&admin, M::GET, &k("/cron_jobs"), None).await;
+    assert_eq!(st, 200, "{crons}");
+    let n = crons.as_array().unwrap().iter().find(|c| c["Name"] == "nightly").expect("the cron job");
+    assert_eq!(
+        (&n["Schedule"], &n["Timezone"], &n["Suspend"]),
+        (&json!("0 3 * * *"), &json!("Europe/Madrid"), &json!(true))
+    );
+    assert_eq!((n["Jobs"].as_array().map(Vec::len), &n["Jobs"][0]["Name"]), (Some(1), &json!("nightly-1")), "{n}");
+    let (_, sys) = s.req(&admin, M::GET, &k("/jobs?namespace=kube-system&includeCronJobChildren=true"), None).await;
+    assert!(sys.as_array().unwrap().iter().all(|j| j["IsSystem"] == true), "{sys}");
     let (_, lim) = s.req(&admin, M::GET, &k("/max_resource_limits"), None).await;
     assert!(lim["CPU"].as_i64().unwrap() > 0 && lim["Memory"].as_i64().unwrap() > 0, "{lim}");
     let (_, per_node) = s.req(&admin, M::GET, &k("/nodes_limits"), None).await;

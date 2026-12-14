@@ -737,3 +737,49 @@ mod tests {
         assert_eq!(n.resourcequota.unwrap().memory, "1Gi");
     }
 }
+
+/// A job as `GET /api/kubernetes/{id}/jobs` lists it (`K8sJob`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct Job {
+    /// Object UID.
+    pub id: String,
+    pub name: String,
+    pub namespace: String,
+    /// The namespace is a system namespace.
+    pub is_system: bool,
+    /// First container's command and arguments, space separated.
+    pub command: String,
+    /// First container of the pod template (Kubernetes JSON).
+    pub container: Value,
+    pub backoff_limit: i32,
+    pub completions: i32,
+    /// `Running`, `Succeeded`, `Failed` or `Pending`.
+    pub status: String,
+    /// Message of the `Failed` condition.
+    pub failed_reason: String,
+    /// RFC 3339; empty until known.
+    pub start_time: String,
+    pub finish_time: String,
+    /// Elapsed time from start to finish (or now while running), as `1h2m3s`.
+    pub duration: String,
+    /// The job's most recent pod.
+    pub pod_name: String,
+}
+
+/// A cron job as `GET /api/kubernetes/{id}/cron_jobs` lists it (`K8sCronJob`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct CronJob {
+    pub id: String,
+    pub name: String,
+    pub namespace: String,
+    pub is_system: bool,
+    pub command: String,
+    pub schedule: String,
+    pub suspend: bool,
+    /// IANA time zone of the schedule; empty means the controller's.
+    pub timezone: String,
+    /// Jobs it created.
+    pub jobs: Vec<Job>,
+}
