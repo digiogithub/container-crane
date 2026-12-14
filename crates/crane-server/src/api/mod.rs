@@ -15,7 +15,7 @@ mod groups;
 mod helm;
 mod kube_compat;
 mod kubeconfig;
-mod ldap;
+pub(crate) mod ldap;
 pub(crate) mod mcp_access;
 mod ownership;
 mod registries;

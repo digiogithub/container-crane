@@ -64,6 +64,13 @@ fn check(p: &Plan) {
         ("registry.internal:5000", Some("fixture-registry-pass"))
     );
     assert_eq!(p.stacks[0].env, [("TAG".to_owned(), "1.2".to_owned())]);
+    let ldap = p.ldap.as_ref().expect("LDAP settings");
+    assert!(ldap.enabled && ldap.start_tls && ldap.auto_create_users);
+    assert_eq!(ldap.urls, ["ldap.internal:389"]);
+    assert_eq!(ldap.password.as_deref(), Some("fixture-ldap-pass"));
+    assert_eq!(ldap.ca_path.as_deref(), Some("/data/tls/ldap_ca.pem"));
+    assert_eq!((ldap.user_search[0].attribute.as_str(), ldap.group_search[0].attribute.as_str()), ("uid", "member"));
+    assert!(!format!("{ldap:?}").contains("fixture-ldap-pass"), "password not in Debug");
 }
 
 #[test]

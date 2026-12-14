@@ -45,7 +45,7 @@ pub struct RuntimeSettings {
     pub authentication_method: Option<i64>,
 }
 
-const RUNTIME_SETTINGS: &str = "runtime_settings";
+pub(crate) const RUNTIME_SETTINGS: &str = "runtime_settings";
 
 /// State shared by every handler.
 #[derive(Clone)]

@@ -82,7 +82,31 @@ async fn imports_an_encrypted_store_and_keeps_ids_passwords_and_access() {
     assert_eq!(state.agent_public_key(), crane_docker::agent::AgentSigner::from_pem(&key).unwrap().public_key_hex());
     let app = crane_server::api::router(state);
 
-    // Imported bcrypt hash still logs in.
+    // LDAP was the source's sign-in method: imported and active (reader password kept,
+    // never shown). Administrators keep signing in locally; other users go to the
+    // directory, unreachable here.
+    assert_eq!(report["ldap"], true);
+    let (s, jwt) =
+        call(&app, "POST", "/api/auth", None, Some(json!({"Username": "admin", "Password": "fixture-password-1"})))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{jwt}");
+    let admin0 = jwt["jwt"].as_str().unwrap().to_owned();
+    let (_, settings) = call(&app, "GET", "/api/settings", Some(&admin0), None).await;
+    assert_eq!(settings["AuthenticationMethod"], 2, "{settings}");
+    let ldap = &settings["LDAPSettings"];
+    assert_eq!(ldap["URLs"], json!(["ldap://ldap.internal:389"]), "{ldap}");
+    assert_eq!((ldap["StartTLS"].as_bool(), ldap["AutoCreateUsers"].as_bool()), (Some(true), Some(true)));
+    assert_eq!(ldap["SearchSettings"][0]["UserNameAttribute"], "uid");
+    assert!(ldap["TLSConfig"]["TLSCACert"].as_str().unwrap().contains("BEGIN CERTIFICATE"), "{ldap}");
+    assert!(!settings.to_string().contains("fixture-ldap-pass"));
+    let (s, _) =
+        call(&app, "POST", "/api/auth", None, Some(json!({"Username": "alice", "Password": "fixture-password-1"})))
+            .await;
+    assert_ne!(s, StatusCode::OK, "alice authenticates against the (unreachable) directory");
+    let (s, _) = call(&app, "PUT", "/api/settings", Some(&admin0), Some(json!({"AuthenticationMethod": 1}))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // Back on internal sign-in, the imported bcrypt hash still logs in.
     let (s, jwt) =
         call(&app, "POST", "/api/auth", None, Some(json!({"Username": "alice", "Password": "fixture-password-1"})))
             .await;

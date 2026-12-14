@@ -221,6 +221,64 @@ struct RegistryRec {
     registry_accesses: Option<std::collections::BTreeMap<String, RegistryAccessRec>>,
 }
 
+/// The `settings` bucket's single record (only what the import uses).
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct SettingsRec {
+    authentication_method: i64,
+    #[serde(rename = "LDAPSettings")]
+    ldap_settings: Option<LdapRec>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct LdapRec {
+    anonymous_mode: bool,
+    #[serde(rename = "ReaderDN")]
+    reader_dn: String,
+    password: String,
+    #[serde(rename = "URL")]
+    url: String,
+    #[serde(rename = "URLs")]
+    urls: Option<Vec<String>>,
+    #[serde(rename = "TLSConfig")]
+    tls_config: LdapTlsRec,
+    #[serde(rename = "StartTLS")]
+    start_tls: bool,
+    search_settings: Option<Vec<LdapSearchRec>>,
+    group_search_settings: Option<Vec<LdapGroupSearchRec>>,
+    auto_create_users: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct LdapTlsRec {
+    #[serde(rename = "TLS")]
+    tls: bool,
+    #[serde(rename = "TLSSkipVerify")]
+    skip_verify: bool,
+    #[serde(rename = "TLSCACert")]
+    ca_path: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct LdapSearchRec {
+    #[serde(rename = "BaseDN")]
+    base_dn: String,
+    filter: String,
+    user_name_attribute: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct LdapGroupSearchRec {
+    #[serde(rename = "GroupBaseDN")]
+    group_base_dn: String,
+    group_filter: String,
+    group_attribute: String,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 struct RegistryAccessRec {
@@ -359,6 +417,48 @@ pub struct PlanStack {
     pub created_at: i64,
 }
 
+/// One LDAP search: base DN, filter and attribute (username attribute for users,
+/// membership attribute for groups).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanLdapSearch {
+    pub base_dn: String,
+    pub filter: String,
+    pub attribute: String,
+}
+
+/// LDAP authentication settings of the source.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct PlanLdap {
+    /// LDAP was the active authentication method.
+    pub enabled: bool,
+    /// Server URLs as recorded (`host:port` or with a scheme).
+    pub urls: Vec<String>,
+    /// `TLSConfig.TLS`: plain `host:port` URLs mean `ldaps://`.
+    pub tls: bool,
+    pub start_tls: bool,
+    pub tls_skip_verify: bool,
+    /// CA certificate file recorded by the source (under its `/data`), if any.
+    pub ca_path: Option<String>,
+    pub anonymous_mode: bool,
+    pub reader_dn: String,
+    /// Clear-text reader password (`None` when absent).
+    pub password: Option<String>,
+    pub user_search: Vec<PlanLdapSearch>,
+    pub group_search: Vec<PlanLdapSearch>,
+    pub auto_create_users: bool,
+}
+
+impl std::fmt::Debug for PlanLdap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanLdap")
+            .field("enabled", &self.enabled)
+            .field("urls", &self.urls)
+            .field("reader_dn", &self.reader_dn)
+            .field("password", &self.password.as_ref().map(|_| "***"))
+            .finish_non_exhaustive()
+    }
+}
+
 /// Users, teams and namespaces granted a registry on one environment.
 pub type Grant = (Vec<i64>, Vec<i64>, Vec<String>);
 
@@ -401,6 +501,8 @@ pub struct Plan {
     pub registries: Vec<PlanRegistry>,
     /// Resource ownership (ADR 0007), ids kept.
     pub resource_controls: Vec<crane_core::ownership::ResourceControl>,
+    /// LDAP settings, when the source has a server configured.
+    pub ldap: Option<PlanLdap>,
     pub warnings: Vec<String>,
 }
 
@@ -589,6 +691,53 @@ impl Source {
     }
 }
 
+/// LDAP settings from the source's settings record. OAuth (method 3) is configured with
+/// server flags here, so only a warning is recorded for it.
+fn ldap_plan(s: SettingsRec, p: &mut Plan) {
+    if s.authentication_method == 3 {
+        p.warnings.push(
+            "the source used OAuth sign-in: configure single sign-on with the --github-*, --google-* or --oidc-* \
+             flags; users are kept"
+                .into(),
+        );
+    }
+    let Some(l) = s.ldap_settings else { return };
+    let mut urls: Vec<String> = l.urls.unwrap_or_default().into_iter().filter(|u| !u.trim().is_empty()).collect();
+    if urls.is_empty() && !l.url.trim().is_empty() {
+        urls.push(l.url);
+    }
+    if urls.is_empty() {
+        return;
+    }
+    let search = |b: String, f: String, a: String| PlanLdapSearch { base_dn: b, filter: f, attribute: a };
+    p.ldap = Some(PlanLdap {
+        enabled: s.authentication_method == 2,
+        urls,
+        tls: l.tls_config.tls,
+        start_tls: l.start_tls,
+        tls_skip_verify: l.tls_config.skip_verify,
+        ca_path: (!l.tls_config.ca_path.is_empty()).then_some(l.tls_config.ca_path),
+        anonymous_mode: l.anonymous_mode,
+        reader_dn: l.reader_dn,
+        password: (!l.password.is_empty()).then_some(l.password),
+        user_search: l
+            .search_settings
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|x| !x.base_dn.is_empty())
+            .map(|x| search(x.base_dn, x.filter, x.user_name_attribute))
+            .collect(),
+        group_search: l
+            .group_search_settings
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|x| !x.group_base_dn.is_empty())
+            .map(|x| search(x.group_base_dn, x.group_filter, x.group_attribute))
+            .collect(),
+        auto_create_users: l.auto_create_users,
+    });
+}
+
 fn build<R: Records>(records: &R, p: &mut Plan) -> Result<(), ImportError> {
     let api = records.is_api();
     {
@@ -759,6 +908,9 @@ fn build<R: Records>(records: &R, p: &mut Plan) -> Result<(), ImportError> {
                 sub_resource_ids: c.sub_resource_ids.unwrap_or_default(),
             });
         }
+    }
+    if let Some(settings) = records.records::<SettingsRec>("settings")?.into_iter().next() {
+        ldap_plan(settings, p);
     }
     Ok(())
 }

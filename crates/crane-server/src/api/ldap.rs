@@ -19,8 +19,8 @@ use super::auth::Auth;
 use super::error::{ApiError, ApiResult, parse_body};
 use crate::state::AppState;
 
-const LDAP_SETTINGS: &str = "ldap_settings";
-const SECRET_PURPOSE: &str = "ldap_reader_password";
+pub(crate) const LDAP_SETTINGS: &str = "ldap_settings";
+pub(crate) const SECRET_PURPOSE: &str = "ldap_reader_password";
 
 /// `AuthenticationMethod` values.
 pub const METHOD_INTERNAL: i64 = 1;
@@ -105,7 +105,7 @@ pub struct Merged {
     pub new_password: Option<String>,
 }
 
-fn normalize_url(u: &str, tls: bool) -> String {
+pub(crate) fn normalize_url(u: &str, tls: bool) -> String {
     let u = u.trim().trim_end_matches('/');
     if u.contains("://") { u.to_owned() } else { format!("{}://{u}", if tls { "ldaps" } else { "ldap" }) }
 }

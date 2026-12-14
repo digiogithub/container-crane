@@ -50,6 +50,13 @@ API.
   2026-12-14): the same plan builder as the offline path reads an API snapshot; the
   administrator owning the key gets the password from `--admin-password-file`, so
   someone can sign in to set the others' passwords.
+- **Settings** (amended 2026-12-14): LDAP settings from the `settings` record are
+  imported (reader password re-encrypted, the CA file read from the source directory as
+  PEM); when LDAP was the active method and the settings are usable here it stays
+  active, and administrators with a local password keep signing in locally. OAuth
+  (method 3) is reported: SSO is configured with server flags (ADR 0006). Swarm stacks
+  are imported like compose stacks now that Swarm stacks are supported. Settings are not
+  served by the API path, so `--import-from-url` does not bring LDAP.
 - The source is never modified; rollback is "start the old image again".
 
 ## Alternatives

@@ -28,6 +28,8 @@ pub struct Report {
     pub stacks: usize,
     pub registries: usize,
     pub resource_controls: usize,
+    /// LDAP settings imported.
+    pub ldap: bool,
     pub warnings: Vec<String>,
 }
 
@@ -360,10 +362,6 @@ async fn apply_records(
         }
     }
     for s in &plan.stacks {
-        if s.stack_type == 1 {
-            r.warnings.push(format!("stack {} ({}): Swarm stacks are not supported yet, skipped", s.id, s.name));
-            continue;
-        }
         if !plan.environments.iter().any(|e| e.id == s.environment_id) {
             r.warnings.push(format!("stack {} ({}): its environment was not imported, skipped", s.id, s.name));
             continue;
@@ -399,7 +397,82 @@ async fn apply_records(
         }
         r.stacks += 1;
     }
+    if let Some(l) = &plan.ldap {
+        import_ldap(store, secrets, dir, l, &mut r).await?;
+    }
     Ok(r)
+}
+
+/// Stores the source's LDAP settings (reader password encrypted) and, when LDAP was
+/// the active method and the settings are usable, makes it the active method here too.
+async fn import_ldap(
+    store: &Store,
+    secrets: &SecretBox,
+    dir: Option<&Path>,
+    l: &crane_migrate::portainer::PlanLdap,
+    r: &mut Report,
+) -> anyhow::Result<()> {
+    use crate::api::ldap::{LDAP_SETTINGS, SECRET_PURPOSE, StoredLdap, StoredSearch, normalize_url};
+    let ca_pem = match (&l.ca_path, dir) {
+        (None, _) => String::new(),
+        (Some(p), Some(dir)) => match std::fs::read_to_string(source_path(dir, p)) {
+            Ok(pem) if pem.contains("-----BEGIN CERTIFICATE-----") => pem.trim().to_owned(),
+            _ => {
+                r.warnings.push(format!("LDAP CA certificate {p} not readable: add it in the LDAP settings"));
+                String::new()
+            }
+        },
+        (Some(p), None) => {
+            r.warnings
+                .push(format!("LDAP CA certificate {p} is not available through the API: add it in the LDAP settings"));
+            String::new()
+        }
+    };
+    let password_secret = match &l.password {
+        Some(pw) if !l.anonymous_mode => {
+            Some(store.put_secret(SECRET_PURPOSE, &secrets.encrypt(pw.as_bytes())?).await?)
+        }
+        _ => None,
+    };
+    let search = |s: &crane_migrate::portainer::PlanLdapSearch| StoredSearch {
+        base_dn: s.base_dn.clone(),
+        filter: s.filter.clone(),
+        attribute: s.attribute.clone(),
+    };
+    let stored = StoredLdap {
+        urls: l.urls.iter().map(|u| normalize_url(u, l.tls)).collect(),
+        start_tls: l.start_tls,
+        tls_skip_verify: l.tls_skip_verify,
+        ca_pem,
+        anonymous_mode: l.anonymous_mode,
+        reader_dn: l.reader_dn.clone(),
+        password_secret,
+        user_search: l.user_search.iter().map(search).collect(),
+        group_search: l.group_search.iter().map(search).collect(),
+        auto_create_users: l.auto_create_users,
+    };
+    store.set_setting(LDAP_SETTINGS, &stored).await?;
+    r.ldap = true;
+    if !l.enabled {
+        return Ok(());
+    }
+    let usable = !stored.user_search.is_empty() && (stored.anonymous_mode || stored.password_secret.is_some());
+    if !usable {
+        r.warnings.push(
+            "LDAP was the sign-in method but its settings are incomplete here (no user search or no reader \
+             password): internal sign-in stays active until they are completed"
+                .into(),
+        );
+        return Ok(());
+    }
+    let mut rt: crate::state::RuntimeSettings =
+        store.setting(crate::state::RUNTIME_SETTINGS).await.ok().flatten().unwrap_or_default();
+    rt.authentication_method = Some(crate::api::ldap::METHOD_LDAP);
+    store.set_setting(crate::state::RUNTIME_SETTINGS, &rt).await?;
+    r.warnings.push(
+        "LDAP sign-in is active, as in the source: administrators with a local password still sign in locally".into(),
+    );
+    Ok(())
 }
 
 #[cfg(test)]

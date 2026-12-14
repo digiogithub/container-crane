@@ -66,6 +66,12 @@ func records(hash string) []rec {
 			"UserAccesses": []map[string]int{{"UserId": 2, "AccessLevel": 1}}, "TeamAccesses": []map[string]int{}, "Public": false, "AdministratorsOnly": false, "System": false}},
 		{"resource_control", itob(2), map[string]any{"Id": 2, "ResourceId": "c0ffee", "SubResourceIds": []string{}, "Type": 1,
 			"UserAccesses": []map[string]int{}, "TeamAccesses": []map[string]int{{"TeamId": 1, "AccessLevel": 1}}, "Public": false, "AdministratorsOnly": false, "System": false}},
+		{"settings", []byte("SETTINGS"), map[string]any{"AuthenticationMethod": 2, "LDAPSettings": map[string]any{
+			"AnonymousMode": false, "ReaderDN": "cn=reader,dc=example,dc=org", "Password": "fixture-ldap-pass",
+			"URLs": []string{"ldap.internal:389"}, "TLSConfig": map[string]any{"TLS": false, "TLSSkipVerify": false, "TLSCACert": "/data/tls/ldap_ca.pem"}, "StartTLS": true,
+			"SearchSettings": []map[string]string{{"BaseDN": "ou=people,dc=example,dc=org", "Filter": "(objectClass=inetOrgPerson)", "UserNameAttribute": "uid"}},
+			"GroupSearchSettings": []map[string]string{{"GroupBaseDN": "ou=groups,dc=example,dc=org", "GroupFilter": "(objectClass=groupOfNames)", "GroupAttribute": "member"}},
+			"AutoCreateUsers": true}}},
 		{"resource_control", itob(3), map[string]any{"Id": 3, "ResourceId": "1", "Type": 8, "UserAccesses": nil, "TeamAccesses": nil, "Public": true}},
 	}
 }
@@ -126,6 +132,8 @@ func main() {
 	_ = os.WriteFile(filepath.Join(out, "compose/1/stack.env"), []byte("TAG=1.2\n"), 0o644)
 	_ = os.MkdirAll(filepath.Join(out, "compose/2"), 0o755)
 	_ = os.WriteFile(filepath.Join(out, "compose/2/k8s-deployment.yml"), []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cfg\n"), 0o644)
+	_ = os.MkdirAll(filepath.Join(out, "tls"), 0o755)
+	_ = os.WriteFile(filepath.Join(out, "tls/ldap_ca.pem"), []byte("-----BEGIN CERTIFICATE-----\nZml4dHVyZQ==\n-----END CERTIFICATE-----\n"), 0o600)
 	_ = os.MkdirAll(filepath.Join(out, "tls/3"), 0o755)
 	for _, f := range []string{"ca.pem", "cert.pem", "key.pem"} {
 		_ = os.WriteFile(filepath.Join(out, "tls/3", f), []byte("-----BEGIN PLACEHOLDER-----\n"+f+"\n-----END PLACEHOLDER-----\n"), 0o600)
