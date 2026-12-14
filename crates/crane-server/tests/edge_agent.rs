@@ -1,7 +1,7 @@
 //! Docker environment behind a real **edge agent** (contract test, local Docker only):
-//! edge key, association on first poll, heartbeat, the tunnel opened on demand
+//! edge key and the edge ID pinned at creation, heartbeat, the tunnel opened on demand
 //! (`REQUIRED` → `ACTIVE`), Docker API calls and a snapshot through it, the idle close
-//! and a second opening.
+//! and a second opening, and an exec console through the tunnel.
 //!
 //! The test starts the agent itself, because its edge key only exists once the
 //! environment is created: `CRANE_TEST_EDGE_AGENT` names the agent image, run with the
@@ -19,7 +19,10 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use crane_server::config::Config;
 use crane_server::state::AppState;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 struct Agent(String);
 
@@ -145,4 +148,52 @@ async fn real_edge_agent() {
     let (s, v) = get(&format!("{ep}/docker/version")).await;
     assert_eq!(s, 200, "{v}");
     assert_eq!(tunnel_state().await, "ACTIVE");
+
+    // An exec console through the tunnel (the agent's websocket endpoints).
+    let post = async |path: String, body: Value| -> (u16, Value) {
+        let r = c.post(format!("{base}{path}")).header("Authorization", &auth).json(&body).send().await.unwrap();
+        (r.status().as_u16(), r.json().await.unwrap_or(Value::Null))
+    };
+    let cname = format!("crane-edge-console-{}", std::process::id());
+    let _console = Agent(cname.clone());
+    let (s, created) = post(
+        format!("{ep}/docker/containers/create?name={cname}"),
+        json!({"Image": "alpine:latest", "Cmd": ["sh"], "Tty": true, "OpenStdin": true, "Labels": {"crane.test": "1"}}),
+    )
+    .await;
+    assert!((200..300).contains(&s), "{created}");
+    let cid = created["Id"].as_str().unwrap().to_owned();
+    let (s, _) = post(format!("{ep}/docker/containers/{cid}/start"), json!({})).await;
+    assert!((200..300).contains(&s));
+    let (s, exec) = post(
+        format!("{ep}/docker/containers/{cid}/exec"),
+        json!({"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": true, "Cmd": ["sh"]}),
+    )
+    .await;
+    assert!((200..300).contains(&s), "{exec}");
+    let exec = exec["Id"].as_str().unwrap().to_owned();
+    let ws_url = format!("ws://127.0.0.1:{http_port}/api/websocket/exec?endpointId={id}&id={exec}");
+    let mut req = ws_url.into_client_request().unwrap();
+    req.headers_mut().insert("Authorization", auth.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.expect("websocket upgrade");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ws.send(Message::Text("echo crane-$((40+2))\n".into())).await.unwrap();
+    let mut out = String::new();
+    let ok = tokio::time::timeout(Duration::from_secs(20), async {
+        while let Some(Ok(m)) = ws.next().await {
+            match &m {
+                Message::Binary(b) => out.push_str(&String::from_utf8_lossy(b)),
+                Message::Text(t) => out.push_str(t.as_str()),
+                _ => {}
+            }
+            if out.contains("crane-42") {
+                return true;
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    let _ = ws.send(Message::Text("exit\n".into())).await;
+    assert!(ok, "exec output through the edge tunnel was: {out:?}");
 }
