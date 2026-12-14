@@ -44,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
         servers.spawn(async move {
             axum_server::bind_rustls(addr, tls)
                 .handle(handle)
-                .serve(app.into_make_service())
+                .serve(app.into_make_service_with_connect_info::<std::net::SocketAddr>())
                 .await
                 .with_context(|| format!("HTTPS listener on {addr}"))
         });
@@ -59,7 +59,7 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(addr = %config.bind, "HTTP listening");
         let mut stop = stop_tx.subscribe();
         servers.spawn(async move {
-            axum::serve(listener, app)
+            axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
                 .with_graceful_shutdown(async move {
                     let _ = stop.recv().await;
                 })

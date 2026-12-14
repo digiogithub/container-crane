@@ -10,6 +10,11 @@ imagePullSecrets: []
 nameOverride: ""
 fullnameOverride: ""
 
+# Reverse proxies whose X-Forwarded-For header is believed (login rate limit and sign-in
+# log). k3s pod network by default, where the Traefik ingress runs.
+trustedProxies:
+  - 10.42.0.0/16
+
 # Extra command-line flags passed to the server (see `container-crane --help`).
 extraArgs: []
 extraEnv: []

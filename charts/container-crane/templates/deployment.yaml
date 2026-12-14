@@ -26,6 +26,9 @@ spec:
             - --data=/data
             - --bind=0.0.0.0:{{ .Values.service.httpPort }}
             - --log-format=json
+            {{- with .Values.trustedProxies }}
+            - --trusted-proxies={{ join "," . }}
+            {{- end }}
             {{- if .Values.admin.existingSecret }}
             - --admin-password-file=/run/secrets/crane-admin/{{ .Values.admin.key }}
             {{- end }}

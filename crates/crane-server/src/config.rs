@@ -75,6 +75,11 @@ pub struct Config {
     #[arg(long, env = "CRANE_SETUP_WINDOW", default_value_t = 300)]
     pub setup_window: u64,
 
+    /// Reverse proxies whose `X-Forwarded-For` is believed (comma-separated addresses or
+    /// CIDRs). Other peers are taken as the client, whatever the header says.
+    #[arg(long, env = "CRANE_TRUSTED_PROXIES", value_delimiter = ',', default_value = "127.0.0.1/32,::1/128")]
+    pub trusted_proxies: Vec<crate::client_ip::Cidr>,
+
     /// Do not require the setup token for the first administrator (trusted networks only).
     #[arg(long, env = "CRANE_NO_SETUP_TOKEN", default_value_t = false)]
     pub no_setup_token: bool,

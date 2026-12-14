@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod backup;
+pub mod client_ip;
 pub mod config;
 pub mod git;
 pub mod helm;

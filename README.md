@@ -85,7 +85,9 @@ environment variable. SSO: `--github-client-id/--github-client-secret`,
 `--oidc-issuer` (https; endpoints from its discovery document), `--oidc-client-id`,
 `--oidc-client-secret`, `--oidc-name` (login button) and `--oidc-scopes`; all need
 `--public-url`, and the redirect URI to register is
-`<public-url>/api/auth/oauth/{github,google,oidc}/callback`.
+`<public-url>/api/auth/oauth/{github,google,oidc}/callback`. Behind a reverse proxy,
+list its addresses in `--trusted-proxies` (default loopback only): `X-Forwarded-For`
+from any other peer is ignored, so it cannot be spoofed to dodge the login rate limit.
 
 Replacing an existing installation: stop it, then start container-crane with
 `--import-portainer <its data directory>` (plus `--import-key-file` for an encrypted

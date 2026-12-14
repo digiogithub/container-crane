@@ -109,6 +109,7 @@ pub async fn callback(
     State(state): State<AppState>,
     Path(name): Path<String>,
     Query(q): Query<Callback>,
+    crate::client_ip::ClientIp(origin): crate::client_ip::ClientIp,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let kind = provider_of(&state, &name)?;
@@ -168,7 +169,7 @@ pub async fn callback(
             }
             let user = state.store().user(user_id).await?.user;
             let jwt = state.issue_session(&user).await.map_err(ApiError::internal)?;
-            let _ = state.store().log_auth(&user.username, "", kind.id(), true, &entry_email).await;
+            let _ = state.store().log_auth(&user.username, &origin, kind.id(), true, &entry_email).await;
             Ok(finish("/", Some((&jwt, state.jwt().lifetime_secs()))))
         }
         SsoDecision::Unknown => {
@@ -189,14 +190,14 @@ pub async fn callback(
                 .collect();
             if let Some((rule, email)) = match_rule(&identity, &rules) {
                 state.store().upsert_sso_pending(&email, kind.id(), &identity.subject, rule.id).await?;
-                let _ = state.store().log_auth(&email, "", kind.id(), false, "pending approval").await;
+                let _ = state.store().log_auth(&email, &origin, kind.id(), false, "pending approval").await;
                 return Ok(denied("pending approval"));
             }
-            let _ = state.store().log_auth(&who, "", kind.id(), false, "email not authorised").await;
+            let _ = state.store().log_auth(&who, &origin, kind.id(), false, "email not authorised").await;
             Ok(denied("not authorised"))
         }
         SsoDecision::SubjectMismatch => {
-            let _ = state.store().log_auth(&who, "", kind.id(), false, "provider subject mismatch").await;
+            let _ = state.store().log_auth(&who, &origin, kind.id(), false, "provider subject mismatch").await;
             Ok(denied("subject mismatch"))
         }
     }

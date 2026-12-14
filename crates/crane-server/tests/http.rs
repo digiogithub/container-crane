@@ -436,3 +436,34 @@ async fn settings_read_update_and_apply() {
     assert_eq!(a.get("/api/settings", Some(("Authorization", &u))).await.status, StatusCode::FORBIDDEN);
     assert_eq!(a.put("/api/settings", &u, json!({"LogoURL": ""})).await.status, StatusCode::FORBIDDEN);
 }
+
+/// The per-address login limit keys on the TCP peer; `X-Forwarded-For` counts only when
+/// a trusted proxy sent it, so a client cannot rotate a fake header to dodge the limit.
+#[tokio::test]
+async fn login_limit_uses_the_peer_unless_a_trusted_proxy_forwards() {
+    let a = app_with(&["--trusted-proxies", "10.42.0.0/16"]).await;
+    a.admin_jwt().await;
+    let attempt = |peer: &str, xff: &str, user: String| {
+        let mut req = Request::post("/api/auth")
+            .header("content-type", "application/json")
+            .header("x-forwarded-for", xff)
+            .body(Body::from(json!({"Username": user, "Password": "nope"}).to_string()))
+            .unwrap();
+        let addr: std::net::SocketAddr = peer.parse().unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(addr));
+        a.router.clone().oneshot(req)
+    };
+    // A direct client rotating fake forwarded addresses (and usernames) is still limited.
+    let mut last = StatusCode::OK;
+    for i in 0..12 {
+        last = attempt("203.0.113.9:4000", &format!("198.51.100.{i}"), format!("u{i}")).await.unwrap().status();
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+    // Through the trusted proxy, another client is a different address.
+    let r = attempt("10.42.0.7:5000", "192.0.2.50", "someone".into()).await.unwrap();
+    assert_eq!(r.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let filter = crane_store::LogFilter { limit: 100, ..Default::default() };
+    let log = a.state.store().auth_log(&filter).await.unwrap();
+    assert!(log.iter().any(|e| e.origin == "192.0.2.50"), "{log:?}");
+    assert!(log.iter().any(|e| e.origin == "203.0.113.9"));
+}

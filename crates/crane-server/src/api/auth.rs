@@ -154,20 +154,13 @@ fn session_cookie(state: &AppState, value: &str, max_age: u64) -> HeaderValue {
         .unwrap_or_else(|_| HeaderValue::from_static(""))
 }
 
-fn client_origin(headers: &HeaderMap) -> String {
-    headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split(',').next())
-        .unwrap_or("")
-        .trim()
-        .to_owned()
-}
-
 /// `POST /api/auth`: username/password login. Returns `{"jwt"}` and sets the UI cookie.
-pub async fn login(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult<Response> {
+pub async fn login(
+    State(state): State<AppState>,
+    crate::client_ip::ClientIp(origin): crate::client_ip::ClientIp,
+    body: Bytes,
+) -> ApiResult<Response> {
     let p: AuthenticatePayload = parse_body(&body)?;
-    let origin = client_origin(&headers);
     let now = state.mono_secs();
     if !state.login_limiter().check(&format!("u:{}", p.username.to_lowercase()), now)
         || (!origin.is_empty() && !state.login_limiter().check(&format!("ip:{origin}"), now))
@@ -195,7 +188,7 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, body: Byte
         sqlx_rehash(&state, rec.user.id, &new_hash).await?;
     }
     let jwt = state.issue_session(&rec.user).await.map_err(ApiError::internal)?;
-    let _ = store.log_auth(&rec.user.username, &client_origin(&headers), "password", true, "").await;
+    let _ = store.log_auth(&rec.user.username, &origin, "password", true, "").await;
     let mut res = Json(AuthenticateResponse { jwt: jwt.clone() }).into_response();
     res.headers_mut().append(header::SET_COOKIE, session_cookie(&state, &jwt, state.jwt().lifetime_secs()));
     Ok(res)

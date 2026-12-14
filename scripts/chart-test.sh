@@ -12,6 +12,7 @@ render --set admin.existingSecret=crane-admin --set sso.existingSecret=crane-sso
 render --set ingress.host=crane.example.com --set 'ingress.tls[0].secretName=crane-tls' --set 'ingress.tls[0].hosts[0]=crane.example.com'
 render --set importPortainer.enabled=true --set importPortainer.existingClaim=old --set importPortainer.secretName=pk
 helm template t "$CHART" --set importPortainer.enabled=true --set importPortainer.existingClaim=old | grep -q -- "--import-portainer=/import"
+helm template t "$CHART" | grep -q -- "--trusted-proxies=10.42.0.0/16"
 # NodePort values must appear when requested.
 helm template t "$CHART" --set service.type=NodePort | grep -q 'nodePort: 30777'
 echo "chart OK"
