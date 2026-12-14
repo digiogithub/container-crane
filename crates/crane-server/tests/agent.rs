@@ -493,3 +493,124 @@ async fn containers_on_another_node_are_reached() {
     assert_eq!(s, StatusCode::OK, "{info}");
     assert_eq!(info["ContainerID"], cid.as_str());
 }
+
+/// Container console (exec with resize, and attach) through a real agent: agents do not
+/// pass hijacked connections, so the server uses their websocket endpoints. Same target
+/// as `real_agent_accepts_our_signature` (`CRANE_TEST_AGENT`, needs `alpine:latest`).
+#[tokio::test]
+#[ignore = "needs a local agent container (CRANE_TEST_AGENT)"]
+async fn console_through_the_agent() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    let Ok(url) = std::env::var("CRANE_TEST_AGENT") else {
+        eprintln!("CRANE_TEST_AGENT not set; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = tmp.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let state = AppState::open(Config::parse_from([
+        "container-crane",
+        "--data",
+        tmp.path().join("data").to_str().unwrap(),
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+    ]))
+    .await
+    .unwrap();
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("127.0.0.1:{}", l.local_addr().unwrap().port());
+    let app = crane_server::api::router(state);
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let http = reqwest::Client::new();
+    let post = |path: String, body: Value, auth: Option<String>| {
+        let mut r = http.post(format!("http://{base}{path}")).json(&body);
+        if let Some(a) = auth {
+            r = r.header("Authorization", a);
+        }
+        async move {
+            let res = r.send().await.unwrap();
+            let status = res.status();
+            let text = res.text().await.unwrap();
+            (status, serde_json::from_str::<Value>(&text).unwrap_or(Value::String(text)))
+        }
+    };
+    let (_, jwt) = post("/api/auth".into(), json!({"Username": "admin", "Password": "admin-password-123"}), None).await;
+    let auth = format!("Bearer {}", jwt["jwt"].as_str().unwrap());
+    let (_, env) = post(
+        "/api/crane/environments".into(),
+        json!({"name": "a", "kind": "docker_agent", "url": url}),
+        Some(auth.clone()),
+    )
+    .await;
+    let id = env["id"].as_i64().expect("environment created");
+    let docker = |p: &str| format!("/api/endpoints/{id}/docker{p}");
+
+    let (s, c) = post(
+        docker("/containers/create?name=crane-agent-console"),
+        json!({"Image": "alpine:latest", "Cmd": ["sh"], "Tty": true, "OpenStdin": true, "Labels": {"crane.test": "1"}}),
+        Some(auth.clone()),
+    )
+    .await;
+    assert!(s.is_success(), "{c}");
+    let cid = c["Id"].as_str().unwrap().to_owned();
+    let (s, _) = post(docker(&format!("/containers/{cid}/start")), json!({}), Some(auth.clone())).await;
+    assert!(s.is_success());
+    let (s, e) = post(
+        docker(&format!("/containers/{cid}/exec")),
+        json!({"AttachStdin": true, "AttachStdout": true, "AttachStderr": true, "Tty": true, "Cmd": ["sh"]}),
+        Some(auth.clone()),
+    )
+    .await;
+    assert!(s.is_success(), "{e}");
+    let exec = e["Id"].as_str().unwrap().to_owned();
+
+    let open = |path: String| {
+        let mut req = format!("ws://{base}{path}").into_client_request().unwrap();
+        req.headers_mut().insert("Authorization", auth.parse().unwrap());
+        async move { tokio_tungstenite::connect_async(req).await.expect("websocket upgrade").0 }
+    };
+    let read_until = |mut ws: tokio_tungstenite::WebSocketStream<_>, wanted: Vec<&'static str>| async move {
+        let mut out = String::new();
+        let ok = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+            while let Some(Ok(m)) = ws.next().await {
+                if let Message::Binary(b) = &m {
+                    out.push_str(&String::from_utf8_lossy(b));
+                } else if let Message::Text(t) = &m {
+                    out.push_str(t.as_str());
+                }
+                if wanted.iter().all(|w| out.contains(w)) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        (ok, out, ws)
+    };
+
+    let mut ws = open(format!("/api/websocket/exec?endpointId={id}&id={exec}")).await;
+    ws.send(Message::Text(r#"{"type":"resize","cols":120,"rows":40}"#.into())).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    ws.send(Message::Text("echo crane-$((40+2)); stty size\n".into())).await.unwrap();
+    let (ok, out, mut ws) = read_until(ws, vec!["crane-42", "40 120"]).await;
+    let _ = ws.send(Message::Text("exit\n".into())).await;
+    assert!(ok, "exec output was: {out:?}");
+
+    let mut ws = open(format!("/api/websocket/attach?endpointId={id}&id={cid}")).await;
+    ws.send(Message::Text("echo attached-$((1+1))\n".into())).await.unwrap();
+    let (ok, out, _) = read_until(ws, vec!["attached-2"]).await;
+    assert!(ok, "attach output was: {out:?}");
+
+    let res = http
+        .delete(format!("http://{base}{}", docker(&format!("/containers/{cid}?force=1"))))
+        .header("Authorization", &auth)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().is_success());
+}

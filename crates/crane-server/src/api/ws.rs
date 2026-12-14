@@ -12,22 +12,143 @@
 //! Frames: binary or text from the client are written to the process stdin; process
 //! output is sent as binary frames. A text frame `{"type":"resize","cols":N,"rows":M}`
 //! resizes the TTY instead of being written to stdin.
+//!
+//! Agents (standard and edge) do not pass hijacked connections through their Docker
+//! proxy; they serve `/websocket/exec?id=` and `/websocket/attach?id=` instead. For those
+//! environments the engine side is a websocket to the agent (signed, pinned TLS, the
+//! Swarm node named in `X-PortainerAgent-Target`), turned into a byte stream so the same
+//! bridge serves both.
+
+use std::pin::Pin;
 
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use crane_core::model::Environment;
+use crane_core::model::{Environment, EnvironmentKind};
 use crane_core::rbac::{Permission, Target, effective_access};
+use crane_docker::engine::{EngineAddr, EngineClient};
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
 use serde::Deserialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::Message as WsMessage;
+use tokio_tungstenite::tungstenite::protocol::Role;
 
 use super::auth::Auth;
 use super::error::{ApiError, ApiResult};
 use crate::state::AppState;
+
+type Reader = Pin<Box<dyn AsyncRead + Send>>;
+type Writer = Pin<Box<dyn AsyncWrite + Send>>;
+
+/// Whether the environment is reached through an agent (no hijack through its proxy).
+fn through_agent(env: &Environment) -> bool {
+    matches!(env.kind, EnvironmentKind::DockerAgent | EnvironmentKind::DockerEdgeAgent)
+}
+
+/// The engine client for `env`; through an agent, aimed at the Swarm node that runs
+/// the subject of `engine_path` (`/containers/{id}/...` or `/exec/{id}/...`).
+async fn engine_for(
+    state: &AppState,
+    env: &Environment,
+    engine_path: &str,
+) -> ApiResult<(EngineClient<Body>, EngineAddr)> {
+    let (mut client, addr) = state.engine(env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if through_agent(env)
+        && let Some(node) = super::agent_target::resolve(env.id, &client, &addr, engine_path).await
+        && let Ok(v) = axum::http::HeaderValue::from_str(&node)
+    {
+        client = client.with_header(axum::http::HeaderName::from_static("x-portaineragent-target"), v);
+    }
+    Ok((client, addr))
+}
+
+/// Opens the agent's websocket at `path` and returns it as a byte stream: stream bytes
+/// become binary frames, frames from the agent (text or binary) become bytes.
+async fn agent_stream(client: &EngineClient<Body>, addr: &EngineAddr, path: &str) -> ApiResult<(Reader, Writer)> {
+    let req = Request::get(format!("{}{path}", addr.base()))
+        .header(header::HOST, "agent")
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "websocket")
+        .header(header::SEC_WEBSOCKET_VERSION, "13")
+        .header(header::SEC_WEBSOCKET_KEY, tokio_tungstenite::tungstenite::handshake::client::generate_key())
+        .body(Body::empty())
+        .map_err(ApiError::internal)?;
+    let res = client
+        .request(req)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the agent", e.to_string()))?;
+    match res.status() {
+        StatusCode::SWITCHING_PROTOCOLS => {}
+        StatusCode::NOT_FOUND => return Err(ApiError::not_found("No such container or exec instance")),
+        s => return Err(ApiError::new(StatusCode::BAD_GATEWAY, "The agent refused the session", s.to_string())),
+    }
+    let upgraded = hyper::upgrade::on(res)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Agent stream not available", e.to_string()))?;
+    let ws = tokio_tungstenite::WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Client, None).await;
+    let (mut ws_tx, mut ws_rx) = ws.split();
+    let (ours, theirs) = tokio::io::duplex(64 * 1024);
+    let (mut rd, mut wr) = tokio::io::split(theirs);
+    tokio::spawn(async move {
+        let to_agent = async {
+            let mut buf = vec![0u8; 16 * 1024];
+            loop {
+                match rd.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if ws_tx.send(WsMessage::Binary(buf[..n].to_vec().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            let _ = ws_tx.send(WsMessage::Close(None)).await;
+        };
+        let from_agent = async {
+            while let Some(Ok(msg)) = ws_rx.next().await {
+                let data = match msg {
+                    WsMessage::Text(t) => t.as_bytes().to_vec(),
+                    WsMessage::Binary(b) => b.to_vec(),
+                    WsMessage::Close(_) => break,
+                    _ => continue,
+                };
+                if wr.write_all(&data).await.is_err() {
+                    break;
+                }
+            }
+            let _ = wr.shutdown().await;
+        };
+        tokio::select! { _ = to_agent => {}, _ = from_agent => {} }
+    });
+    let (r, w) = tokio::io::split(ours);
+    Ok((Box::pin(r), Box::pin(w)))
+}
+
+/// Starts a hijacked engine stream (`POST` with `Upgrade: tcp`) and returns its halves.
+async fn hijack(
+    client: &EngineClient<Body>,
+    req: Request<Body>,
+    not_found: &'static str,
+    failed: &'static str,
+) -> ApiResult<(Reader, Writer)> {
+    let res = client
+        .request(req)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Docker environment", e.to_string()))?;
+    match res.status() {
+        StatusCode::SWITCHING_PROTOCOLS | StatusCode::OK => {}
+        StatusCode::NOT_FOUND => return Err(ApiError::not_found(not_found)),
+        s => return Err(ApiError::new(StatusCode::BAD_GATEWAY, failed, s.to_string())),
+    }
+    let upgraded = hyper::upgrade::on(res)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Engine stream not available", e.to_string()))?;
+    let (r, w) = tokio::io::split(TokioIo::new(upgraded));
+    Ok((Box::pin(r), Box::pin(w)))
+}
 
 #[derive(Debug, Deserialize)]
 pub struct ExecQuery {
@@ -83,27 +204,21 @@ pub async fn exec(
     }
     authorize_exec(&state, &auth, &env, ExecTarget::Exec(&q.id)).await?;
 
-    // Start the exec with a hijacked connection before accepting the websocket, so
-    // engine errors surface as HTTP errors.
-    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let req = Request::post(format!("{}/exec/{}/start", addr.base(), q.id))
-        .header(header::HOST, "docker")
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::CONNECTION, "Upgrade")
-        .header(header::UPGRADE, "tcp")
-        .body(Body::from(r#"{"Detach":false,"Tty":true}"#))
-        .map_err(ApiError::internal)?;
-    let res = client
-        .request(req)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Docker environment", e.to_string()))?;
-    if res.status() != StatusCode::SWITCHING_PROTOCOLS && !res.status().is_success() {
-        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Exec start failed", res.status().to_string()));
-    }
-    let upgraded = hyper::upgrade::on(res)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Exec stream not available", e.to_string()))?;
-    let (rd, wr) = tokio::io::split(TokioIo::new(upgraded));
+    // Start the exec before accepting the websocket, so engine errors surface as HTTP
+    // errors.
+    let (client, addr) = engine_for(&state, &env, &format!("/exec/{}/json", q.id)).await?;
+    let (rd, wr) = if through_agent(&env) {
+        agent_stream(&client, &addr, &format!("/websocket/exec?id={}", q.id)).await?
+    } else {
+        let req = Request::post(format!("{}/exec/{}/start", addr.base(), q.id))
+            .header(header::HOST, "docker")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "tcp")
+            .body(Body::from(r#"{"Detach":false,"Tty":true}"#))
+            .map_err(ApiError::internal)?;
+        hijack(&client, req, "No such exec instance", "Exec start failed").await?
+    };
     let exec_id = q.id.clone();
     Ok(ws.on_upgrade(move |socket| {
         bridge(socket, rd, wr, move |c, r| {
@@ -136,32 +251,27 @@ pub async fn attach(
         return Err(ApiError::bad_request("Not a Docker environment"));
     }
     authorize_exec(&state, &auth, &env, ExecTarget::Container(&q.id)).await?;
-    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let req = Request::post(format!("{}/containers/{}/attach?stream=1&stdin=1&stdout=1&stderr=1", addr.base(), q.id))
-        .header(header::HOST, "docker")
-        .header(header::CONNECTION, "Upgrade")
-        .header(header::UPGRADE, "tcp")
-        .body(Body::empty())
-        .map_err(ApiError::internal)?;
-    let res = client
-        .request(req)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Docker environment", e.to_string()))?;
-    match res.status() {
-        StatusCode::SWITCHING_PROTOCOLS | StatusCode::OK => {}
-        StatusCode::NOT_FOUND => return Err(ApiError::not_found("No such container")),
-        s => return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Attach failed", s.to_string())),
-    }
-    let upgraded = hyper::upgrade::on(res)
-        .await
-        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Attach stream not available", e.to_string()))?;
-    let (rd, wr) = tokio::io::split(TokioIo::new(upgraded));
+    let (client, addr) = engine_for(&state, &env, &format!("/containers/{}/attach", q.id)).await?;
+    let (rd, wr) = if through_agent(&env) {
+        agent_stream(&client, &addr, &format!("/websocket/attach?id={}", q.id)).await?
+    } else {
+        let req =
+            Request::post(format!("{}/containers/{}/attach?stream=1&stdin=1&stdout=1&stderr=1", addr.base(), q.id))
+                .header(header::HOST, "docker")
+                .header(header::CONNECTION, "Upgrade")
+                .header(header::UPGRADE, "tcp")
+                .body(Body::empty())
+                .map_err(ApiError::internal)?;
+        hijack(&client, req, "No such container", "Attach failed").await?
+    };
     let id = q.id.clone();
     Ok(ws.on_upgrade(move |socket| {
         bridge(socket, rd, wr, move |cols, rows| {
             let (state, env, id) = (state.clone(), env.clone(), id.clone());
             async move {
-                let Ok((client, addr)) = state.engine(&env).await else { return };
+                let Ok((client, addr)) = engine_for(&state, &env, &format!("/containers/{id}/resize")).await else {
+                    return;
+                };
                 let Ok(req) = Request::post(format!("{}/containers/{id}/resize?h={rows}&w={cols}", addr.base()))
                     .header(header::HOST, "docker")
                     .body(Body::empty())
@@ -196,7 +306,7 @@ struct Control {
 }
 
 async fn resize(state: &AppState, env: &Environment, exec_id: &str, cols: u16, rows: u16) {
-    let Ok((client, addr)) = state.engine(env).await else { return };
+    let Ok((client, addr)) = engine_for(state, env, &format!("/exec/{exec_id}/resize")).await else { return };
     let Ok(req) = Request::post(format!("{}/exec/{exec_id}/resize?h={rows}&w={cols}", addr.base()))
         .header(header::HOST, "docker")
         .body(Body::empty())

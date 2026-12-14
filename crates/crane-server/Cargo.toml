@@ -55,11 +55,12 @@ flate2 = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+# Websocket client to agents (their exec/attach endpoints).
+tokio-tungstenite = "0.30"
 
 [dev-dependencies]
 tower.workspace = true
 http-body-util.workspace = true
 tempfile = "3"
-tokio-tungstenite = "0.30"
 reqwest = { version = "0.13", features = ["json"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

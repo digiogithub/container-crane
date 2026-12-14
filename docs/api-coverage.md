@@ -205,9 +205,9 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 
 | Method | Path | Status | Notes | Test |
 |---|---|---|---|---|
-| GET | `/api/websocket/exec?endpointId=&id=` | ✅ | binary frames; `{"type":"resize"}` control frame | `exec_ws.rs::exec_round_trip_over_websocket` |
+| GET | `/api/websocket/exec?endpointId=&id=` | ✅ | binary frames; `{"type":"resize"}` control frame; through agents via their `/websocket/exec` (signed, Swarm node targeted) | `exec_ws.rs::exec_round_trip_over_websocket`, `agent.rs::console_through_the_agent` (ignored, `CRANE_TEST_AGENT`) |
 | GET | `/api/websocket/pod?endpointId=&namespace=&podName=&container=&command=` | ✅ | same framing as exec | `pod_ws.rs` (ignored, needs k3s) |
-| GET | `/api/websocket/attach?endpointId=&id=` | ✅ | container id or name; raw stream; resize via control frame | `exec_ws.rs::attach_round_trip_over_websocket` (ignored, local Docker) |
+| GET | `/api/websocket/attach?endpointId=&id=` | ✅ | container id or name; raw stream; resize via control frame; through agents via their `/websocket/attach` | `exec_ws.rs::attach_round_trip_over_websocket` (ignored, local Docker), `agent.rs::console_through_the_agent` (ignored, `CRANE_TEST_AGENT`) |
 
 ## Registries, settings, templates
 
