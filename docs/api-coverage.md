@@ -116,6 +116,16 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/kubernetes/{id}/clusterroles`, `/clusterrolebindings` | ✅ | environment managers only (refused to namespace-restricted users) | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
 | GET | `/api/kubernetes/{id}/roles`, `/rolebindings`, `/serviceaccounts` | ✅ | filtered by namespace | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
 | POST | `/api/kubernetes/{id}/cluster_roles/delete`, `/cluster_role_bindings/delete`, `/roles/delete`, `/role_bindings/delete`, `/service_accounts/delete` | 🟡 | need `environment.manage`; not covered by the k3s test |  |
+| GET | `/api/kubernetes/{id}/deployments`, `/namespaces/{ns}/deployments[/{name}]`, `/namespaces/{ns}/replicasets` | ✅ | Kubernetes objects (camelCase), filtered by namespace access | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| PUT | `/api/kubernetes/{id}/namespaces/{ns}/deployments/{name}/scale` | ✅ | `{replicas}`; needs `operate` | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| POST | `/api/kubernetes/{id}/namespaces/{ns}/deployments/{name}/rollback?revision=` | ✅ | as `kubectl rollout undo` (previous revision by default); replaces the template, 409 on a concurrent change | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| DELETE | `/api/kubernetes/{id}/namespaces/{ns}/deployments/{name}` | ✅ | needs `delete` | unit only |
+| GET | `/api/kubernetes/{id}/namespaces/{ns}/pods/{name}/log` | ✅ | plain text; `container`, `tailLines` (default 1000), `sinceSeconds`, `previous`, `timestamps`; needs `logs` | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| GET/POST | `/api/kubernetes/{id}/jobs[/delete]`, `/cron_jobs[/delete]` | ✅ | `namespace` filter; deletes propagate in background (pods go too) | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) (lists) |
+| GET/POST | `/api/kubernetes/{id}/persistent_volume_claims[/delete]`, `/namespaces/{ns}/persistent_volume_claims` | ✅ |  | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| GET | `/api/kubernetes/{id}/persistent_volumes`, `/storage_classes` | ✅ | PVs: environment managers only | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| GET | `/api/kubernetes/{id}/nodes_limits`, `/max_resource_limits` | ✅ | free CPU (millicores) / memory (bytes) = allocatable minus pod requests | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| GET | `/api/kubernetes/{id}/metrics/nodes[/{name}]`, `/metrics/pods/namespace/{ns}`, `/metrics/pods/{ns}/{name}` | ✅ | metrics-server data; 404 when it is not installed | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) (404 path) |
 | GET/POST | `/api/endpoint_groups` | ✅ | `AssociatedEndpoints` moves environments; access policies via role bindings | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | GET/PUT/DELETE | `/api/endpoint_groups/{id}` | ✅ | Unassigned (1) cannot be deleted; members go back to it; PUT takes access policies | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | PUT/DELETE | `/api/endpoint_groups/{id}/endpoints/{endpointId}` | ✅ | | `docker_proxy.rs::groups_tags_and_endpoint_updates` |

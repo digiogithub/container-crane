@@ -8,6 +8,7 @@
 //! `default`; cluster-scoped objects other than harmless ones (nodes, ingress classes)
 //! are refused to them.
 
+mod apps;
 mod cluster;
 mod config;
 mod namespaces;
@@ -94,6 +95,28 @@ pub fn routes() -> Router<AppState> {
         .route(&r("/volumes/count"), get(workloads::count_volumes))
         .route(&r("/volumes/{ns}/{name}"), get(workloads::volume))
         .route(&r("/namespaces/{ns}/volumes"), get(workloads::ns_volumes))
+        .route(&r("/deployments"), get(apps::deployments))
+        .route(&r("/namespaces/{ns}/deployments"), get(apps::ns_deployments))
+        .route(&r("/namespaces/{ns}/deployments/{name}"), get(apps::deployment).delete(apps::delete_deployment))
+        .route(&r("/namespaces/{ns}/deployments/{name}/scale"), put(apps::scale_deployment))
+        .route(&r("/namespaces/{ns}/deployments/{name}/rollback"), post(apps::rollback_deployment))
+        .route(&r("/namespaces/{ns}/replicasets"), get(apps::ns_replica_sets))
+        .route(&r("/namespaces/{ns}/pods/{name}/log"), get(apps::pod_log))
+        .route(&r("/jobs"), get(apps::jobs))
+        .route(&r("/jobs/delete"), post(apps::delete_jobs))
+        .route(&r("/cron_jobs"), get(apps::cron_jobs))
+        .route(&r("/cron_jobs/delete"), post(apps::delete_cron_jobs))
+        .route(&r("/persistent_volume_claims"), get(apps::pvcs))
+        .route(&r("/persistent_volume_claims/delete"), post(apps::delete_pvcs))
+        .route(&r("/namespaces/{ns}/persistent_volume_claims"), get(apps::ns_pvcs))
+        .route(&r("/persistent_volumes"), get(apps::pvs))
+        .route(&r("/storage_classes"), get(apps::storage_classes))
+        .route(&r("/nodes_limits"), get(apps::nodes_limits))
+        .route(&r("/max_resource_limits"), get(apps::max_resource_limits))
+        .route(&r("/metrics/nodes"), get(apps::metrics_nodes))
+        .route(&r("/metrics/nodes/{name}"), get(apps::metrics_node))
+        .route(&r("/metrics/pods/namespace/{ns}"), get(apps::metrics_pods))
+        .route(&r("/metrics/pods/{ns}/{name}"), get(apps::metrics_pod))
         .route(&r("/clusterroles"), get(rbac::cluster_roles))
         .route(&r("/clusterrolebindings"), get(rbac::cluster_role_bindings))
         .route(&r("/roles"), get(rbac::roles))

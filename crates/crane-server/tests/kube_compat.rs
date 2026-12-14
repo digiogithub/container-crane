@@ -260,6 +260,70 @@ async fn kubernetes_helpers() {
     assert_eq!(data_vol["persistentVolumeClaim"]["storage"], 1 << 30);
     assert_eq!(data_vol["persistentVolumeClaim"]["owningApplications"][0]["Name"], "web");
     assert_eq!(s.req(&admin, M::GET, &k(&format!("/volumes/{a}/data")), None).await.0, 200);
+
+    // Deployments: read, scale, roll back; storage, capacity and logs.
+    let (st, v) = s.req(&admin, M::GET, &k(&format!("/namespaces/{a}/deployments/web")), None).await;
+    assert_eq!((st, v["spec"]["replicas"].as_i64()), (200, Some(1)), "{v}");
+    assert!(
+        s.req(&admin, M::GET, &k("/deployments"), None).await.1["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["metadata"]["name"] == "web")
+    );
+    let (st, v) = s
+        .req(&admin, M::PUT, &k(&format!("/namespaces/{a}/deployments/web/scale")), Some(json!({"Replicas": 2})))
+        .await;
+    assert_eq!((st, v["spec"]["replicas"].as_i64()), (200, Some(2)), "{v}");
+    assert_eq!(
+        s.req(&admin, M::PUT, &k(&format!("/namespaces/{a}/deployments/web/scale")), Some(json!({"replicas": -1})))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        s.req(&admin, M::POST, &k(&format!("/namespaces/{a}/deployments/web/rollback")), None).await.0,
+        400,
+        "no earlier revision yet"
+    );
+    let bump = json!({"spec": {"template": {"metadata": {"annotations": {"crane.test/rev": "2"}}}}});
+    let res = s
+        .http
+        .patch(format!("{}{}", s.base, raw(&format!("/apis/apps/v1/namespaces/{a}/deployments/web"))))
+        .header("Authorization", &admin)
+        .header("Content-Type", "application/merge-patch+json")
+        .body(bump.to_string())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status().as_u16(), 200, "{}", res.text().await.unwrap());
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let (st, v) = s.req(&admin, M::POST, &k(&format!("/namespaces/{a}/deployments/web/rollback")), None).await;
+    assert_eq!(st, 200, "{v}");
+    let ann = &v["spec"]["template"]["metadata"]["annotations"];
+    assert!(ann.is_null() || ann.get("crane.test/rev").is_none(), "{v}");
+    let (_, rs) = s.req(&admin, M::GET, &k(&format!("/namespaces/{a}/replicasets")), None).await;
+    assert!(!rs["items"].as_array().unwrap().is_empty());
+    let (_, v) = s.req(&admin, M::GET, &k("/persistent_volume_claims"), None).await;
+    assert!(v["items"].as_array().unwrap().iter().any(|c| c["metadata"]["name"] == "data"));
+    assert_eq!(s.req(&admin, M::GET, &k("/storage_classes"), None).await.0, 200);
+    assert_eq!(s.req(&admin, M::GET, &k("/persistent_volumes"), None).await.0, 200);
+    assert_eq!(s.req(&admin, M::GET, &k("/jobs"), None).await.1["kind"], "JobList");
+    assert_eq!(s.req(&admin, M::GET, &k("/cron_jobs"), None).await.1["kind"], "CronJobList");
+    let (_, lim) = s.req(&admin, M::GET, &k("/max_resource_limits"), None).await;
+    assert!(lim["CPU"].as_i64().unwrap() > 0 && lim["Memory"].as_i64().unwrap() > 0, "{lim}");
+    let (_, per_node) = s.req(&admin, M::GET, &k("/nodes_limits"), None).await;
+    assert_eq!(per_node.as_object().unwrap().len(), 1);
+    // The target runs without metrics-server.
+    assert_eq!(s.req(&admin, M::GET, &k("/metrics/nodes"), None).await.0, 404);
+    let res = s
+        .http
+        .get(format!("{}{}", s.base, k(&format!("/namespaces/{a}/pods/{pod}/log?tailLines=10"))))
+        .header("Authorization", &admin)
+        .send()
+        .await
+        .unwrap();
+    assert!(res.status().as_u16() == 200 || res.status().as_u16() == 400, "{}", res.status());
     assert_eq!(s.req(&admin, M::GET, &k(&format!("/volumes/{a}/nope")), None).await.0, 404);
     let (_, dash) = s.req(&admin, M::GET, &k("/dashboard"), None).await;
     assert!(dash["applicationsCount"].as_i64().unwrap() >= 1 && dash["configMapsCount"].as_i64().unwrap() >= 1);
