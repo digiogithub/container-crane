@@ -6,6 +6,7 @@
 	import type { SsoIdentity, SsoProvider, User } from '#lib/api/types.ts';
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
+	import { providerLabel } from './sso.ts';
 
 	let list = $state<SsoIdentity[]>([]);
 	let people = $state<User[]>([]);
@@ -49,7 +50,7 @@
 
 <section class="card">
 	<h2>Single sign-on allow-list</h2>
-	<p class="muted">Only these verified emails can sign in with GitHub or Google. Each email maps to one user; a pinned entry is bound to the first provider account that used it.</p>
+	<p class="muted">Only these verified emails can sign in with single sign-on (GitHub, Google or OpenID Connect). Each email maps to one user; a pinned entry is bound to the first provider account that used it.</p>
 	{#if error}<ErrorState {error} onretry={load} />{/if}
 	{#if list.length}
 		<table class="simple">
@@ -58,7 +59,7 @@
 				{#each list as i (i.id)}
 					<tr>
 						<td>{i.email}</td>
-						<td>{i.provider ?? 'any'}</td>
+						<td>{providerLabel(i.provider)}</td>
 						<td>{username(i.user_id)}</td>
 						<td>{i.pinned ? 'yes' : 'no'}</td>
 						<td><button class="btn small" type="button" onclick={() => remove(i)}>Remove</button></td>
@@ -81,6 +82,7 @@
 				<option value="">Any</option>
 				<option value="github">GitHub</option>
 				<option value="google">Google</option>
+				<option value="oidc">OpenID Connect</option>
 			</select>
 		</label>
 		<label

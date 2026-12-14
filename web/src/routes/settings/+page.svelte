@@ -7,6 +7,9 @@
 	import ApiKeys from './ApiKeys.svelte';
 	import Users from './Users.svelte';
 	import SsoAllowList from './SsoAllowList.svelte';
+	import SsoRules from './SsoRules.svelte';
+	import { ssoPending } from './sso-pending.svelte.ts';
+	import { pendingBadge } from './sso.ts';
 	import Access from './Access.svelte';
 	import Teams from './Teams.svelte';
 	import GroupsTags from './GroupsTags.svelte';
@@ -40,6 +43,10 @@
 	const visible = $derived(TABS.filter((t) => !t.admin || session.isAdmin));
 	const tab = $derived<Tab>((visible.find((t) => t.id === page.url.searchParams.get('tab'))?.id ?? 'general') as Tab);
 
+	$effect(() => {
+		if (session.isAdmin) void ssoPending.refresh();
+	});
+
 	function selectTab(t: Tab) {
 		const url = new URL(page.url.href);
 		if (t === 'general') url.searchParams.delete('tab');
@@ -54,7 +61,9 @@
 
 <div class="tabs" role="tablist" aria-label="Settings">
 	{#each visible as t (t.id)}
-		<button type="button" role="tab" aria-selected={tab === t.id} onclick={() => selectTab(t.id)}>{t.label}</button>
+		<button type="button" role="tab" aria-selected={tab === t.id} onclick={() => selectTab(t.id)}
+			>{t.label}{#if t.id === 'sso' && pendingBadge(ssoPending.count)}<span class="tab-count" title="Sign-in requests waiting for approval">{pendingBadge(ssoPending.count)}</span>{/if}</button
+		>
 	{/each}
 </div>
 
@@ -112,6 +121,7 @@
 	{:else if tab === 'teams'}
 		<Teams />
 	{:else if tab === 'sso'}
+		<SsoRules />
 		<SsoAllowList />
 	{:else if tab === 'access'}
 		<Access />
@@ -142,6 +152,16 @@
 	.panel :global(h2) {
 		margin: 0 0 12px;
 		font-size: 15px;
+	}
+	.tab-count {
+		margin-left: 6px;
+		padding: 0 6px;
+		border-radius: 999px;
+		background: var(--danger);
+		color: #fff;
+		font-size: 11px;
+		font-weight: 700;
+		line-height: 16px;
 	}
 	.field {
 		display: flex;

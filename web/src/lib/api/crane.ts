@@ -28,7 +28,10 @@ import type {
 	Environment,
 	EnvironmentCreate,
 	RoleBinding,
+	SsoApproval,
+	SsoDomainRule,
 	SsoIdentity,
+	SsoPendingRequest,
 	SsoProvider,
 	User,
 	UserRole
@@ -65,7 +68,14 @@ export const users = {
 export const sso = {
 	list: () => http.get<SsoIdentity[]>('/api/crane/sso/identities'),
 	add: (email: string, provider: SsoProvider | null, user_id: number) => http.post<SsoIdentity>('/api/crane/sso/identities', { email, provider, user_id }),
-	remove: (id: number) => http.delete(`/api/crane/sso/identities/${id}`)
+	remove: (id: number) => http.delete(`/api/crane/sso/identities/${id}`),
+	rules: () => http.get<SsoDomainRule[]>('/api/crane/sso/domain-rules'),
+	createRule: (rule: Omit<SsoDomainRule, 'id'>) => http.post<SsoDomainRule>('/api/crane/sso/domain-rules', rule),
+	updateRule: (id: number, rule: Omit<SsoDomainRule, 'id'>) => http.put<SsoDomainRule>(`/api/crane/sso/domain-rules/${id}`, rule),
+	removeRule: (id: number) => http.delete(`/api/crane/sso/domain-rules/${id}`),
+	pending: (opts?: RequestOptions) => http.get<SsoPendingRequest[]>('/api/crane/sso/pending', opts),
+	approve: (id: number, username: string | null) => http.post<SsoApproval>(`/api/crane/sso/pending/${id}/approve`, username ? { username } : {}),
+	reject: (id: number) => http.delete(`/api/crane/sso/pending/${id}`)
 };
 
 export const teams = {

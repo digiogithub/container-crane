@@ -64,6 +64,7 @@ export const globalActions: (NavItem & { admin?: boolean })[] = [
 	{ id: 'helm-repositories', label: 'Manage my Helm repositories', href: '/settings?tab=helm', icon: DOT },
 	{ id: 'instance-settings', label: 'Instance settings (templates URL, Helm repository)', href: '/settings?tab=instance', icon: DOT, admin: true },
 	{ id: 'backup', label: 'Download a backup', href: '/settings?tab=backup', icon: DOT, admin: true },
+	{ id: 'sso-requests', label: 'Single sign-on: pending requests and domain rules', href: '/settings?tab=sso', icon: DOT, admin: true },
 	{ id: 'activity-log', label: 'Activity log', href: '/settings?tab=activity', icon: DOT, admin: true },
 	{ id: 'sign-in-log', label: 'Sign-in log', href: '/settings?tab=signins', icon: DOT, admin: true }
 ];
