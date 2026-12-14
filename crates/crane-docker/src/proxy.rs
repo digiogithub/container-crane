@@ -62,8 +62,23 @@ pub fn validate_path(path: &str) -> Result<(), ProxyError> {
     Ok(())
 }
 
+/// Protocol a hijacked engine call asks for (`Upgrade: tcp` for attach and exec start,
+/// `h2c` for BuildKit sessions), if any.
+pub fn upgrade_protocol(headers: &HeaderMap) -> Option<http::HeaderValue> {
+    let wants = headers
+        .get_all(header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|t| t.trim().eq_ignore_ascii_case("upgrade"));
+    let proto = headers.get(header::UPGRADE)?;
+    let known = proto.to_str().is_ok_and(|p| p.eq_ignore_ascii_case("tcp") || p.eq_ignore_ascii_case("h2c"));
+    (wants && known).then(|| proto.clone())
+}
+
 /// Forwards `req` (whose URI path is the engine-relative path, e.g. `/containers/json`)
-/// to the engine and returns its response.
+/// to the engine and returns its response. A connection upgrade (`Upgrade: tcp`/`h2c`)
+/// is passed through; the caller then joins both upgraded streams.
 pub async fn forward<B>(
     client: &EngineClient<B>,
     addr: &EngineAddr,
@@ -78,16 +93,41 @@ where
     validate_path(req.uri().path())?;
     let uri: Uri = format!("{}{}", addr.base(), pq).parse().map_err(|_| ProxyError::BadPath)?;
     *req.uri_mut() = uri;
+    let upgrade = upgrade_protocol(req.headers());
     strip(req.headers_mut(), &CREDENTIALS);
     req.headers_mut().insert(header::HOST, http::HeaderValue::from_static("docker"));
+    if let Some(p) = &upgrade {
+        req.headers_mut().insert(header::CONNECTION, http::HeaderValue::from_static("Upgrade"));
+        req.headers_mut().insert(header::UPGRADE, p.clone());
+    }
     let mut res = client.request(req).await.map_err(|e| ProxyError::Unreachable(e.to_string()))?;
+    let res_upgrade = res.headers().get(header::UPGRADE).cloned();
     strip(res.headers_mut(), &[]);
+    if res.status() == http::StatusCode::SWITCHING_PROTOCOLS
+        && let Some(p) = res_upgrade.or(upgrade)
+    {
+        res.headers_mut().insert(header::CONNECTION, http::HeaderValue::from_static("Upgrade"));
+        res.headers_mut().insert(header::UPGRADE, p);
+    }
     Ok(res)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn upgrade_requests() {
+        let mut h = HeaderMap::new();
+        h.insert("connection", "Upgrade".parse().unwrap());
+        h.insert("upgrade", "tcp".parse().unwrap());
+        assert_eq!(upgrade_protocol(&h).unwrap(), "tcp");
+        h.insert("upgrade", "websocket".parse().unwrap());
+        assert!(upgrade_protocol(&h).is_none(), "only tcp and h2c");
+        h.insert("upgrade", "h2c".parse().unwrap());
+        h.insert("connection", "keep-alive".parse().unwrap());
+        assert!(upgrade_protocol(&h).is_none(), "Connection must ask for it");
+    }
 
     #[test]
     fn path_validation() {

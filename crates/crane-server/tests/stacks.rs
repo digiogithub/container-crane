@@ -465,3 +465,55 @@ async fn real_swarm_stack_lifecycle() {
     assert_eq!(st, 204);
     assert!(service().await.as_array().unwrap().is_empty());
 }
+
+/// The Docker CLI through the proxy (`DOCKER_HOST=tcp://<crane>/api/endpoints/<id>/docker`,
+/// credentials in `config.json` `HttpHeaders`): `run` attaches and `exec` starts over
+/// hijacked (`Upgrade: tcp`) connections, with stdin. Needs local Docker and alpine.
+#[tokio::test]
+#[ignore = "needs a local Docker daemon with alpine:latest"]
+async fn docker_cli_attach_and_exec_through_the_proxy() {
+    let s = serve().await;
+    let env = s.env("unix:///var/run/docker.sock").await;
+    let cfg = tempfile::tempdir().unwrap();
+    std::fs::write(cfg.path().join("config.json"), json!({"HttpHeaders": {"Authorization": s.auth}}).to_string())
+        .unwrap();
+    let host = format!("{}/api/endpoints/{env}/docker", s.base.replace("http://", "tcp://"));
+    let cfg_path = cfg.path().to_path_buf();
+    let docker = move |args: Vec<String>, stdin: Option<&'static str>| {
+        let host = host.clone();
+        let cfg_path = cfg_path.clone();
+        tokio::task::spawn_blocking(move || {
+            use std::process::{Command, Stdio};
+            let mut child = Command::new("docker")
+                .args(&args)
+                .env("DOCKER_HOST", host)
+                .env("DOCKER_CONFIG", cfg_path)
+                .env_remove("DOCKER_CONTEXT")
+                .stdin(if stdin.is_some() { Stdio::piped() } else { Stdio::null() })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            if let Some(input) = stdin {
+                use std::io::Write;
+                child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+            }
+            let out = child.wait_with_output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+            (out.status.success(), text)
+        })
+    };
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let name = format!("crane-hijack-{}", std::process::id());
+    let (ok, out) =
+        docker(a(&["run", "--rm", "-l", "crane.test=1", "alpine:latest", "echo", "from-run"]), None).await.unwrap();
+    assert!(ok && out.contains("from-run"), "{out}");
+    let (ok, out) =
+        docker(a(&["run", "-d", "--name", &name, "-l", "crane.test=1", "alpine:latest", "sleep", "120"]), None)
+            .await
+            .unwrap();
+    assert!(ok, "{out}");
+    let (ok, out) = docker(a(&["exec", "-i", &name, "sh", "-c", "cat; echo end"]), Some("typed\n")).await.unwrap();
+    let _ = docker(a(&["rm", "-f", &name]), None).await;
+    assert!(ok && out.contains("typed") && out.contains("end"), "{out}");
+}

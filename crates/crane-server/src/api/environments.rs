@@ -697,6 +697,10 @@ pub async fn docker_proxy(
         deleted = obj.and_then(|o| own::object_id(kind, &o)).map(|c| (kind, c));
     }
     let (mut parts, mut body) = req.into_parts();
+    // Hijacked calls (attach, exec start, BuildKit sessions): keep the client side of
+    // the upgrade to join it with the engine's once both have switched protocols.
+    let client_upgrade = crane_docker::proxy::upgrade_protocol(&parts.headers)
+        .and_then(|_| parts.extensions.remove::<hyper::upgrade::OnUpgrade>());
     if super::security::regular(&acc) && parts.method == axum::http::Method::POST {
         body = check_security(&state, env.id, &unversioned(&engine_path), body).await?;
     }
@@ -757,7 +761,7 @@ pub async fn docker_proxy(
             parts.headers.insert("x-registry-config", v);
         }
     }
-    let res = crane_docker::proxy::forward(&client, &addr, axum::http::Request::from_parts(parts, body))
+    let mut res = crane_docker::proxy::forward(&client, &addr, axum::http::Request::from_parts(parts, body))
         .await
         .map_err(|e| match e {
             crane_docker::proxy::ProxyError::BadPath => ApiError::bad_request("Invalid path"),
@@ -765,6 +769,23 @@ pub async fn docker_proxy(
                 ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Docker environment", d)
             }
         })?;
+    if res.status() == StatusCode::SWITCHING_PROTOCOLS {
+        let Some(client_side) = client_upgrade else {
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "The engine switched protocols unasked", ""));
+        };
+        let engine_side = hyper::upgrade::on(&mut res);
+        tokio::spawn(async move {
+            match tokio::try_join!(client_side, engine_side) {
+                Ok((c, e)) => {
+                    let mut c = hyper_util::rt::TokioIo::new(c);
+                    let mut e = hyper_util::rt::TokioIo::new(e);
+                    let _ = tokio::io::copy_bidirectional(&mut c, &mut e).await;
+                }
+                Err(err) => tracing::debug!(error = %err, "hijacked engine call ended before the upgrade"),
+            }
+        });
+        return Ok(res.map(Body::new));
+    }
     let res = res.map(Body::new);
     if let Some((kind, id)) = deleted
         && res.status().is_success()
