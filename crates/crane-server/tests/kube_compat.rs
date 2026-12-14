@@ -262,6 +262,12 @@ async fn kubernetes_helpers() {
         (Some("web"), Some("Deployment"), Some("shop"))
     );
     assert_eq!((web["ServiceName"].as_str(), web["TotalPodsCount"].as_i64()), (Some("web"), Some(1)));
+    assert_eq!(web["Pods"][0]["Name"].as_str(), Some(pod.as_str()), "{web}");
+    assert_eq!(web["Configurations"], json!([{"Kind": "ConfigMap", "Name": "settings"}]));
+    assert!(web["PublishedPorts"].as_array().is_some_and(|p| !p.is_empty()), "{web}");
+    if web["Pods"][0]["Status"] == "Running" {
+        assert_eq!(web["Resource"]["CpuLimit"], 100);
+    }
     assert_eq!(s.req(&admin, M::GET, &k(&format!("/applications/count?namespace={a}")), None).await.1, 1);
     let (_, svcs) = s.req(&admin, M::GET, &k("/services?withApplications=true"), None).await;
     let web_svc = svcs.as_array().unwrap().iter().find(|x| x["Namespace"] == a).unwrap();
@@ -532,8 +538,14 @@ async fn kubernetes_helpers_storage_and_policies() {
     assert!(all["CpuRequest"].as_i64().unwrap() >= 100, "{all}");
     let (_, nodes) = s.req(&admin, M::GET, &k("/nodes"), None).await;
     let node = nodes[0]["metadata"]["name"].as_str().unwrap().to_owned();
-    let (_, on) = s.req(&admin, M::GET, &k(&format!("/metrics/applications_resources?node={node}")), None).await;
-    assert_eq!(on, all);
+    // One node: the node's sum equals the total once pods evicted by the drain test
+    // (pending, not yet on a node) are scheduled again.
+    let same = || async {
+        let (_, all) = s.req(&admin, M::GET, &k("/metrics/applications_resources"), None).await;
+        let (_, on) = s.req(&admin, M::GET, &k(&format!("/metrics/applications_resources?node={node}")), None).await;
+        on == all
+    };
+    assert!(eventually(same).await, "the node's sum matches the total");
     let (_, none) = s.req(&admin, M::GET, &k("/metrics/applications_resources?node=crane-kc-none"), None).await;
     assert_eq!(none["CpuRequest"], 0);
 

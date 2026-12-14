@@ -338,6 +338,49 @@ pub struct Application {
     pub service_name: String,
     pub service_type: String,
     pub service_id: String,
+    /// The application's pods (own shape).
+    pub pods: Vec<ApplicationPod>,
+    /// Ports of the Service exposing the application (own shape).
+    pub published_ports: Vec<PublishedPort>,
+    /// Requests and limits summed over the running pods.
+    pub resource: ApplicationResource,
+    /// ConfigMaps and Secrets the pod template uses (env, envFrom, volumes).
+    pub configurations: Vec<ApplicationConfiguration>,
+}
+
+/// A pod of an application.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ApplicationPod {
+    pub name: String,
+    pub uid: String,
+    pub node_name: String,
+    /// The pod phase.
+    pub status: String,
+    #[serde(rename = "PodIP")]
+    pub pod_ip: String,
+    pub restart_count: i64,
+    pub creation_date: String,
+}
+
+/// A port of the Service exposing an application.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct PublishedPort {
+    pub port: i64,
+    /// A number or a named container port.
+    pub target_port: String,
+    pub node_port: i64,
+    pub protocol: String,
+}
+
+/// A ConfigMap or Secret used by an application.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ApplicationConfiguration {
+    /// `ConfigMap` or `Secret`.
+    pub kind: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -117,7 +117,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/kubernetes/{id}/ingresses[/count]` | ✅ | `withServices` fills `HasService`; `Type` = controller of the class | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
 | GET/POST/PUT | `/api/kubernetes/{id}/namespaces/{ns}/ingresses[/{name}]` | ✅ | one rule per host; hosts without paths kept as bare rules | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
 | GET | `/api/kubernetes/{id}/ingressclasses` | ✅ | readable by restricted users, as through the proxy | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
-| GET | `/api/kubernetes/{id}/applications[/count]` | 🟡 | `namespace`, `nodeName`; basic fields (no `Pods`, `PublishedPorts`, `Resource`, `Configurations`); `withDependencies` ignored | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
+| GET | `/api/kubernetes/{id}/applications[/count]` | 🟡 | `namespace`, `nodeName`; `Pods` (name, uid, node, phase, IP, restarts, created), `PublishedPorts` (the selecting Service's ports), `Resource` (requests/limits of the running pods), `Configurations` (ConfigMaps/Secrets from env, envFrom, volumes) in our own shapes (the reference shapes are unverified); `withDependencies` ignored (always filled) | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
 | GET | `/api/kubernetes/{id}/pods`, `/namespaces/{ns}/pods` | ✅ | PodList; `labelSelector`, `fieldSelector` | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
 | DELETE | `/api/kubernetes/{id}/namespaces/{ns}/pods/{name}` | ✅ |  | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
 | GET | `/api/kubernetes/{id}/nodes` | ✅ | Node objects | `kube_compat.rs::kubernetes_helpers` (ignored, k3s) |
