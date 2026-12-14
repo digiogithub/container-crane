@@ -15,7 +15,7 @@
 	});
 
 	const clusterScoped = $derived(['/kubernetes/nodes', '/kubernetes/namespaces'].some((p) => page.url.pathname.startsWith(p)));
-	const detail = $derived(/^\/kubernetes\/(pods\/[^/]+\/[^/]+|nodes\/[^/]+|yaml)/.test(page.url.pathname));
+	const detail = $derived(/^\/kubernetes\/(pods\/[^/]+\/[^/]+|nodes\/[^/]+|yaml|shell)/.test(page.url.pathname));
 </script>
 
 <nav class="tabs" aria-label="Kubernetes">
@@ -38,8 +38,9 @@
 						</select>
 					</div>
 				{/if}
+				<a class="btn small kubeconfig" href="/kubernetes/shell" title="kubectl in a pod with your permissions">kubectl shell</a>
 				<button
-					class="btn small kubeconfig"
+					class="btn small"
 					type="button"
 					title="kubeconfig for this cluster through this server, with your permissions"
 					onclick={() => envs.selectedId != null && downloadKubeconfig([envs.selectedId])}>Download kubeconfig</button

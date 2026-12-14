@@ -155,6 +155,12 @@ export function podSocketUrl(
 	return `${proto}//${loc.host}/api/websocket/pod?${q}`;
 }
 
+/** Websocket URL of the kubectl shell (a per-user pod started by the server). */
+export function kubectlShellUrl(env: number, loc: Pick<Location, 'protocol' | 'host'> = location): string {
+	const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+	return `${proto}//${loc.host}/api/websocket/kubernetes-shell?endpointId=${encodeURIComponent(String(env))}`;
+}
+
 /** Commands the pod bridge accepts: one program name made of alphanumerics and `/._-`. */
 export function validPodCommand(command: string): boolean {
 	return /^[A-Za-z0-9/._-]+$/.test(command);

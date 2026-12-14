@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { decodeSecretValue, objectPath, podSocketUrl, presentable, validPodCommand } from './kube';
+import { decodeSecretValue, kubectlShellUrl, objectPath, podSocketUrl, presentable, validPodCommand } from './kube';
 
 describe('kube object helpers', () => {
 	it('builds object paths', () => {
@@ -29,5 +29,14 @@ describe('kube object helpers', () => {
 		expect(presentable(secret)).toEqual({ kind: 'Secret', metadata: { name: 's' }, data: { password: '••••••' } });
 		expect((presentable(secret, true) as { data: Record<string, string> }).data.password).toBe('cGFzcw==');
 		expect(secret.metadata.managedFields).toHaveLength(1);
+	});
+});
+
+describe('kubectlShellUrl', () => {
+	it('uses wss on https and carries the environment', () => {
+		expect(kubectlShellUrl(3, { protocol: 'https:', host: 'c.test' })).toBe(
+			'wss://c.test/api/websocket/kubernetes-shell?endpointId=3'
+		);
+		expect(kubectlShellUrl(1, { protocol: 'http:', host: 'h:9000' })).toBe('ws://h:9000/api/websocket/kubernetes-shell?endpointId=1');
 	});
 });

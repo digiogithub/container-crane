@@ -84,6 +84,15 @@
 	onDestroy(cleanup);
 </script>
 
+<!-- Leaving the page (including into the back/forward cache) ends the session, so the
+     server can release what it holds (a kubectl shell pod, an exec). -->
+<svelte:window
+	onpagehide={() => {
+		if (socket) phase = 'closed';
+		cleanup();
+	}}
+/>
+
 <div class="console">
 	<div class="bar">
 		<span class="muted" role="status">

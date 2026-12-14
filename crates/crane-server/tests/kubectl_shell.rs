@@ -38,7 +38,8 @@ async fn shell(base: &str, auth: &str, env: i64, script: &str, done: &str) -> St
         }
     })
     .await;
-    let _ = ws.send(Message::Text("exit\n".into())).await;
+    // Close like a browser leaving the page (no `exit`): the pod must still go.
+    let _ = ws.close(None).await;
     assert!(out.contains(&marker), "no end marker; output: {out:?}");
     out
 }
@@ -56,6 +57,13 @@ async fn kubectl_shell_has_the_users_rights_only() {
     let state =
         AppState::from_parts(config, store, crane_store::crypto::SecretBox::new(&[5u8; 32]).unwrap()).await.unwrap();
     let client = crane_kube::cluster::from_kubeconfig(&kubeconfig).await.unwrap();
+    use k8s_openapi::api::core::v1::Pod;
+    let pods: kube::Api<Pod> = kube::Api::namespaced(client.clone(), "crane-shell");
+    let before: Vec<Option<String>> = pods
+        .list(&Default::default())
+        .await
+        .map(|l| l.items.into_iter().map(|p| p.metadata.name).collect())
+        .unwrap_or_default();
     let app = crane_server::api::router(state);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("127.0.0.1:{}", l.local_addr().unwrap().port());
@@ -120,9 +128,8 @@ async fn kubectl_shell_has_the_users_rights_only() {
     let lp = kube::api::ListParams::default().labels(&format!("crane.dev/shell-user={uid}"));
     assert!(rbs.list(&lp).await.unwrap().items.is_empty(), "bindings of a user without access remain");
 
-    // Pods are deleted when sessions end.
-    use k8s_openapi::api::core::v1::Pod;
-    let pods: kube::Api<Pod> = kube::Api::namespaced(client.clone(), "crane-shell");
+    // Pods are deleted when sessions end (pods of other servers on the cluster are
+    // ignored).
     let mut left = usize::MAX;
     for _ in 0..30 {
         left = pods
@@ -131,7 +138,7 @@ async fn kubectl_shell_has_the_users_rights_only() {
             .unwrap()
             .items
             .iter()
-            .filter(|p| p.metadata.deletion_timestamp.is_none())
+            .filter(|p| p.metadata.deletion_timestamp.is_none() && !before.contains(&p.metadata.name))
             .count();
         if left == 0 {
             break;
