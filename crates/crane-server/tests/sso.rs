@@ -20,7 +20,8 @@ async fn mock_github(user: Arc<Mutex<(u64, Value)>>) -> String {
     let app = axum::Router::new()
         .route("/token", post(|| async { axum::Json(json!({"access_token": "tok", "token_type": "bearer"})) }))
         .route("/user", get(move || async move { axum::Json(json!({"id": u1.lock().unwrap().0})) }))
-        .route("/user/emails", get(move || async move { axum::Json(u2.lock().unwrap().1.clone()) }));
+        .route("/user/emails", get(move || async move { axum::Json(u2.lock().unwrap().1.clone()) }))
+        .route("/user/orgs", get(|| async { axum::Json(json!([{"login": "Acme"}])) }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -157,4 +158,97 @@ async fn allow_list_admin_api_requires_admin() {
     let res =
         s.router.clone().oneshot(Request::get("/api/crane/sso/identities").body(Body::empty()).unwrap()).await.unwrap();
     assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+}
+
+async fn admin_call(s: &Setup, method: &str, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let admin = match s.state.store().user_by_username("root").await {
+        Ok(u) => u.user,
+        Err(_) => s
+            .state
+            .store()
+            .create_user(NewUser { id: None, username: "root".into(), password_hash: None, role: GlobalRole::Admin })
+            .await
+            .unwrap(),
+    };
+    let jwt = s.state.issue_session(&admin).await.unwrap();
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Authorization", format!("Bearer {jwt}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body.map(|b| b.to_string()).unwrap_or_default()))
+        .unwrap();
+    let res = s.router.clone().oneshot(req).await.unwrap();
+    let st = res.status();
+    let bytes = http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes();
+    (st, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn domain_rule_creates_a_request_an_admin_approves() {
+    let s = setup().await;
+    let (st, v) = admin_call(
+        &s,
+        "POST",
+        "/api/crane/sso/domain-rules",
+        Some(json!({"provider": "github", "domain": "corp.com"})),
+    )
+    .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let rule = v["id"].as_i64().unwrap();
+    // Disabled by default: nothing happens.
+    assert_eq!(sso_round_trip(&s).await.1, "/login?error=sso_denied");
+    let bad = json!({"provider": "google", "org": "acme"});
+    assert_eq!(
+        admin_call(&s, "PUT", &format!("/api/crane/sso/domain-rules/{rule}"), Some(bad)).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, team) = admin_call(&s, "POST", "/api/teams", Some(json!({"Name": "corp"}))).await;
+    let on = json!({"provider": "github", "domain": "corp.com", "enabled": true, "team_id": team["Id"]});
+    assert_eq!(admin_call(&s, "PUT", &format!("/api/crane/sso/domain-rules/{rule}"), Some(on)).await.0, StatusCode::OK);
+
+    let (_, location, cookies) = sso_round_trip(&s).await;
+    assert_eq!(location, "/login?error=sso_pending");
+    assert!(!cookies.iter().any(|c| c.starts_with("crane_session=")));
+    let users_before = s.state.store().users().await.unwrap().len();
+    let (_, pending) = admin_call(&s, "GET", "/api/crane/sso/pending", None).await;
+    assert_eq!(pending[0]["email"], "ana@corp.com", "{pending}");
+    let pid = pending[0]["id"].as_i64().unwrap();
+    assert_eq!(s.state.store().users().await.unwrap().len(), users_before, "nothing created before approval");
+
+    let (st, v) =
+        admin_call(&s, "POST", &format!("/api/crane/sso/pending/{pid}/approve"), Some(json!({"username": "ana"})))
+            .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    let (_, location, cookies) = sso_round_trip(&s).await;
+    assert_eq!(location, "/");
+    assert!(cookies.iter().any(|c| c.starts_with("crane_session=")));
+    let uid = v["user_id"].as_i64().unwrap();
+    assert_eq!(s.state.store().teams_of(uid).await.unwrap(), [team["Id"].as_i64().unwrap()]);
+    // The approved account is pinned to this GitHub user.
+    s.user.lock().unwrap().0 = 99;
+    assert_eq!(sso_round_trip(&s).await.1, "/login?error=sso_failed");
+}
+
+#[tokio::test]
+async fn organisation_rule_asks_github_for_orgs() {
+    let s = setup().await;
+    s.user.lock().unwrap().1 = json!([{"email": "ana@home.net", "verified": true, "primary": true}]);
+    let rule = json!({"provider": "github", "org": "acme", "enabled": true});
+    assert_eq!(admin_call(&s, "POST", "/api/crane/sso/domain-rules", Some(rule)).await.0, StatusCode::CREATED);
+    let res = s
+        .router
+        .clone()
+        .oneshot(Request::get("/api/auth/oauth/github/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(res.headers()[header::LOCATION].to_str().unwrap().contains("read%3Aorg"));
+    assert_eq!(sso_round_trip(&s).await.1, "/login?error=sso_pending");
+    let (_, pending) = admin_call(&s, "GET", "/api/crane/sso/pending", None).await;
+    let pid = pending[0]["id"].as_i64().unwrap();
+    assert_eq!(
+        admin_call(&s, "DELETE", &format!("/api/crane/sso/pending/{pid}"), None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(admin_call(&s, "GET", "/api/crane/sso/pending", None).await.1, json!([]));
 }

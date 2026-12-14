@@ -36,7 +36,7 @@ pub use helm::HelmRepository;
 pub use namespaces::NamespaceAccess;
 pub use registries::{NewRegistry, RegistryAccess, RegistryRecord};
 pub use snapshots::Snapshot;
-pub use sso::SsoIdentity;
+pub use sso::{SsoDomainRule, SsoIdentity, SsoPending};
 pub use stacks::{EnvVar, GitConfig, NewStack, StackRecord};
 pub use teams::{Membership, TeamRecord};
 pub use templates::{CustomTemplateRecord, NewCustomTemplate};

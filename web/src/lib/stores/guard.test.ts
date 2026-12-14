@@ -42,6 +42,7 @@ describe('helpers', () => {
 	it('explains SSO errors', () => {
 		expect(ssoErrorMessage(null)).toBeNull();
 		expect(ssoErrorMessage('sso_denied')).toMatch(/allow-list/);
+		expect(ssoErrorMessage('sso_pending')).toMatch(/approve/);
 		expect(ssoErrorMessage('sso_failed')).toMatch(/failed/);
 		expect(ssoErrorMessage('other')).toBeTruthy();
 	});

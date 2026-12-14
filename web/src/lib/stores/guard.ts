@@ -45,6 +45,8 @@ export function ssoErrorMessage(code: string | null): string | null {
 			return null;
 		case 'sso_denied':
 			return 'Your account is not authorised to sign in here. Ask an administrator to add your email to the single sign-on allow-list.';
+		case 'sso_pending':
+			return 'Your sign-in request was sent to the administrators. You can sign in once they approve it.';
 		case 'sso_failed':
 			return 'Single sign-on failed. Try again, or sign in with a username and password.';
 		default:

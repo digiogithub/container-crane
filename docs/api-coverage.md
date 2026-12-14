@@ -167,6 +167,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/POST/DELETE | `/api/crane/role-bindings[/{id}]` | admin | `docker_proxy.rs::rbac_limits_standard_users` |
 | POST | `/api/crane/teams` | admin | |
 | GET/POST/DELETE | `/api/crane/sso/identities[/{id}]` | admin allow-list | `sso.rs::*` |
+| GET/POST/PUT/DELETE | `/api/crane/sso/domain-rules[/{id}]` | admin; `{provider, domain | org (GitHub), team_id, enabled}`, disabled by default (ADR 0006) | `sso.rs::domain_rule_creates_a_request_an_admin_approves` |
+| GET/DELETE | `/api/crane/sso/pending[/{id}]`, POST `/api/crane/sso/pending/{id}/approve` | admin; sign-ins that matched a rule; approve creates the user (no password, subject pinned, rule's team), reject deletes the request | `sso.rs::domain_rule_creates_a_request_an_admin_approves`, `sso.rs::organisation_rule_asks_github_for_orgs` |
 | GET | `/api/crane/auth/providers` | public | `sso.rs::*` |
 | GET | `/api/crane/activity?before=&limit=&user=&environmentId=&since=&until=&search=` | admin; newest first, `limit` ≤ 1000 | `http.rs::mutations_are_recorded_in_the_activity_log`, `http.rs::logs_filter_and_export_as_csv` |
 | GET | `/api/crane/activity/export` | admin; same filters, CSV (RFC 3339 times, formula-safe fields), up to 200k rows | `http.rs::logs_filter_and_export_as_csv` |

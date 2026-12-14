@@ -144,9 +144,9 @@ DaemonSet); compose file for standalone Docker.
 
 ## 11. Open questions (decisions taken provisionally; see the Phase 1 summary)
 
-1. SSO domain/org rule behaviour when no allow-list entry matches: pending account with no
-   access awaiting approval (recommended) vs. auto-create with no access vs. no domain
-   rules at all.
+1. SSO domain/org rule behaviour when no allow-list entry matches: decided 2026-12-14 on
+   the recommendation (a pending request; the account is created only on an
+   administrator's approval, with no environment access), see ADR 0006.
 2. Terminal default engine: xterm.js now, ghostty-web behind a flag (recommended) vs.
    ghostty-web default now.
 3. Name/brand in UI and image (`container-crane`, `ghcr.io/<org>/container-crane`?) and

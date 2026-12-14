@@ -79,6 +79,143 @@ impl Store {
     }
 }
 
+/// A stored domain or organisation rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoDomainRule {
+    pub id: i64,
+    pub provider: String,
+    pub domain: Option<String>,
+    pub org: Option<String>,
+    /// Team the approved user joins.
+    pub team_id: Option<i64>,
+    pub enabled: bool,
+}
+
+/// A sign-in waiting for approval.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SsoPending {
+    pub id: i64,
+    pub email_normalized: String,
+    pub provider: String,
+    pub subject: String,
+    pub rule_id: i64,
+    pub requested_at: i64,
+    pub last_seen: i64,
+}
+
+type RuleRow = (i64, String, Option<String>, Option<String>, Option<i64>, bool);
+type PendingRow = (i64, String, String, String, i64, i64, i64);
+
+fn rule_row((id, provider, domain, org, team_id, enabled): RuleRow) -> SsoDomainRule {
+    SsoDomainRule { id, provider, domain, org, team_id, enabled }
+}
+
+fn pending_row((id, email_normalized, provider, subject, rule_id, requested_at, last_seen): PendingRow) -> SsoPending {
+    SsoPending { id, email_normalized, provider, subject, rule_id, requested_at, last_seen }
+}
+
+impl Store {
+    pub async fn sso_domain_rules(&self) -> Result<Vec<SsoDomainRule>> {
+        let rows: Vec<RuleRow> =
+            sqlx::query_as("SELECT id, provider, domain, org, team_id, enabled FROM sso_domain_rules ORDER BY id")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(rule_row).collect())
+    }
+
+    pub async fn sso_domain_rule(&self, id: i64) -> Result<SsoDomainRule> {
+        let row: Option<RuleRow> =
+            sqlx::query_as("SELECT id, provider, domain, org, team_id, enabled FROM sso_domain_rules WHERE id = ?")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(rule_row).ok_or(StoreError::NotFound)
+    }
+
+    /// Creates (`r.id == 0`) or replaces a rule.
+    pub async fn put_sso_domain_rule(&self, r: &SsoDomainRule) -> Result<SsoDomainRule> {
+        let row: RuleRow = if r.id == 0 {
+            sqlx::query_as(
+                "INSERT INTO sso_domain_rules (provider, domain, org, team_id, enabled) VALUES (?, ?, ?, ?, ?) \
+                 RETURNING id, provider, domain, org, team_id, enabled",
+            )
+            .bind(&r.provider)
+            .bind(&r.domain)
+            .bind(&r.org)
+            .bind(r.team_id)
+            .bind(r.enabled)
+            .fetch_one(&self.pool)
+            .await?
+        } else {
+            sqlx::query_as(
+                "UPDATE sso_domain_rules SET provider = ?, domain = ?, org = ?, team_id = ?, enabled = ? WHERE id = ? \
+                 RETURNING id, provider, domain, org, team_id, enabled",
+            )
+            .bind(&r.provider)
+            .bind(&r.domain)
+            .bind(&r.org)
+            .bind(r.team_id)
+            .bind(r.enabled)
+            .bind(r.id)
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(StoreError::NotFound)?
+        };
+        Ok(rule_row(row))
+    }
+
+    pub async fn delete_sso_domain_rule(&self, id: i64) -> Result<()> {
+        let r = sqlx::query("DELETE FROM sso_domain_rules WHERE id = ?").bind(id).execute(&self.pool).await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
+    /// Records (or refreshes) a pending request for a provider subject.
+    pub async fn upsert_sso_pending(&self, email: &str, provider: &str, subject: &str, rule_id: i64) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO sso_pending (email_normalized, provider, subject, rule_id) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (provider, subject) DO UPDATE SET email_normalized = excluded.email_normalized, \
+             rule_id = excluded.rule_id, last_seen = unixepoch()",
+        )
+        .bind(email)
+        .bind(provider)
+        .bind(subject)
+        .bind(rule_id)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn sso_pending(&self) -> Result<Vec<SsoPending>> {
+        let rows: Vec<PendingRow> = sqlx::query_as(
+            "SELECT id, email_normalized, provider, subject, rule_id, requested_at, last_seen FROM sso_pending ORDER BY id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(pending_row).collect())
+    }
+
+    pub async fn sso_pending_one(&self, id: i64) -> Result<SsoPending> {
+        let row: Option<PendingRow> = sqlx::query_as(
+            "SELECT id, email_normalized, provider, subject, rule_id, requested_at, last_seen FROM sso_pending WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(pending_row).ok_or(StoreError::NotFound)
+    }
+
+    pub async fn delete_sso_pending(&self, id: i64) -> Result<()> {
+        let r = sqlx::query("DELETE FROM sso_pending WHERE id = ?").bind(id).execute(&self.pool).await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +242,27 @@ mod tests {
         assert_eq!(s.sso_identities().await.unwrap().len(), 1);
         s.delete_user(u.id).await.unwrap();
         assert!(s.sso_identities().await.unwrap().is_empty(), "cascade on user delete");
+    }
+
+    #[tokio::test]
+    async fn domain_rules_and_pending_requests() {
+        let s = Store::in_memory().await.unwrap();
+        let r = s
+            .put_sso_domain_rule(&SsoDomainRule {
+                id: 0,
+                provider: "google".into(),
+                domain: Some("example.com".into()),
+                org: None,
+                team_id: None,
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        s.upsert_sso_pending("ana@example.com", "google", "sub-1", r.id).await.unwrap();
+        s.upsert_sso_pending("ana2@example.com", "google", "sub-1", r.id).await.unwrap();
+        let p = s.sso_pending().await.unwrap();
+        assert_eq!((p.len(), p[0].email_normalized.as_str()), (1, "ana2@example.com"));
+        s.delete_sso_domain_rule(r.id).await.unwrap();
+        assert!(s.sso_pending().await.unwrap().is_empty(), "requests go with their rule");
     }
 }

@@ -102,6 +102,10 @@ pub struct LoginState {
     pub verifier: String,
     pub nonce: String,
     pub expires: u64,
+    /// GitHub: `read:org` was requested, so the identity lists the user's organisations
+    /// (only when an enabled organisation rule exists).
+    #[serde(default)]
+    pub orgs: bool,
 }
 
 impl LoginState {
@@ -112,6 +116,7 @@ impl LoginState {
             verifier: crate::random_token(),
             nonce: crate::random_token(),
             expires: now + 600,
+            orgs: false,
         }
     }
 }
@@ -135,7 +140,8 @@ impl Provider {
                 .append_pair("code_challenge_method", "S256");
             match self.kind {
                 ProviderKind::GitHub => {
-                    q.append_pair("scope", "read:user user:email").append_pair("allow_signup", "false");
+                    let scope = if s.orgs { "read:user user:email read:org" } else { "read:user user:email" };
+                    q.append_pair("scope", scope).append_pair("allow_signup", "false");
                 }
                 ProviderKind::Google => {
                     q.append_pair("scope", "openid email")
@@ -179,7 +185,7 @@ impl Provider {
         match self.kind {
             ProviderKind::GitHub => {
                 let access = tok.access_token.ok_or(OAuthError::Provider("no access token".into()))?;
-                self.github_identity(http, &access).await
+                self.github_identity(http, &access, s.orgs).await
             }
             ProviderKind::Google => {
                 let id_token = tok.id_token.ok_or(OAuthError::Provider("no id_token".into()))?;
@@ -195,7 +201,12 @@ impl Provider {
         }
     }
 
-    async fn github_identity(&self, http: &reqwest::Client, access: &str) -> Result<ProviderIdentity, OAuthError> {
+    async fn github_identity(
+        &self,
+        http: &reqwest::Client,
+        access: &str,
+        orgs: bool,
+    ) -> Result<ProviderIdentity, OAuthError> {
         let api = &self.endpoints.api_or_issuer;
         let get = |path: &str| {
             http.get(format!("{api}{path}"))
@@ -205,7 +216,12 @@ impl Provider {
         };
         let user: GitHubUser = get("/user").send().await?.error_for_status()?.json().await?;
         let emails: Vec<GitHubEmail> = get("/user/emails").send().await?.error_for_status()?.json().await?;
-        Ok(github_identity_from(user, emails))
+        let mut id = github_identity_from(user, emails);
+        if orgs {
+            let list: Vec<GitHubOrg> = get("/user/orgs?per_page=100").send().await?.error_for_status()?.json().await?;
+            id.orgs = list.into_iter().map(|o| o.login.to_lowercase()).collect();
+        }
+        Ok(id)
     }
 }
 
@@ -222,6 +238,11 @@ struct GitHubUser {
 }
 
 #[derive(Debug, Deserialize)]
+struct GitHubOrg {
+    login: String,
+}
+
+#[derive(Debug, Deserialize)]
 struct GitHubEmail {
     email: String,
     verified: bool,
@@ -235,6 +256,7 @@ fn github_identity_from(user: GitHubUser, mut emails: Vec<GitHubEmail>) -> Provi
         provider: "github".into(),
         subject: user.id.to_string(),
         verified_emails: emails.into_iter().filter(|e| e.verified).map(|e| e.email).collect(),
+        orgs: vec![],
     }
 }
 
@@ -297,7 +319,7 @@ pub fn google_identity(
         (Some(e), true) => vec![e],
         _ => vec![],
     };
-    Ok(ProviderIdentity { provider: "google".into(), subject: c.sub, verified_emails })
+    Ok(ProviderIdentity { provider: "google".into(), subject: c.sub, verified_emails, orgs: vec![] })
 }
 
 #[cfg(test)]

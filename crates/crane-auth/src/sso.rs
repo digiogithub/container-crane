@@ -14,6 +14,38 @@ pub struct ProviderIdentity {
     pub subject: String,
     /// Verified emails only; unverified ones must be filtered out by the provider adapter.
     pub verified_emails: Vec<String>,
+    /// GitHub organisations (lowercase logins), when they were requested.
+    pub orgs: Vec<String>,
+}
+
+/// An explicit domain or organisation rule (ADR 0006): an email with no allow-list
+/// entry that matches an enabled rule becomes a pending request an administrator must
+/// approve. A rule never grants access by itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomainRule {
+    pub id: i64,
+    pub provider: String,
+    /// Email domain (lowercase, no `@`).
+    pub domain: Option<String>,
+    /// GitHub organisation login (lowercase).
+    pub org: Option<String>,
+    pub enabled: bool,
+}
+
+/// The first enabled rule of the identity's provider that matches, and the email it
+/// matched (for an organisation rule: the first verified email).
+pub fn match_rule<'a>(identity: &ProviderIdentity, rules: &'a [DomainRule]) -> Option<(&'a DomainRule, String)> {
+    let emails: Vec<String> = identity.verified_emails.iter().map(|e| normalize_email(e)).collect();
+    rules.iter().filter(|r| r.enabled && r.provider == identity.provider).find_map(|r| {
+        if let Some(d) = &r.domain {
+            let d = d.trim_start_matches('@').to_lowercase();
+            emails.iter().find(|e| e.rsplit_once('@').is_some_and(|(_, dom)| dom == d)).map(|e| (r, e.clone()))
+        } else if let Some(o) = &r.org {
+            (identity.orgs.contains(&o.to_lowercase()) && !emails.is_empty()).then(|| (r, emails[0].clone()))
+        } else {
+            None
+        }
+    })
 }
 
 /// An allow-list entry as stored.
@@ -75,6 +107,7 @@ mod tests {
             provider: provider.into(),
             subject: subject.into(),
             verified_emails: emails.iter().map(|s| s.to_string()).collect(),
+            orgs: vec![],
         }
     }
 
@@ -126,5 +159,28 @@ mod tests {
         let e = [entry("ana@example.com", None, 1, None)];
         assert_eq!(decide(&id("google", "1", &["ana+x@example.com"]), &e), SsoDecision::Unknown);
         assert_eq!(decide(&id("google", "1", &["a.na@example.com"]), &e), SsoDecision::Unknown);
+    }
+
+    #[test]
+    fn domain_and_org_rules() {
+        let rule = |id, provider: &str, domain: Option<&str>, org: Option<&str>, enabled| DomainRule {
+            id,
+            provider: provider.into(),
+            domain: domain.map(Into::into),
+            org: org.map(Into::into),
+            enabled,
+        };
+        let rules = [
+            rule(1, "google", Some("example.com"), None, false),
+            rule(2, "google", Some("@Example.com"), None, true),
+            rule(3, "github", None, Some("Acme"), true),
+        ];
+        let g = id("google", "s", &["Ana@EXAMPLE.com"]);
+        assert_eq!(match_rule(&g, &rules).map(|(r, e)| (r.id, e)), Some((2, "ana@example.com".into())));
+        assert!(match_rule(&id("google", "s", &["ana@example.org"]), &rules).is_none());
+        assert!(match_rule(&id("github", "s", &["ana@example.com"]), &rules).is_none(), "provider must match");
+        let mut gh = id("github", "7", &["ana@home.net"]);
+        gh.orgs = vec!["acme".into()];
+        assert_eq!(match_rule(&gh, &rules).map(|(r, e)| (r.id, e)), Some((3, "ana@home.net".into())));
     }
 }

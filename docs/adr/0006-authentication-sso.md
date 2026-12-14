@@ -59,11 +59,15 @@ are rejected and **never auto-provisioned**. Existing tooling authenticates with
   (`sub` / GitHub user id); later logins must match that subject (protects against an
   email being re-assigned at the provider).
 - Domain / org rules live in a **separate table** (`sso_domain_rules`), disabled by
-  default, each rule explicit (provider, domain or GitHub org, target team, role).
-  Behaviour when such a rule matches an email with no allow-list entry: see open
-  question in `docs/architecture.md` (recommendation: create a pending account with
-  **no environment access** that an administrator must approve; never grant access
-  automatically).
+  default, each rule explicit (provider, email domain or GitHub organisation, team the
+  approved user joins). Amended 2026-12-14 (CRANE-US-0054): when an enabled rule
+  matches a sign-in with no allow-list entry, the attempt is **rejected** and recorded
+  as a pending request (`sso_pending`: email, provider, subject, rule); **nothing is
+  created**. An administrator approves it (`POST /api/crane/sso/pending/{id}/approve`),
+  which creates a standard user without a password, an allow-list entry pinned to that
+  provider subject, and the rule's team membership; the user still has no environment
+  access until one is granted. Rejecting deletes the request. GitHub is asked for the
+  `read:org` scope only while an enabled organisation rule exists.
 - SSO users may have no local password; admins can disable local login entirely except
   for a break-glass admin.
 
