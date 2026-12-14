@@ -145,7 +145,7 @@ struct PingPayload {
 }
 
 /// The registry API base for a registry host (`docker.io` lives elsewhere).
-fn api_base(url: &str) -> String {
+pub(crate) fn api_base(url: &str) -> String {
     let url = url.trim().trim_end_matches('/');
     let (scheme, host) = match url.split_once("://") {
         Some((s, h)) => (s, h),
@@ -157,7 +157,7 @@ fn api_base(url: &str) -> String {
 }
 
 /// `key="value"` parameters of a `WWW-Authenticate` challenge.
-fn challenge_params(h: &str) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn challenge_params(h: &str) -> std::collections::BTreeMap<String, String> {
     let mut out = std::collections::BTreeMap::new();
     let rest = h.split_once(' ').map(|(_, r)| r).unwrap_or_default();
     let mut s = rest;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { registryForm, registryPayload, registryProblem, registryTypeLabel } from './registries';
+import { imageReference, registryForm, registryPayload, registryProblem, registryTypeLabel, sortTags } from './registries';
 
 describe('registry helpers', () => {
 	it('labels types', () => {
@@ -63,5 +63,16 @@ describe('registry helpers', () => {
 			username: 'me',
 			password: ''
 		});
+	});
+});
+
+describe('registry browsing helpers', () => {
+	it('sorts tags with latest and the newest versions first', () => {
+		expect(sortTags(['edge', 'v1.9', 'latest', 'v1.10', 'alpine', '2'])).toEqual(['latest', 'v1.10', 'v1.9', '2', 'alpine', 'edge']);
+	});
+	it('builds pull references', () => {
+		expect(imageReference('http://127.0.0.1:5000/', 'tools/alpine', '3')).toBe('127.0.0.1:5000/tools/alpine:3');
+		expect(imageReference('docker.io', 'library/nginx', 'latest')).toBe('nginx:latest');
+		expect(imageReference('ghcr.io', 'org/app', 'sha256:abc')).toBe('ghcr.io/org/app@sha256:abc');
 	});
 });

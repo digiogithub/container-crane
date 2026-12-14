@@ -2,6 +2,9 @@
 import { http, request, send, type RequestOptions } from './client';
 import type {
 	ActivityEntry,
+	RegistryCatalog,
+	RegistryManifest,
+	RegistryTags,
 	S3FreshRestore,
 	McpGrantKind,
 	McpWriteAccess,
@@ -186,7 +189,15 @@ export const registries = {
 	get: (id: number) => http.get<Registry>(`/api/registries/${id}`),
 	create: (body: RegistryPayload) => http.post<Registry>('/api/registries', body),
 	update: (id: number, body: Partial<RegistryPayload>) => http.put<Registry>(`/api/registries/${id}`, body),
-	remove: (id: number) => http.delete(`/api/registries/${id}`)
+	remove: (id: number) => http.delete(`/api/registries/${id}`),
+	/** Browsing (administrators). */
+	catalog: (id: number, last?: string) =>
+		http.get<RegistryCatalog>(`/api/crane/registries/${id}/catalog`, { query: last ? { n: 100, last } : { n: 100 }, quiet: true }),
+	tags: (id: number, repository: string) => http.get<RegistryTags>(`/api/crane/registries/${id}/tags`, { query: { repository }, quiet: true }),
+	manifest: (id: number, repository: string, reference: string) =>
+		http.get<RegistryManifest>(`/api/crane/registries/${id}/manifest`, { query: { repository, reference }, quiet: true }),
+	deleteManifest: (id: number, repository: string, reference: string) =>
+		http.delete(`/api/crane/registries/${id}/manifest`, { query: { repository, reference } })
 };
 
 export const roleBindings = {

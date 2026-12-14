@@ -467,3 +467,39 @@ export interface S3FreshRestore {
 	secretAccessKey: string;
 	pathStyle: boolean;
 }
+
+/** `GET /api/crane/registries/{id}/catalog`: one page of repositories. */
+export interface RegistryCatalog {
+	repositories: string[];
+	/** Pass back as `last` for the next page. */
+	next?: string;
+}
+
+/** `GET /api/crane/registries/{id}/tags`. */
+export interface RegistryTags {
+	repository: string;
+	tags: string[];
+	truncated: boolean;
+}
+
+export interface RegistryPlatform {
+	os: string;
+	architecture: string;
+	variant?: string;
+	digest: string;
+	size: number;
+}
+
+/** `GET /api/crane/registries/{id}/manifest`. */
+export interface RegistryManifest {
+	digest: string;
+	mediaType: string;
+	kind: 'index' | 'image';
+	size: number;
+	platforms: RegistryPlatform[];
+	created?: string;
+	os?: string;
+	architecture?: string;
+	layers: number;
+	layersSize: number;
+}

@@ -213,7 +213,10 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/PUT/DELETE | `/api/registries/{id}` | ✅ | empty password on update keeps the stored one | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | — | pull credentials | ✅ | `images/create` gets `X-Registry-Auth` by image host, or from an upstream `{"registryId": N}` reference; compose gets a temporary `config.json` | `stacks.rs::private_registry_pulls_and_compose_deploys` (ignored, local registry) |
 | — | build credentials | ✅ | `POST /build` through the Docker proxy streams the context and gets `X-Registry-Config` with the stored credentials (unless the client sent one) | `docker_proxy.rs::registries_crud_and_pull_credentials` |
-| * | ECR token exchange, registry browsing | ⬜ M2/M3 | | |
+| GET | `/api/crane/registries/{id}/catalog?last=&n=` | ✅ | native; administrators; one page of `/v2/_catalog` → `{repositories, next}` (`next` from the `Link` header); registries that do not list (Docker Hub) → 409, open by name | `registry_browse.rs::browse_tags_manifests_and_delete` |
+| GET | `/api/crane/registries/{id}/tags?repository=` | ✅ | native; administrators; follows `Link` pages (up to 20 × 1000) → `{repository, tags, truncated}` | `registry_browse.rs::browse_tags_manifests_and_delete` |
+| GET/DELETE | `/api/crane/registries/{id}/manifest?repository=&reference=` | ✅ | native; administrators; GET: digest, media type, `index` platforms (attestations skipped) or `image` created/platform/layers from the config blob; DELETE resolves the tag's digest and deletes the manifest (every tag sharing it goes); 409 when the registry refuses deletes. Basic and Bearer challenges answered per scope with the stored credentials | `registry_browse.rs::browse_tags_manifests_and_delete` |
+| * | ECR token exchange | ⬜ M4 | | |
 
 ## Data import (not an endpoint)
 

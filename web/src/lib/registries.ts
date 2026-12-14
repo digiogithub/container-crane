@@ -70,3 +70,27 @@ export function registryPayload(f: RegistryForm): RegistryPayload {
 	}
 	return body;
 }
+
+/**
+ * Tags newest-looking first: `latest` on top, then versions in descending natural order
+ * (`v1.10` after `v1.9`), then the rest alphabetically.
+ */
+export function sortTags(tags: string[]): string[] {
+	const collator = new Intl.Collator('en', { numeric: true, sensitivity: 'base' });
+	const versionish = (t: string) => /^v?\d/.test(t);
+	return [...tags].sort((a, b) => {
+		if (a === 'latest' || b === 'latest') return a === 'latest' ? (b === 'latest' ? 0 : -1) : 1;
+		const va = versionish(a);
+		const vb = versionish(b);
+		if (va !== vb) return va ? -1 : 1;
+		return va ? collator.compare(b, a) : collator.compare(a, b);
+	});
+}
+
+/** Image reference to pull `repository:tag` from a registry address (`docker.io` drops the host). */
+export function imageReference(registryUrl: string, repository: string, tag: string): string {
+	const host = registryUrl.trim().replace(/^[a-z]+:\/\//i, '').replace(/\/+$/, '').split('/')[0] ?? '';
+	const prefix = host === '' || host === 'docker.io' || host === 'index.docker.io' ? '' : `${host}/`;
+	const repo = prefix === '' ? repository.replace(/^library\//, '') : repository;
+	return tag.startsWith('sha256:') ? `${prefix}${repo}@${tag}` : `${prefix}${repo}:${tag}`;
+}

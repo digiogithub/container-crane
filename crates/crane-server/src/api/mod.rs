@@ -19,6 +19,7 @@ pub(crate) mod ldap;
 pub(crate) mod mcp_access;
 mod ownership;
 mod registries;
+mod registry_browse;
 mod security;
 mod ssl;
 mod sso;
@@ -57,6 +58,12 @@ fn api_router(state: AppState) -> Router {
         .route("/api/resource_controls", post(ownership::create_control))
         .route("/api/resource_controls/{id}", put(ownership::update_control).delete(ownership::delete_control))
         .route("/api/registries/{id}", get(registries::get).put(registries::update).delete(registries::delete))
+        .route("/api/crane/registries/{id}/catalog", get(registry_browse::catalog))
+        .route("/api/crane/registries/{id}/tags", get(registry_browse::tags))
+        .route(
+            "/api/crane/registries/{id}/manifest",
+            get(registry_browse::manifest).delete(registry_browse::delete_manifest),
+        )
         .route("/api/settings/public", get(system::public_settings))
         .route("/api/settings", get(system::settings).put(system::update_settings))
         .route("/api/ldap/check", post(ldap::check))

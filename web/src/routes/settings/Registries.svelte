@@ -72,6 +72,7 @@
 						<td class="mono">{r.URL}</td>
 						<td>{r.Authentication ? r.Username || 'yes' : 'anonymous'}</td>
 						<td class="btn-row">
+							<a class="btn small" href={`/registries/browse?id=${r.Id}`}>Browse</a>
 							<button class="btn small" type="button" onclick={() => edit(r)}>Edit</button>
 							<button class="btn small" type="button" onclick={() => remove(r)}>Delete</button>
 						</td>

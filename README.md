@@ -14,8 +14,8 @@ data compatibility to replace an existing Portainer installation in place.
 > - Environments: Docker socket/TCP/TLS, existing standard agents (Docker and
 >   Kubernetes), Kubernetes in-cluster/kubeconfig; Docker and Kubernetes API proxies; per-user kubeconfig.
 > - Container exec/attach and pod exec over websocket; compose and manifest stacks
->   from the editor or from git (webhooks, auto-update); registries with pull
->   credentials; node cordon/drain; snapshots; activity log.
+>   from the editor or from git (webhooks, auto-update; file stacks get webhooks too); registries with pull
+>   credentials and browsing (repositories, tags, manifests, tag deletion); node cordon/drain; snapshots; activity log.
 > - Import of an existing `portainer.db`/`.edb` on first start; HTTPS on 9443.
 > - Web UI (PWA) for all of the above; the kubectl shell is API-only for now.
 > - Kubernetes application form (Deployment/StatefulSet/DaemonSet with Service, Ingress,
