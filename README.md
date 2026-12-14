@@ -17,7 +17,7 @@ data compatibility to replace an existing Portainer installation in place.
 >   from the editor or from git (webhooks, auto-update; file stacks get webhooks too); registries with pull
 >   credentials and browsing (repositories, tags, manifests, tag deletion); node cordon/drain; snapshots; activity log.
 > - Import of an existing `portainer.db`/`.edb` on first start; HTTPS on 9443.
-> - Web UI (PWA) for all of the above; the kubectl shell is API-only for now.
+> - Web UI (PWA) for all of the above.
 > - Kubernetes application form (Deployment/StatefulSet/DaemonSet with Service, Ingress,
 >   env, volumes, resources, probes) and YAML editing, both validated with a server dry run
 >   and previewed as a live-vs-new diff computed in a WebAssembly worker; cluster settings
@@ -25,7 +25,10 @@ data compatibility to replace an existing Portainer installation in place.
 > - Web kubectl shell (per-user pod and ServiceAccount) and import from a running
 >   instance through its API.
 >
-> Not yet: Swarm, Edge agents, a web UI for Helm releases. See `docs/api-coverage.md` for the compatible API and `docs/roadmap.md`.
+> - Docker Swarm: services, tasks, configs, secrets and Swarm stacks; Helm repositories and
+>   releases (install, upgrade, rollback) in the UI.
+>
+> Not yet: Edge agents. See `docs/api-coverage.md` for the compatible API and `docs/roadmap.md`.
 
 ## Highlights (planned)
 
@@ -118,6 +121,7 @@ Other installs:
   --set server.enabled=false --set agent.enabled=true --set agent.secretName=<secret>`
   (the secret's `agentSecret` key is also given to the server as `AGENT_SECRET`), then
   add `<node-ip>:30778` as an agent environment.
+  `docs/agents.md` covers agents on several hosts and clusters.
 
 Development: `cd web && pnpm dev` serves the UI with `/api` proxied to
 `127.0.0.1:9000`. Checks run through Sluice gates (`fmt`, `clippy`, `test`,
@@ -162,6 +166,7 @@ Design: `docs/adr/0014-mcp-server.md`.
 - `docs/portainer-feature-analysis.md` — feature inventory and API surface
 - `docs/architecture.md` and `docs/adr/` — architecture and decisions
 - `docs/roadmap.md` — milestones
+- `docs/agents.md` — agents on remote hosts and clusters
 
 ## License
 
