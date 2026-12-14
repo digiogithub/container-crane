@@ -33,6 +33,8 @@
 	let vars = $state<StackEnvVar[]>([]);
 	let prune = $state(false);
 	let pull = $state(false);
+	/** Webhook switch of a stack stored as a file (git stacks keep it in their settings). */
+	let hookOn = $state<boolean | null>(null);
 	let busy = $state<string | null>(null);
 	let formError = $state<string | null>(null);
 	let containers = $state<ContainerSummary[]>([]);
@@ -45,6 +47,7 @@
 	// Git-backed stacks.
 	const git = $derived(isGitStack(stack));
 	const hook = $derived(stack?.AutoUpdate?.Webhook || stack?.Webhook || '');
+	const hookWanted = $derived(hookOn ?? !!hook);
 	let reference = $state('');
 	let settings = $state<GitForm | null>(null);
 	let settingsError = $state<string | null>(null);
@@ -109,9 +112,11 @@
 		const cleanVars = vars.filter((v) => v.name.trim() || v.value).map((v) => ({ name: v.name.trim(), value: v.value }));
 		if (kind !== 'kubernetes' && envProblems(cleanVars).length) return void (formError = envProblems(cleanVars)[0]!);
 		busy = 'update';
-		const r = await stackApi.update(stack.Id, stack.EndpointId, { StackFileContent: file, Env: cleanVars, Prune: prune, PullImage: pull });
+		const Webhook = kind === 'kubernetes' || hookWanted === !!hook ? undefined : hookWanted ? newWebhookId() : '';
+		const r = await stackApi.update(stack.Id, stack.EndpointId, { StackFileContent: file, Env: cleanVars, Prune: prune, PullImage: pull, Webhook });
 		busy = null;
 		if (!r.ok) return void (formError = r.error.text);
+		hookOn = null;
 		original = file;
 		if (r.data) stack = r.data;
 		vars = cleanVars;
@@ -371,8 +376,25 @@
 			{/if}
 			<div class="options">
 				<label class="inline"><input type="checkbox" bind:checked={prune} /> Prune ({kind === 'kubernetes' ? 'delete objects removed from the manifests' : 'remove services no longer in the file'})</label>
-				{#if kind !== 'kubernetes'}<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>{/if}
+				{#if kind !== 'kubernetes'}
+					<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>
+					<label class="inline"
+						><input type="checkbox" checked={hookWanted} onchange={(e) => (hookOn = e.currentTarget.checked)} /> Webhook (pull the images and redeploy when called)</label
+					>
+				{/if}
 			</div>
+			{#if kind !== 'kubernetes'}
+				{#if hook && hookWanted}
+					<p class="hookrow">
+						<code class="mono wrap">{webhookUrl(location.origin, hook)}</code>
+						<button class="btn small" type="button" onclick={copyWebhook}>Copy</button>
+					</p>
+				{:else if hookWanted}
+					<p class="hint">A webhook URL is created when you redeploy.</p>
+				{:else if hook}
+					<p class="hint">Redeploying disables the current webhook URL.</p>
+				{/if}
+			{/if}
 			{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
 			<div class="btn-row">
 				<button class="btn primary" type="button" disabled={!!busy || isSettling(stack)} onclick={redeploy}>{busy === 'update' ? 'Deploying…' : dirty ? 'Update and redeploy' : 'Redeploy'}</button>

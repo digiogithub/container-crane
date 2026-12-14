@@ -141,10 +141,12 @@ async fn compose_lifecycle_against_local_docker() {
         .req(
             reqwest::Method::POST,
             &format!("/api/stacks?type=2&method=string&endpointId={env}"),
-            Some(json!({"name": name, "stackFileContent": file, "env": [{"name": "GREETING", "value": "hola"}]})),
+            Some(json!({"name": name, "stackFileContent": file, "env": [{"name": "GREETING", "value": "hola"}],
+                "Webhook": HOOK.to_uppercase()})),
         )
         .await;
     assert_eq!(st, 200, "{created}");
+    assert_eq!(created["Webhook"], HOOK);
     let id = created["Id"].as_i64().unwrap();
     s.wait_status(id, 1).await;
 
@@ -192,10 +194,27 @@ async fn compose_lifecycle_against_local_docker() {
         s.req(reqwest::Method::GET, &format!("/api/endpoints/{env}/docker/containers/{cid}/json"), None).await;
     assert!(inspect["Config"]["Env"].as_array().unwrap().iter().any(|e| e == "GREETING=adios"), "{inspect}");
 
+    // The stack webhook (no credentials) re-pulls and redeploys the stored file.
+    let hook = |h: &str| s.http.post(format!("{}/api/stacks/webhooks/{h}", s.base)).send();
+    assert_eq!(hook(HOOK).await.unwrap().status().as_u16(), 202);
+    s.wait_status(id, 1).await;
+    assert_eq!(containers(false).await.as_array().unwrap().len(), 1);
+    let (st, _) = s
+        .req(reqwest::Method::PUT, &format!("/api/stacks/{id}?endpointId={env}"), Some(json!({"Webhook": "nope"})))
+        .await;
+    assert_eq!(st, 400);
+    let (st, v) =
+        s.req(reqwest::Method::PUT, &format!("/api/stacks/{id}?endpointId={env}"), Some(json!({"Webhook": ""}))).await;
+    assert_eq!(st, 200, "{v}");
+    s.wait_status(id, 1).await;
+    assert_eq!(hook(HOOK).await.unwrap().status().as_u16(), 404);
+
     let (st, _) = s.req(reqwest::Method::DELETE, &format!("/api/stacks/{id}?endpointId={env}"), None).await;
     assert_eq!(st, 204);
     assert!(containers(true).await.as_array().unwrap().is_empty());
 }
+
+const HOOK: &str = "3f2b6c1e-8a4d-4c2e-9b7f-1d2e3f4a5b6c";
 
 fn urlencode(s: &str) -> String {
     s.bytes()

@@ -69,7 +69,7 @@ pub(crate) fn git_err(e: g::GitError) -> ApiError {
     }
 }
 
-fn valid_webhook(w: &str) -> bool {
+pub(crate) fn valid_webhook(w: &str) -> bool {
     uuid::Uuid::parse_str(w).is_ok()
 }
 
@@ -499,6 +499,9 @@ pub async fn webhook(State(state): State<AppState>, Path(hook): Path<String>) ->
         .stack_by_webhook(&hook.to_ascii_lowercase())
         .await
         .map_err(|_| ApiError::not_found("No stack for this webhook"))?;
+    if s.git.is_none() {
+        return super::file_webhook(state, s).await;
+    }
     let cfg = git_of(&s)?;
     let auth = deployer(&state, &s).await?;
     let env = state.store().environment(s.environment_id).await?;

@@ -52,6 +52,10 @@ pub struct StackCreateString {
     pub swarmid: Option<String>,
     #[serde(default)]
     pub namespace: Option<String>,
+    /// Compose and Swarm stacks: a UUID that redeploys the stack (re-pulling its images)
+    /// when `POST /api/stacks/webhooks/{uuid}` is called.
+    #[serde(default)]
+    pub webhook: Option<String>,
 }
 
 /// `POST /api/stacks/create/kubernetes/url` payload. Parse case-insensitively.
@@ -82,6 +86,10 @@ pub struct StackUpdate {
     pub pullimage: bool,
     #[serde(default)]
     pub repullimageandredeploy: bool,
+    /// Compose and Swarm stacks not deployed from git: sets (UUID) or clears (`""`) the
+    /// stack webhook; absent leaves it unchanged.
+    #[serde(default)]
+    pub webhook: Option<String>,
 }
 
 /// `AutoUpdate` settings of git stacks.

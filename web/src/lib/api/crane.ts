@@ -145,6 +145,8 @@ export interface StackUpdate {
 	Env: StackEnvVar[];
 	Prune: boolean;
 	PullImage: boolean;
+	/** Stacks not deployed from git: a UUID sets the webhook, `''` removes it, absent keeps it. */
+	Webhook?: string;
 }
 
 export const stacks = {

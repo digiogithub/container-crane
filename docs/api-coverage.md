@@ -174,7 +174,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/stacks/create/standalone/file` | ✅ | multipart `Name`, `Env` (JSON), `file` | `docker_proxy.rs::compose_stack_from_file_upload` |
 | POST | `/api/stacks/create/kubernetes/string`, `/api/stacks?type=3&method=string` | ✅ | server-side apply, prune on update | `kube_stacks.rs` (ignored, needs k3s) |
 | POST | `/api/stacks/create/kubernetes/url` | ✅ | `{StackName, Namespace, ManifestURL}`; http(s) only, 5 MiB cap, 30 s timeout, must parse as a manifest; `ComposeFormat: true` → 400; then as `create/kubernetes/string` | `kube_compat.rs::kubernetes_helpers_storage_and_policies` (ignored, k3s) |
-| * | stack file webhooks for non-git stacks | ⬜ M3 | swarm stacks and migrate are implemented (rows above) | |
+| POST | `/api/stacks/webhooks/{uuid}` (compose/Swarm stacks stored as a file) | ✅ | `Webhook` (UUID) on the create bodies and on `PUT /api/stacks/{id}` (`""` removes it); unauthenticated call → 202, pulls the images and redeploys the stored file with the permissions of the user who last deployed it (security settings re-checked); Kubernetes file stacks: not offered | `stacks.rs::compose_lifecycle_against_local_docker` (ignored, Docker) |
 
 ## Native API (`/api/crane/*`, not part of the compatible surface)
 

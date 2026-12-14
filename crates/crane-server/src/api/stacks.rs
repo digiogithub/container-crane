@@ -271,6 +271,7 @@ async fn create_compose(
     require(&state, &auth, &env, Permission::StackDeploy).await?;
     check_compose_stack(&state, &auth, &env, Some(&p.stackfilecontent)).await?;
     let swarm = check_swarm(&state, &env, kind, p.swarmid.as_deref()).await?;
+    let webhook = webhook_arg(p.webhook.as_deref())?;
     let name = if p.name.is_empty() { p.stackname.clone() } else { p.name.clone() };
     project_name(&name)
         .map_err(|_| ApiError::bad_request("Invalid stack name (lowercase letters, digits, - and _)"))?;
@@ -297,6 +298,13 @@ async fn create_compose(
         let _ = state.store().delete_stack(rec.id).await;
         return Err(e);
     }
+    if let Some(w) = &webhook
+        && let Err(e) = state.store().set_stack_git(rec.id, None, Some(w)).await
+    {
+        let _ = state.store().delete_stack(rec.id).await;
+        return Err(e.into());
+    }
+    let rec = state.store().stack(rec.id).await?;
     state.try_lock_stack(rec.id);
     let out = dto(&state, &rec);
     spawn_operation(state, rec, env, Action::Up { pull: false }, status::ACTIVE);
@@ -357,6 +365,7 @@ async fn create_from_file(
 ) -> ApiResult<Json<Stack>> {
     let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
     let mut p = StackCreateString {
+        webhook: None,
         name: String::new(),
         stackname: String::new(),
         stackfilecontent: String::new(),
@@ -503,8 +512,15 @@ pub async fn update(
             None => s.env.clone(),
         };
         if s.git.is_some() {
+            if p.webhook.is_some() {
+                return Err(ApiError::bad_request("The webhook of a git stack is part of its AutoUpdate settings"));
+            }
             write_env_file(&state, id, &vars).await?;
         } else {
+            if p.webhook.is_some() {
+                let w = webhook_arg(p.webhook.as_deref())?;
+                state.store().set_stack_git(id, None, w.as_deref()).await?;
+            }
             let content = match &p.stackfilecontent {
                 Some(c) if !c.trim().is_empty() => c.clone(),
                 _ => {
@@ -528,6 +544,41 @@ pub async fn update(
     let action = up_action(rec.stack_type, p.pullimage || p.repullimageandredeploy, p.prune);
     spawn_operation(state, rec, env, action, status::ACTIVE);
     Ok(Json(out))
+}
+
+/// Validates an optional stack webhook: `None`/`""` → none, otherwise a UUID (lowercased).
+fn webhook_arg(w: Option<&str>) -> ApiResult<Option<String>> {
+    match w.map(str::trim) {
+        None | Some("") => Ok(None),
+        Some(w) if git::valid_webhook(w) => Ok(Some(w.to_ascii_lowercase())),
+        Some(_) => Err(ApiError::bad_request("Webhook must be a UUID")),
+    }
+}
+
+/// Webhook of a compose or Swarm stack stored as a file: re-pull the images and redeploy
+/// the stored file with the permissions of the user who last deployed it.
+pub(crate) async fn file_webhook(state: AppState, s: StackRecord) -> ApiResult<StatusCode> {
+    if s.stack_type == KUBERNETES {
+        return Err(ApiError::not_found("No stack for this webhook"));
+    }
+    let who = if s.updated_by.is_empty() { &s.created_by } else { &s.updated_by };
+    let auth = Auth::on_behalf_of(&state, who).await?;
+    let env = state.store().environment(s.environment_id).await?;
+    require(&state, &auth, &env, Permission::StackDeploy).await?;
+    let content =
+        tokio::fs::read_to_string(dir(&state, s.id).join(&s.entry_point)).await.map_err(ApiError::internal)?;
+    check_compose_stack(&state, &auth, &env, Some(&content)).await?;
+    if !state.try_lock_stack(s.id) {
+        return Err(busy());
+    }
+    if let Err(e) = state.store().set_stack_status(s.id, status::DEPLOYING, "").await {
+        state.unlock_stack(s.id);
+        return Err(e.into());
+    }
+    tracing::info!(stack = s.id, "webhook redeploy");
+    let action = up_action(s.stack_type, true, false);
+    spawn_operation(state, s, env, action, status::ACTIVE);
+    Ok(StatusCode::ACCEPTED)
 }
 
 async fn start_stop(state: AppState, auth: Auth, id: i64, start: bool) -> ApiResult<Json<Stack>> {
@@ -668,6 +719,9 @@ async fn create_kubernetes(
         return Err(ApiError::bad_request("Not a Kubernetes environment"));
     }
     require(&state, &auth, &env, Permission::StackDeploy).await?;
+    if webhook_arg(p.webhook.as_deref())?.is_some() {
+        return Err(ApiError::bad_request("Webhooks are offered for compose and Swarm stacks only"));
+    }
     let name = if p.stackname.is_empty() { p.name.clone() } else { p.stackname.clone() };
     project_name(&name)
         .map_err(|_| ApiError::bad_request("Invalid stack name (lowercase letters, digits, - and _)"))?;
@@ -769,6 +823,7 @@ pub async fn create_kubernetes_url(
     let yaml = fetch_manifest(&state, p.manifesturl.trim()).await?;
     crane_kube::apply::parse(&yaml).map_err(apply_err)?;
     let create = StackCreateString {
+        webhook: None,
         name: String::new(),
         stackname: p.stackname,
         stackfilecontent: yaml,
