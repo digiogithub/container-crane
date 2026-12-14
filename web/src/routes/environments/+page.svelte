@@ -13,7 +13,7 @@
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { validateYaml, type YamlReport } from '#lib/workers/yaml-client.ts';
 	import { bytes, dateTime } from '#lib/format.ts';
-	import { AGENT_PORT, agentRunSnippet, agentUrl, edgeAgentRunSnippet, randomEdgeId, randomSecret } from '#lib/agent.ts';
+	import { AGENT_PORT, agentRunSnippet, agentUrl, edgeAgentRunSnippet, randomSecret } from '#lib/agent.ts';
 
 	type Mode = 'docker_socket' | 'docker_tcp' | 'agent' | 'edge' | 'kubeconfig' | 'kubernetes_local';
 
@@ -46,12 +46,12 @@
 	let edgeId = $state('');
 	let edgeInsecure = $state(false);
 	const edgeSnippet = $derived(
-		edgeEnv?.edge ? edgeAgentRunSnippet({ edgeId, edgeKey: edgeEnv.edge.edge_key, insecurePoll: edgeInsecure }) : ''
+		edgeEnv?.edge && edgeId ? edgeAgentRunSnippet({ edgeId, edgeKey: edgeEnv.edge.edge_key, insecurePoll: edgeInsecure }) : ''
 	);
 
 	function showEdge(env: Environment) {
 		edgeEnv = env;
-		edgeId = env.edge?.edge_id ?? randomEdgeId();
+		edgeId = env.edge?.edge_id ?? '';
 		// This server's default certificate is self-signed.
 		edgeInsecure = true;
 		edgeOpen = true;
@@ -59,7 +59,7 @@
 
 	function heartbeatText(env: Environment): string {
 		const e = env.edge;
-		if (!e?.edge_id) return 'waiting for the agent';
+		if (!e?.associated) return 'waiting for the agent';
 		if (!e.last_check_in) return 'no poll yet';
 		return `${e.heartbeat ? 'last poll' : 'no heartbeat since'} ${dateTime(e.last_check_in)}`;
 	}
@@ -466,24 +466,33 @@
 
 <Modal bind:open={edgeOpen} title="Edge agent for {edgeEnv?.name ?? ''}" wide>
 	{#if edgeEnv?.edge}
-		<div class="form">
+		<div class="form edge-modal">
+			<p class="muted">
+				Only an agent started with this environment's edge ID is accepted. The edge ID is the agent's credential: keep it secret.
+				{edgeEnv.edge.associated ? 'The agent has polled already.' : 'The agent has not polled yet.'}
+			</p>
 			{#if edgeEnv.edge.edge_id}
-				<p class="muted">Associated with the agent <code>{edgeEnv.edge.edge_id}</code>. Another edge ID is refused; remove and add the environment again to move it to another agent.</p>
-			{:else}
-				<p class="muted">The first agent that polls with this edge ID is bound to the environment. Treat the edge ID as a secret.</p>
+				<div>
+					<p class="step">Edge ID</p>
+					<pre class="snippet wrap mono">{edgeEnv.edge.edge_id}</pre>
+				</div>
 			{/if}
 			<div>
 				<p class="step">Edge key</p>
-				<pre class="snippet mono">{edgeEnv.edge.edge_key}</pre>
+				<pre class="snippet wrap mono">{edgeEnv.edge.edge_key}</pre>
 				<div class="btn-row"><button class="btn small" type="button" onclick={() => copyText(edgeEnv?.edge?.edge_key ?? '')}>Copy key</button></div>
 			</div>
 			<label class="inline"><input type="checkbox" bind:checked={edgeInsecure} /> Accept a self-signed server certificate (<code>EDGE_INSECURE_POLL</code>)</label>
 			<div>
 				<p class="step">Start the agent on the Docker host</p>
-				<pre class="snippet mono">{edgeSnippet}</pre>
+				{#if edgeSnippet}
+					<pre class="snippet wrap mono">{edgeSnippet}</pre>
+				{:else}
+					<p class="muted">Only administrators see the edge ID the agent needs.</p>
+				{/if}
 				<div class="btn-row"><button class="btn small" type="button" onclick={() => copyText(edgeSnippet)}>Copy command</button></div>
 			</div>
-			<p class="hint">Server {edgeEnv.edge.server_url} · tunnel {edgeEnv.edge.tunnel_addr} · polls every {edgeEnv.edge.checkin_interval} s.</p>
+			<p class="hint wrap-text">Server {edgeEnv.edge.server_url} · tunnel {edgeEnv.edge.tunnel_addr} · polls every {edgeEnv.edge.checkin_interval} s.</p>
 		</div>
 	{/if}
 	{#snippet actions()}
@@ -597,6 +606,21 @@
 		background: var(--bg-muted);
 		font-size: 12.5px;
 		white-space: pre;
+	}
+	/* Long keys and commands wrap inside their box: no horizontal scrolling. */
+	.edge-modal,
+	.edge-modal > div {
+		min-width: 0;
+		max-width: 100%;
+	}
+	.snippet.wrap {
+		overflow-x: hidden;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		word-break: break-all;
+	}
+	.wrap-text {
+		overflow-wrap: anywhere;
 	}
 	.modes {
 		display: grid;

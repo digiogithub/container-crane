@@ -11,10 +11,12 @@
 
 #[cfg(test)]
 mod e2e;
+mod listener;
 pub mod ssh;
 
+use listener::LimitedListener;
+
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,6 +37,35 @@ const USER_PREFIX: &str = "crane-edge-";
 /// tunnel, one `IDLE` is reported: an agent whose tunnel client gave up (it does not
 /// retry) still believes its tunnel open and only drops it on `IDLE`.
 const REQUIRED_MARGIN: Duration = Duration::from_secs(5);
+/// Tunnel credentials expire two poll intervals plus this margin after they are issued
+/// (and are good for one session only).
+const CREDENTIALS_MARGIN: Duration = Duration::from_secs(30);
+
+/// Resource limits of the tunnel listener.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// A tunnel without traffic for this long is closed.
+    pub idle: Duration,
+    /// From TCP accept to the HTTP upgrade answer, and again from there to an open
+    /// tunnel (SSH handshake, authentication, configuration).
+    pub handshake: Duration,
+    /// Simultaneous connections, in all and per source address.
+    pub max_connections: usize,
+    pub max_per_ip: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self { idle: Duration::from_secs(300), handshake: Duration::from_secs(30), max_connections: 256, max_per_ip: 8 }
+    }
+}
+
+/// Tunnel credentials handed out in a poll answer.
+struct Credentials {
+    user: String,
+    password: String,
+    expires: Instant,
+}
 
 /// Tunnel state reported in a poll answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,7 +81,7 @@ struct EnvTunnel {
     listener: Option<tokio::task::JoinHandle<()>>,
     session: Option<(SessionHandle, String)>,
     ready: Option<watch::Sender<Option<SessionHandle>>>,
-    credentials: Option<(String, String)>,
+    credentials: Option<Credentials>,
     wanted_since: Option<Instant>,
     reset_pending: bool,
     last_activity: Option<Instant>,
@@ -86,7 +117,7 @@ impl EnvTunnel {
 struct Inner {
     envs: Mutex<HashMap<i64, EnvTunnel>>,
     host_key: Arc<HostKey>,
-    idle: Duration,
+    limits: Limits,
 }
 
 /// Edge tunnels of every environment.
@@ -105,13 +136,18 @@ fn random_password() -> String {
     b.iter().map(|v| format!("{v:02x}")).collect()
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+/// Equality whose time does not depend on where the inputs differ.
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 impl Tunnels {
-    pub fn new(host_key: HostKey, idle: Duration) -> Self {
-        Self(Arc::new(Inner { envs: Mutex::new(HashMap::new()), host_key: Arc::new(host_key), idle }))
+    pub fn new(host_key: HostKey, limits: Limits) -> Self {
+        Self(Arc::new(Inner { envs: Mutex::new(HashMap::new()), host_key: Arc::new(host_key), limits }))
+    }
+
+    pub fn limits(&self) -> Limits {
+        self.0.limits
     }
 
     fn envs(&self) -> std::sync::MutexGuard<'_, HashMap<i64, EnvTunnel>> {
@@ -146,8 +182,16 @@ impl Tunnels {
             ssh_status::IDLE
         };
         let credentials = (status == ssh_status::REQUIRED).then(|| {
-            let (u, p) = t.credentials.get_or_insert_with(|| (format!("{USER_PREFIX}{env}"), random_password()));
-            format!("{u}:{p}")
+            let now = Instant::now();
+            if t.credentials.as_ref().is_none_or(|c| c.expires <= now) {
+                t.credentials = Some(Credentials {
+                    user: format!("{USER_PREFIX}{env}"),
+                    password: random_password(),
+                    expires: now + checkin * 2 + CREDENTIALS_MARGIN,
+                });
+            }
+            let c = t.credentials.as_ref().map(|c| format!("{}:{}", c.user, c.password));
+            c.unwrap_or_default()
         });
         PollTunnel { status, port: t.port, credentials }
     }
@@ -191,7 +235,15 @@ impl Tunnels {
         let me = self.clone();
         t.listener = Some(tokio::spawn(async move {
             loop {
-                let Ok((tcp, _)) = listener.accept().await else { continue };
+                let tcp = match listener.accept().await {
+                    Ok((tcp, _)) => tcp,
+                    Err(e) => {
+                        // Out of descriptors, typically: back off instead of spinning.
+                        tracing::debug!(environment = env, error = %e, "edge loopback accept failed");
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        continue;
+                    }
+                };
                 let me = me.clone();
                 tokio::spawn(async move { me.carry(env, tcp, wait).await });
             }
@@ -238,7 +290,7 @@ impl Tunnels {
         let idle: Vec<SessionHandle> = self
             .envs()
             .values()
-            .filter(|t| t.last_activity.is_none_or(|a| a.elapsed() > self.0.idle))
+            .filter(|t| t.last_activity.is_none_or(|a| a.elapsed() > self.0.limits.idle))
             .filter_map(|t| t.session.as_ref().map(|s| s.0.clone()))
             .collect();
         for h in idle {
@@ -269,12 +321,26 @@ pub mod ssh_status {
 }
 
 impl ssh::Hooks for Tunnels {
+    /// Credentials are good for one session: a successful authentication uses them up.
+    /// Refused while the environment already has a tunnel.
     fn authenticate(&self, user: &str, password: &str) -> Option<i64> {
         let env: i64 = user.strip_prefix(USER_PREFIX)?.parse().ok()?;
-        let envs = self.envs();
-        let (u, p) = envs.get(&env)?.credentials.as_ref()?;
-        (constant_time_eq(u.as_bytes(), user.as_bytes()) && constant_time_eq(p.as_bytes(), password.as_bytes()))
-            .then_some(env)
+        let mut envs = self.envs();
+        let t = envs.get_mut(&env)?;
+        if t.session.is_some() {
+            return None;
+        }
+        let c = t.credentials.as_ref()?;
+        if c.expires <= Instant::now() {
+            t.credentials = None;
+            return None;
+        }
+        let ok = constant_time_eq(c.user.as_bytes(), user.as_bytes())
+            & constant_time_eq(c.password.as_bytes(), password.as_bytes());
+        if ok {
+            t.credentials = None;
+        }
+        ok.then_some(env)
     }
 
     fn configure(&self, env: i64, remotes: &[Remote]) -> Result<String, String> {
@@ -288,15 +354,21 @@ impl ssh::Hooks for Tunnels {
         }
     }
 
-    fn ready(&self, env: i64, handle: SessionHandle) {
+    fn ready(&self, env: i64, handle: SessionHandle) -> bool {
         let mut envs = self.envs();
-        let t = envs.entry(env).or_default();
+        let Some(t) = envs.get_mut(&env) else { return false };
+        if t.session.as_ref().is_some_and(|(h, _)| !h.is_closed()) {
+            tracing::warn!(environment = env, "edge tunnel refused: one is already open");
+            return false;
+        }
+        t.credentials = None;
         let target = String::new();
         t.wanted_since = None;
         t.last_activity = Some(Instant::now());
         t.session = Some((handle.clone(), target));
         t.ready_tx().send_replace(Some(handle));
         tracing::info!(environment = env, "edge tunnel open");
+        true
     }
 
     fn closed(&self, env: i64, session: u64) {
@@ -381,6 +453,9 @@ async fn upgrade(
     match ws {
         Ok(ws) if protocol_ok => ws
             .protocols([PROTOCOL])
+            // One SSH packet per message is what clients send; nothing needs more.
+            .max_message_size(ssh::MAX_PACKET + 1024)
+            .max_frame_size(ssh::MAX_PACKET + 1024)
             .on_upgrade(move |socket| async move {
                 if let Err(e) = run_session(t, socket).await {
                     tracing::debug!(error = %e, "edge tunnel session ended");
@@ -435,7 +510,8 @@ async fn run_session(t: Tunnels, socket: WebSocket) -> Result<(), ssh::SshError>
     });
     let (r, w) = tokio::io::split(ours);
     let host = t.host_key();
-    let res = ssh::serve(r, w, host, Arc::new(t)).await;
+    let handshake = t.0.limits.handshake;
+    let res = ssh::serve(r, w, host, Arc::new(t), handshake).await;
     // The session's end closes our side of the pipe: let the last bytes (a refusal,
     // a disconnect) reach the client and the websocket close, then give up.
     let abort = pump.abort_handle();
@@ -464,8 +540,9 @@ pub async fn serve(
             idle.close_idle().await;
         }
     });
-    let app = router(t).into_make_service_with_connect_info::<SocketAddr>();
-    let res = axum::serve(listener, app)
+    let limits = t.0.limits;
+    let listener = LimitedListener::new(listener, limits);
+    let res = axum::serve(listener, router(t))
         .with_graceful_shutdown(async move {
             let _ = shutdown.wait_for(|v| *v).await;
         })
@@ -480,7 +557,7 @@ mod tests {
     use ssh::Hooks as _;
 
     fn tunnels() -> Tunnels {
-        Tunnels::new(HostKey::from_seed([4; 32]), Duration::from_secs(300))
+        Tunnels::new(HostKey::from_seed([4; 32]), Limits::default())
     }
 
     #[tokio::test]
@@ -502,9 +579,38 @@ mod tests {
         assert_eq!(user, "crane-edge-3");
         // Credentials stay the same while required.
         assert_eq!(t.poll(3, 110, None, every).credentials.unwrap(), creds);
-        assert_eq!(t.authenticate(user, pass), Some(3));
         assert_eq!(t.authenticate(user, "nope"), None);
         assert_eq!(t.authenticate("crane-edge-4", pass), None);
+        assert_eq!(t.authenticate(user, pass), Some(3));
+        // Single use.
+        assert_eq!(t.authenticate(user, pass), None);
+        // Fresh ones expire.
+        let p = t.poll(3, 115, None, every);
+        let creds = p.credentials.unwrap();
+        let (user, pass) = creds.split_once(':').unwrap();
+        t.envs().get_mut(&3).unwrap().credentials.as_mut().unwrap().expires = Instant::now();
+        assert_eq!(t.authenticate(user, pass), None);
+        // While a tunnel is open, no second one: neither authenticated nor accepted.
+        let (h1, _rx1) = SessionHandle::for_test(1);
+        let (h2, _rx2) = SessionHandle::for_test(2);
+        assert!(t.ready(3, h1));
+        let creds = {
+            let mut envs = t.envs();
+            let e = envs.get_mut(&3).unwrap();
+            e.credentials = Some(Credentials {
+                user: "crane-edge-3".into(),
+                password: "p".into(),
+                expires: Instant::now() + Duration::from_secs(60),
+            });
+            "p"
+        };
+        assert_eq!(t.authenticate("crane-edge-3", creds), None);
+        assert!(!t.ready(3, h2));
+        assert_eq!(t.status(3), "ACTIVE");
+        t.closed(3, 2);
+        assert_eq!(t.status(3), "ACTIVE", "closing the refused session leaves the open one");
+        t.closed(3, 1);
+        assert_eq!(t.status(3), "IDLE");
         let remote = |port: u16| Remote {
             local_host: "0.0.0.0".into(),
             local_port: port.to_string(),

@@ -191,6 +191,19 @@ pub struct Config {
     #[arg(long, env = "CRANE_EDGE_TUNNEL_IDLE", default_value_t = 300)]
     pub edge_tunnel_idle: u64,
 
+    /// Seconds a tunnel connection may take from TCP accept to an open tunnel
+    /// (HTTP upgrade, SSH handshake, authentication and configuration).
+    #[arg(long, env = "CRANE_TUNNEL_HANDSHAKE_TIMEOUT", default_value_t = 30, hide = true)]
+    pub tunnel_handshake_timeout: u64,
+
+    /// Most simultaneous connections to the tunnel listener.
+    #[arg(long, env = "CRANE_TUNNEL_MAX_CONNECTIONS", default_value_t = 256, hide = true)]
+    pub tunnel_max_connections: usize,
+
+    /// Most simultaneous connections to the tunnel listener from one address.
+    #[arg(long, env = "CRANE_TUNNEL_MAX_PER_IP", default_value_t = 8, hide = true)]
+    pub tunnel_max_per_ip: usize,
+
     /// Seconds between environment snapshots (0 disables the job).
     #[arg(long, env = "CRANE_SNAPSHOT_INTERVAL", default_value_t = 300)]
     pub snapshot_interval: u64,

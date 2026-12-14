@@ -76,6 +76,7 @@ async fn tunnel_client(
     credentials: &str,
     local_port: u16,
     agent_port: u16,
+    flood: bool,
 ) -> Result<(), String> {
     let mut req = url.into_client_request().unwrap();
     req.headers_mut().insert("sec-websocket-protocol", super::PROTOCOL.parse().unwrap());
@@ -214,6 +215,15 @@ async fn tunnel_client(
                     put_u32(&mut c, v);
                 }
                 out_tx.send(c).map_err(|_| "closed")?;
+                if flood {
+                    // Ignore the window the server granted (2 MiB): it must hang up.
+                    for _ in 0..70 {
+                        let mut d = vec![94];
+                        put_u32(&mut d, theirs);
+                        put_str(&mut d, &[0u8; 32 * 1024]);
+                        let _ = out_tx.send(d);
+                    }
+                }
                 let tx = out_tx.clone();
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 16384];
@@ -298,33 +308,87 @@ async fn edge_environment_through_the_tunnel() {
     assert_eq!(key.tunnel_addr, format!("127.0.0.1:{tunnel_port}"));
     assert_eq!(key.environment_id, id);
     assert_eq!(key.fingerprint, state.tunnels().fingerprint());
-    assert_eq!(env["edge"]["tunnel"], "IDLE");
+    assert_eq!((env["edge"]["tunnel"].as_str(), env["edge"]["associated"].as_bool()), (Some("IDLE"), Some(false)));
+    // The server picks the edge ID (a UUID) unless the administrator gives one.
+    let edge_id = env["edge"]["edge_id"].as_str().unwrap().to_owned();
+    assert!(uuid::Uuid::try_parse(&edge_id).is_ok(), "{env}");
+    let edge_id = edge_id.as_str();
+    let mine = json!({"name": "e2", "kind": "docker_edge_agent", "url": "http://127.0.0.1:9000",
+        "edge_id": "0b8e3f2a-6c1d-4e5f-9a7b-8c9d0e1f2a3b"});
+    let (s, _, e2) = call(&app, "POST", "/api/crane/environments", &admin, Some(mine)).await;
+    assert_eq!(
+        (s, e2["edge"]["edge_id"].as_str()),
+        (StatusCode::CREATED, Some("0b8e3f2a-6c1d-4e5f-9a7b-8c9d0e1f2a3b"))
+    );
+    let bad = json!({"name": "e3", "kind": "docker_edge_agent", "url": "http://127.0.0.1:9000", "edge_id": "edge-1"});
+    assert_eq!(call(&app, "POST", "/api/crane/environments", &admin, Some(bad)).await.0, StatusCode::BAD_REQUEST);
 
-    // Not associated yet: down, no heartbeat.
+    // Not polled yet: down, no heartbeat.
     let (_, _, ep) = call(&app, "GET", &format!("/api/endpoints/{id}"), &admin, None).await;
     assert_eq!(
         (ep["Type"].as_i64(), ep["Status"].as_i64(), ep["Heartbeat"].as_bool()),
         (Some(4), Some(2), Some(false))
     );
 
-    // First poll associates the edge ID.
+    // Any other edge ID (or none) is refused, even before the agent first polls, and
+    // does not claim the environment.
     let status = format!("/api/endpoints/{id}/edge/status");
+    for h in [vec![("X-PortainerAgent-EdgeID", "intruder"), ("Portainer-Agent-Platform", "2")], vec![]] {
+        let (s, _, body) = call(&app, "GET", &status, &h, None).await;
+        assert_eq!(
+            (s, body.clone()),
+            (StatusCode::FORBIDDEN, json!({"message": "Access denied", "details": "Invalid Edge identifier"}))
+        );
+    }
+    let (s, _, body) =
+        call(&app, "GET", "/api/endpoints/999/edge/status", &[("X-PortainerAgent-EdgeID", edge_id)], None).await;
+    assert_eq!(
+        (s, body.clone()),
+        (StatusCode::FORBIDDEN, json!({"message": "Access denied", "details": "Invalid Edge identifier"}))
+    );
+    let (_, _, list) = call(&app, "GET", "/api/crane/environments", &admin, None).await;
+    let e = list.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone();
+    assert_eq!((e["kind"].as_str(), e["edge"]["associated"].as_bool()), (Some("docker_edge_agent"), Some(false)));
+
+    // The pinned edge ID works.
     let agent =
-        [("X-PortainerAgent-EdgeID", "edge-1"), ("Portainer-Agent-Platform", "1"), ("Portainer-Agent", "2.27.9")];
+        [("X-PortainerAgent-EdgeID", edge_id), ("Portainer-Agent-Platform", "1"), ("Portainer-Agent", "2.27.9")];
     let (s, h, poll) = call(&app, "GET", &status, &agent, None).await;
     assert_eq!(s, StatusCode::OK, "{poll}");
     assert_eq!((poll["status"].as_str(), poll["checkin"].as_f64()), (Some("IDLE"), Some(1.0)));
     let port = poll["port"].as_u64().unwrap() as u16;
     assert!(h.contains_key("etag"));
-    let (s, _, _) = call(&app, "GET", &status, &[("X-PortainerAgent-EdgeID", "intruder")], None).await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
-    let (s, _, _) = call(&app, "GET", &status, &[], None).await;
-    assert_eq!(s, StatusCode::FORBIDDEN);
     let (_, _, ep) = call(&app, "GET", &format!("/api/endpoints/{id}"), &admin, None).await;
     assert_eq!(
         (ep["EdgeID"].as_str(), ep["Status"].as_i64(), ep["Heartbeat"].as_bool()),
-        (Some("edge-1"), Some(1), Some(true))
+        (Some(edge_id), Some(1), Some(true))
     );
+
+    // Users who are not administrators never see the edge ID.
+    let (_, _, user) = call(
+        &app,
+        "POST",
+        "/api/users",
+        &admin,
+        Some(json!({"Username": "viewer", "Password": "viewer-password-1", "Role": 2})),
+    )
+    .await;
+    let uid = user["Id"].as_i64().unwrap().to_string();
+    let grant = json!({"UserAccessPolicies": {uid: {"RoleId": 0}}});
+    let (s, _, _) = call(&app, "PUT", &format!("/api/endpoints/{id}"), &admin, Some(grant)).await;
+    assert_eq!(s, StatusCode::OK);
+    let (_, _, jwt) =
+        call(&app, "POST", "/api/auth", &[], Some(json!({"Username": "viewer", "Password": "viewer-password-1"})))
+            .await;
+    let viewer_bearer = format!("Bearer {}", jwt["jwt"].as_str().unwrap());
+    let viewer = [("Authorization", viewer_bearer.as_str())];
+    let (s, _, ep) = call(&app, "GET", &format!("/api/endpoints/{id}"), &viewer, None).await;
+    assert_eq!((s, ep["EdgeID"].as_str(), ep["Heartbeat"].as_bool()), (StatusCode::OK, Some(""), Some(true)));
+    let (_, _, list) = call(&app, "GET", "/api/endpoints", &viewer, None).await;
+    assert!(list.as_array().unwrap().iter().all(|e| e["EdgeID"] == ""), "{list}");
+    let (_, _, list) = call(&app, "GET", "/api/crane/environments", &viewer, None).await;
+    let e = list.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone();
+    assert!(e["edge"].get("edge_id").is_none() && e["edge"]["edge_key"].is_string(), "{e}");
 
     // A Docker call asks for the tunnel; the agent sees REQUIRED and opens it.
     let app2 = app.clone();
@@ -333,27 +397,37 @@ async fn edge_environment_through_the_tunnel() {
         call(&app2, "GET", &format!("/api/endpoints/{id}/docker/info"), &[("Authorization", bearer2.as_str())], None)
             .await
     });
-    let mut creds = String::new();
-    for _ in 0..100 {
-        let (_, _, p) = call(&app, "GET", &status, &agent, None).await;
-        if p["status"] == "REQUIRED" {
-            creds = crane_docker::edge::open_credentials(p["credentials"].as_str().unwrap(), "edge-1").unwrap();
-            break;
+    let required = async || {
+        for _ in 0..100 {
+            let (_, _, p) = call(&app, "GET", &status, &agent, None).await;
+            if p["status"] == "REQUIRED" {
+                return crane_docker::edge::open_credentials(p["credentials"].as_str().unwrap(), edge_id).unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    assert!(creds.starts_with(&format!("crane-edge-{id}:")), "no REQUIRED status");
+        panic!("no REQUIRED status");
+    };
+    let creds = required().await;
+    assert!(creds.starts_with(&format!("crane-edge-{id}:")), "{creds}");
+    assert_eq!(required().await, creds, "stable while required");
     let url = format!("ws://127.0.0.1:{tunnel_port}/");
+    let fp = key.fingerprint.as_str();
     // Wrong password: refused.
     let wrong = format!("crane-edge-{id}:wrong");
-    assert!(within("wrong password", tunnel_client(&url, &key.fingerprint, &wrong, port, agent_port)).await.is_err());
+    assert!(within("wrong password", tunnel_client(&url, fp, &wrong, port, agent_port, false)).await.is_err());
     // Wrong remote port: configuration refused.
-    let err = within("wrong remote", tunnel_client(&url, &key.fingerprint, &creds, port.wrapping_add(1), agent_port))
+    let err = within("wrong remote", tunnel_client(&url, fp, &creds, port.wrapping_add(1), agent_port, false))
         .await
         .unwrap_err();
     assert!(err.contains("config refused"), "{err}");
-    let fp = key.fingerprint.clone();
-    let client = tokio::spawn(async move { tunnel_client(&url, &fp, &creds, port, agent_port).await });
+    // That session used the credentials up.
+    let err = within("used credentials", tunnel_client(&url, fp, &creds, port, agent_port, false)).await.unwrap_err();
+    assert!(err.contains("authentication failed"), "{err}");
+    let creds = required().await;
+    let client = tokio::spawn({
+        let (url, fp, creds) = (url.clone(), fp.to_owned(), creds.clone());
+        async move { tunnel_client(&url, &fp, &creds, port, agent_port, false).await }
+    });
     let (s, _, info) = tokio::time::timeout(Duration::from_secs(20), pending).await.unwrap().unwrap();
     assert_eq!(s, StatusCode::OK, "{info}");
     assert_eq!(info["Name"], "behind-edge");
@@ -382,10 +456,105 @@ async fn edge_environment_through_the_tunnel() {
     let e = list.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap().clone();
     assert_eq!((e["edge"]["tunnel"].as_str(), e["edge"]["agent_version"].as_str()), (Some("ACTIVE"), Some("2.27.9")));
 
+    // Neither the used credentials nor fresh ones open a second tunnel.
+    let err = within("reused credentials", tunnel_client(&url, fp, &creds, port, agent_port, false)).await.unwrap_err();
+    assert!(err.contains("authentication failed"), "{err}");
+    let forged = format!("crane-edge-{id}:forged");
+    state.tunnels().envs().get_mut(&id).unwrap().credentials = Some(super::Credentials {
+        user: format!("crane-edge-{id}"),
+        password: "forged".into(),
+        expires: std::time::Instant::now() + Duration::from_secs(60),
+    });
+    let err = within("second session", tunnel_client(&url, fp, &forged, port, agent_port, false)).await.unwrap_err();
+    assert!(err.contains("authentication failed"), "{err}");
+    assert!(state.tunnels().is_active(id));
+
+    // A client that ignores the channel window is cut off.
+    let session = state.tunnels().envs().get(&id).and_then(|t| t.session.as_ref().map(|s| s.0.clone())).unwrap();
+    session.disconnect().await;
+    let done = within("first client ends", client).await.unwrap();
+    assert!(done.is_ok(), "{done:?}");
+    let pending = tokio::spawn({
+        let (app, bearer) = (app.clone(), bearer.clone());
+        async move {
+            call(&app, "GET", &format!("/api/endpoints/{id}/docker/info"), &[("Authorization", bearer.as_str())], None)
+                .await
+        }
+    });
+    let creds = required().await;
+    let flood = within("flooding client", tunnel_client(&url, fp, &creds, port, agent_port, true)).await;
+    assert!(flood.is_ok(), "{flood:?}");
+    let (s, _, _) = within("call over the dropped tunnel", pending).await.unwrap();
+    assert_ne!(s, StatusCode::OK);
+    assert!(!state.tunnels().is_active(id));
+
+    // A good client again, for the deletion below.
+    let pending = tokio::spawn({
+        let (app, bearer) = (app.clone(), bearer.clone());
+        async move {
+            call(&app, "GET", &format!("/api/endpoints/{id}/docker/info"), &[("Authorization", bearer.as_str())], None)
+                .await
+        }
+    });
+    let creds = required().await;
+    let client = tokio::spawn({
+        let (url, fp) = (url.clone(), fp.to_owned());
+        async move { tunnel_client(&url, &fp, &creds, port, agent_port, false).await }
+    });
+    let (s, _, _) = within("call through the new tunnel", pending).await.unwrap();
+    assert_eq!(s, StatusCode::OK);
+
     // Deleting the environment drops its tunnel.
     let (s, _, _) =
         within("delete", call(&app, "DELETE", &format!("/api/crane/environments/{id}"), &admin, None)).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let done = tokio::time::timeout(Duration::from_secs(10), client).await.unwrap().unwrap();
     assert!(done.is_ok(), "{done:?}");
+}
+
+/// A connection that never upgrades, or upgrades and never speaks SSH, is dropped
+/// after the handshake time; one address cannot hold more than its share.
+#[tokio::test]
+async fn stalled_and_excess_tunnel_connections_are_dropped() {
+    let tunnels = super::Tunnels::new(
+        super::HostKey::from_seed([5; 32]),
+        super::Limits { handshake: Duration::from_secs(1), max_per_ip: 2, ..Default::default() },
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (_stop, stop_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(super::serve(tunnels, listener, stop_rx));
+    let closed_within = async |c: &mut tokio::net::TcpStream, d: Duration| {
+        let mut buf = [0u8; 64];
+        let t0 = std::time::Instant::now();
+        loop {
+            match tokio::time::timeout(d.saturating_sub(t0.elapsed()), c.read(&mut buf)).await {
+                Ok(Ok(0) | Err(_)) => return true,
+                Ok(Ok(_)) => continue,
+                Err(_) => return false,
+            }
+        }
+    };
+    let mut a = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let mut b = tokio::net::TcpStream::connect(addr).await.unwrap();
+    // Third from the same address: closed at once.
+    let mut c = tokio::net::TcpStream::connect(addr).await.unwrap();
+    assert!(closed_within(&mut c, Duration::from_millis(500)).await, "over the per-address cap");
+    assert!(!closed_within(&mut a, Duration::from_millis(200)).await, "within the cap");
+    // Silent connections go after the handshake time.
+    assert!(closed_within(&mut a, Duration::from_secs(3)).await);
+    assert!(closed_within(&mut b, Duration::from_secs(1)).await);
+    // Upgraded, then silent: the SSH handshake time runs out.
+    let mut req = format!("ws://{addr}/").into_client_request().unwrap();
+    req.headers_mut().insert("sec-websocket-protocol", super::PROTOCOL.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+    let ended = tokio::time::timeout(Duration::from_secs(4), async {
+        while let Some(Ok(m)) = ws.next().await {
+            if m.is_close() {
+                break;
+            }
+        }
+    })
+    .await;
+    assert!(ended.is_ok(), "silent SSH client still connected");
 }

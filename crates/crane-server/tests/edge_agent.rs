@@ -102,7 +102,8 @@ async fn real_edge_agent() {
         .unwrap();
     let id = env["id"].as_i64().expect("environment created");
     let key = env["edge"]["edge_key"].as_str().unwrap().to_owned();
-    let edge_id = format!("crane-test-{}", std::process::id());
+    // The server pins the edge ID at creation; the agent is started with it.
+    let edge_id = env["edge"]["edge_id"].as_str().expect("edge ID for administrators").to_owned();
     let name = format!("crane-edge-agent-test-{}", std::process::id());
     let out = Command::new("docker")
         .args(["run", "-d", "--name", &name, "--label", "crane.test=1", "--network", "host"])

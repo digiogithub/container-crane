@@ -92,8 +92,3 @@ export function edgeAgentRunSnippet(options: {
   lines.push(`  ${options.image ?? EDGE_AGENT_IMAGE}`);
   return lines.join("\n");
 }
-
-/** Fresh edge ID: the first agent that polls with it is bound to the environment. */
-export function randomEdgeId(): string {
-  return crypto.randomUUID();
-}

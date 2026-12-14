@@ -3,7 +3,6 @@ import {
   agentRunSnippet,
   agentUrl,
   edgeAgentRunSnippet,
-  randomEdgeId,
   randomSecret,
   shellQuote,
 } from "./agent";
@@ -53,6 +52,5 @@ describe("agent helpers", () => {
     expect(s).toContain("-e EDGE_INSECURE_POLL=1 \\");
     expect(s).not.toContain("-p ");
     expect(s.trim().endsWith("portainer/agent:2.27.9")).toBe(true);
-    expect(randomEdgeId()).toMatch(/^[0-9a-f-]{36}$/);
   });
 });

@@ -60,12 +60,32 @@ const STRICT_CLIENT: &str = "kex-strict-c-v00@openssh.com";
 const STRICT_SERVER: &str = "kex-strict-s-v00@openssh.com";
 const HOST_KEY_ALG: &str = "ssh-ed25519";
 const CIPHERS: [&str; 2] = ["aes128-gcm@openssh.com", "aes256-gcm@openssh.com"];
-const MAX_PACKET: usize = 256 * 1024;
+/// Largest packet we accept (RFC 4253 asks for 35000 bytes; our channels take 32 KiB
+/// of data per packet).
+pub(crate) const MAX_PACKET: usize = 64 * 1024;
 /// Window we grant the client on each channel, and the largest data packet we accept.
 const LOCAL_WINDOW: u32 = 2 * 1024 * 1024;
 const LOCAL_MAX_PACKET: u32 = 32 * 1024;
 const AUTH_ATTEMPTS: u32 = 3;
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+/// A peer that does not take our output for this long is dropped.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+/// Output held back during a key exchange, at most (messages, bytes).
+const MAX_HELD: (usize, usize) = (4096, 4 * 1024 * 1024);
+/// Decrypted packets read ahead of the session loop.
+const READ_AHEAD: usize = 4;
+
+/// An attacker-supplied string fit for a log line: at most `max` characters, control
+/// and non-ASCII characters escaped.
+pub(crate) fn printable(s: &str, max: usize) -> String {
+    s.chars().take(max).flat_map(char::escape_default).collect()
+}
+
+async fn with_write_timeout<T>(f: impl std::future::Future<Output = std::io::Result<T>>) -> Result<T, SshError> {
+    match tokio::time::timeout(WRITE_TIMEOUT, f).await {
+        Ok(r) => Ok(r?),
+        Err(_) => Err(SshError::Io(std::io::ErrorKind::TimedOut.into())),
+    }
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum SshError {
@@ -336,9 +356,12 @@ impl<W: AsyncWrite + Unpin> PacketWriter<W> {
     }
 
     pub async fn write_raw(&mut self, b: &[u8]) -> Result<(), SshError> {
-        self.w.write_all(b).await?;
-        self.w.flush().await?;
-        Ok(())
+        let w = &mut self.w;
+        with_write_timeout(async move {
+            w.write_all(b).await?;
+            w.flush().await
+        })
+        .await
     }
 
     pub async fn write(&mut self, payload: &[u8]) -> Result<(), SshError> {
@@ -361,9 +384,7 @@ impl<W: AsyncWrite + Unpin> PacketWriter<W> {
             Some(k) => out.extend_from_slice(&k.seal(&len, &body)?),
         }
         self.seq = self.seq.wrapping_add(1);
-        self.w.write_all(&out).await?;
-        self.w.flush().await?;
-        Ok(())
+        self.write_raw(&out).await
     }
 }
 
@@ -540,8 +561,8 @@ pub trait Hooks: Send + Sync + 'static {
     fn authenticate(&self, user: &str, password: &str) -> Option<i64>;
     /// Accepts the client's remotes, returning the `host:port` channels are opened to.
     fn configure(&self, env: i64, remotes: &[Remote]) -> Result<String, String>;
-    /// The tunnel is usable.
-    fn ready(&self, env: i64, handle: SessionHandle);
+    /// The tunnel is usable; false refuses it (another one is open), ending the session.
+    fn ready(&self, env: i64, handle: SessionHandle) -> bool;
     /// The tunnel is gone.
     fn closed(&self, env: i64, session: u64);
 }
@@ -564,7 +585,7 @@ pub struct OpenedChannel {
 }
 
 #[derive(Debug)]
-enum Cmd {
+pub(crate) enum Cmd {
     Open { target: String, reply: oneshot::Sender<Result<OpenedChannel, String>> },
     Data { id: u32, data: Bytes },
     Eof { id: u32 },
@@ -620,18 +641,37 @@ impl SessionHandle {
     pub fn is_closed(&self) -> bool {
         self.tx.is_closed()
     }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(id: u64) -> (Self, mpsc::Receiver<Cmd>) {
+        let (tx, rx) = mpsc::channel(4);
+        (Self { id, tx }, rx)
+    }
 }
 
 type OpenReply = oneshot::Sender<Result<OpenedChannel, String>>;
 
 struct Chan {
     remote_id: Option<u32>,
+    /// Bytes the client may still send us on this channel.
+    recv_window: u32,
     events: mpsc::UnboundedSender<ChanEvent>,
     window: Arc<Semaphore>,
     pending: Option<(OpenReply, mpsc::UnboundedReceiver<ChanEvent>)>,
     consumed: u32,
     sent_close: bool,
     close_wanted: bool,
+}
+
+/// Where a key exchange stands (the client always starts it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KexState {
+    /// No exchange running (or ours was sent and the client's KEXINIT is awaited).
+    Idle,
+    /// The client's KEXINIT arrived; its ECDH init is next.
+    GotInit,
+    /// We replied and sent NEWKEYS; the client's NEWKEYS is next.
+    SentReply,
 }
 
 #[derive(PartialEq, Eq)]
@@ -653,8 +693,10 @@ struct Session<W> {
     session_id: Option<Vec<u8>>,
     /// Our KEXINIT went out and NEWKEYS not yet: hold other messages.
     kex_running: bool,
+    kex: KexState,
     strict: bool,
     held: VecDeque<Vec<u8>>,
+    held_bytes: usize,
     phase: Phase,
     auth_failures: u32,
     env: Option<i64>,
@@ -664,25 +706,39 @@ struct Session<W> {
     next_chan: u32,
 }
 
-/// Runs one session over an established byte stream until it ends.
-pub async fn serve<R, W>(read: R, write: W, host: Arc<HostKey>, hooks: Arc<dyn Hooks>) -> Result<(), SshError>
+/// Runs one session over an established byte stream until it ends. Everything before
+/// the tunnel is open (identification, key exchange, authentication, configuration)
+/// must finish within `handshake`.
+pub async fn serve<R, W>(
+    read: R,
+    write: W,
+    host: Arc<HostKey>,
+    hooks: Arc<dyn Hooks>,
+    handshake: Duration,
+) -> Result<(), SshError>
 where
     R: AsyncRead + Unpin + Send + 'static,
     W: AsyncWrite + Unpin + Send + 'static,
 {
+    let deadline = tokio::time::Instant::now() + handshake;
+    let timeout = || proto("handshake timeout");
     let mut out = PacketWriter::new(write);
-    out.write_raw(format!("{SERVER_ID}\r\n").as_bytes()).await?;
     let mut input = PacketReader::new(read);
-    let v_c = tokio::time::timeout(HANDSHAKE_TIMEOUT, input.read_ident())
-        .await
-        .map_err(|_| proto("identification timeout"))??;
     let mut kex = KEX_ALGS.to_vec();
     kex.push(STRICT_SERVER);
     let i_s = kexinit(&kex, HOST_KEY_ALG);
-    out.write(&i_s).await?;
+    let v_c = tokio::time::timeout_at(deadline, async {
+        out.write_raw(format!("{SERVER_ID}\r\n").as_bytes()).await?;
+        let v_c = input.read_ident().await?;
+        out.write(&i_s).await?;
+        Ok::<_, SshError>(v_c)
+    })
+    .await
+    .map_err(|_| timeout())??;
     // Reader task: decrypts packets and switches keys right after each NEWKEYS.
-    let (pkt_tx, mut pkt_rx) = mpsc::channel::<Result<Vec<u8>, SshError>>(16);
-    let (keys_in_tx, mut keys_in_rx) = mpsc::channel::<Keys>(2);
+    let (pkt_tx, mut pkt_rx) = mpsc::channel::<Result<Vec<u8>, SshError>>(READ_AHEAD);
+    // One key exchange at a time: at most one set of keys is ever pending.
+    let (keys_in_tx, mut keys_in_rx) = mpsc::channel::<Keys>(1);
     let reader = tokio::spawn(async move {
         loop {
             let p = input.read().await;
@@ -714,8 +770,10 @@ where
         i_c: vec![],
         session_id: None,
         kex_running: true,
+        kex: KexState::Idle,
         strict: false,
         held: VecDeque::new(),
+        held_bytes: 0,
         phase: Phase::Kex,
         auth_failures: 0,
         env: None,
@@ -724,12 +782,18 @@ where
         chans: HashMap::new(),
         next_chan: 0,
     };
-    let deadline = tokio::time::Instant::now() + HANDSHAKE_TIMEOUT;
     let result = loop {
         let ready = s.phase == Phase::Open;
         tokio::select! {
             p = pkt_rx.recv() => match p {
-                Some(Ok(p)) => if let Err(e) = s.packet(&p).await { break Err(e) },
+                Some(Ok(p)) => {
+                    let r = if ready {
+                        s.packet(&p).await
+                    } else {
+                        tokio::time::timeout_at(deadline, s.packet(&p)).await.unwrap_or_else(|_| Err(timeout()))
+                    };
+                    if let Err(e) = r { break Err(e) }
+                }
                 Some(Err(e)) => break Err(e),
                 None => break Err(SshError::Closed),
             },
@@ -740,7 +804,7 @@ where
                 }
                 Some(c) => if let Err(e) = s.command(c).await { break Err(e) },
             },
-            _ = tokio::time::sleep_until(deadline), if !ready => break Err(proto("handshake timeout")),
+            _ = tokio::time::sleep_until(deadline), if !ready => break Err(timeout()),
         }
     };
     reader.abort();
@@ -758,7 +822,11 @@ impl<W: AsyncWrite + Unpin> Session<W> {
         let kex_msg =
             matches!(payload.first(), Some(&(MSG_KEXINIT | MSG_NEWKEYS | MSG_KEX_ECDH_REPLY | MSG_DISCONNECT)));
         if self.kex_running && !kex_msg {
+            self.held_bytes += payload.len();
             self.held.push_back(payload);
+            if self.held.len() > MAX_HELD.0 || self.held_bytes > MAX_HELD.1 {
+                return Err(proto("too much output held during key exchange"));
+            }
             return Ok(());
         }
         self.out.write(&payload).await
@@ -774,12 +842,24 @@ impl<W: AsyncWrite + Unpin> Session<W> {
 
     async fn packet(&mut self, p: &[u8]) -> Result<(), SshError> {
         let msg = *p.first().ok_or_else(|| proto("empty message"))?;
-        let initial_kex = self.session_id.is_none();
+        let initial_kex = self.phase == Phase::Kex;
+        // While a key exchange runs, the client sends nothing but its messages.
+        if (initial_kex || self.kex != KexState::Idle)
+            && !matches!(msg, MSG_KEXINIT | MSG_KEX_ECDH_INIT | MSG_NEWKEYS | MSG_DISCONNECT)
+            && (initial_kex || !matches!(msg, MSG_IGNORE | MSG_DEBUG))
+        {
+            return Err(proto("unexpected message during key exchange"));
+        }
+        // Connection-layer messages only once authenticated.
+        if (MSG_GLOBAL_REQUEST..=127).contains(&msg) && !matches!(self.phase, Phase::Config | Phase::Open) {
+            return Err(proto("message before authentication"));
+        }
         match msg {
             MSG_KEXINIT => {
-                if !self.i_c.is_empty() {
+                if self.kex != KexState::Idle {
                     return Err(proto("unexpected KEXINIT"));
                 }
+                self.kex = KexState::GotInit;
                 if initial_kex {
                     self.strict = agree(p)?.strict;
                 } else {
@@ -795,9 +875,10 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 Ok(())
             }
             MSG_KEX_ECDH_INIT => {
-                if self.i_c.is_empty() {
+                if self.kex != KexState::GotInit {
                     return Err(proto("unexpected ECDH init"));
                 }
+                self.kex = KexState::SentReply;
                 let (reply, h, keys_in, keys_out) = server_kex(
                     (&self.v_c, SERVER_ID.as_bytes()),
                     (&self.i_c, &self.i_s),
@@ -814,7 +895,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 if self.session_id.is_none() {
                     self.session_id = Some(h.to_vec());
                 }
-                self.keys_in_tx.send(keys_in).await.map_err(|_| SshError::Closed)?;
+                self.keys_in_tx.try_send(keys_in).map_err(|_| proto("key exchange out of order"))?;
                 self.i_c.clear();
                 self.kex_running = false;
                 while let Some(m) = self.held.pop_front() {
@@ -823,12 +904,15 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 Ok(())
             }
             MSG_NEWKEYS => {
+                if self.kex != KexState::SentReply {
+                    return Err(proto("unexpected NEWKEYS"));
+                }
+                self.kex = KexState::Idle;
                 if self.phase == Phase::Kex {
                     self.phase = Phase::Auth;
                 }
                 Ok(())
             }
-            _ if initial_kex => Err(proto("unexpected message during key exchange")),
             MSG_IGNORE | MSG_DEBUG | MSG_UNIMPLEMENTED => Ok(()),
             MSG_DISCONNECT => Err(SshError::Closed),
             MSG_SERVICE_REQUEST => {
@@ -876,7 +960,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 let mut r = Rd(&p[1..]);
                 let ours = r.u32()?;
                 r.u32()?;
-                let why = r.str().unwrap_or("").to_owned();
+                let why = printable(r.str().unwrap_or(""), 200);
                 if let Some(c) = self.chans.remove(&ours)
                     && let Some((reply, _)) = c.pending
                 {
@@ -902,7 +986,10 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 if data.len() > LOCAL_MAX_PACKET as usize {
                     return Err(proto("channel packet too large"));
                 }
-                if let Some(c) = self.chans.get(&ours) {
+                if let Some(c) = self.chans.get_mut(&ours) {
+                    // The window bounds what we buffer for the channel.
+                    c.recv_window =
+                        c.recv_window.checked_sub(data.len() as u32).ok_or_else(|| proto("channel window exceeded"))?;
                     if msg == MSG_CHANNEL_DATA {
                         let _ = c.events.send(ChanEvent::Data(Bytes::copy_from_slice(data)));
                     } else {
@@ -972,7 +1059,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 return self.send(vec![MSG_USERAUTH_SUCCESS]).await;
             }
             self.auth_failures += 1;
-            tracing::warn!(user = %user, "edge tunnel: authentication failed");
+            tracing::warn!(user = %printable(&user, 64), "edge tunnel: authentication failed");
         }
         if self.auth_failures >= AUTH_ATTEMPTS {
             self.disconnect(14, "too many authentication failures").await?;
@@ -1015,16 +1102,22 @@ impl<W: AsyncWrite + Unpin> Session<W> {
             if !ok {
                 return Err(proto("tunnel configuration refused"));
             }
-            self.phase = Phase::Open;
-            if let (Some(env), Some(h)) = (self.env, self.handle.take()) {
-                self.hooks.ready(env, h);
+            if let (Some(env), Some(h)) = (self.env, self.handle.take())
+                && !self.hooks.ready(env, h)
+            {
+                self.disconnect(11, "a tunnel is already open for this environment").await?;
+                return Err(proto("a tunnel is already open for this environment"));
             }
+            self.phase = Phase::Open;
         }
         Ok(())
     }
 
     async fn window_adjust(&mut self, ours: u32, n: u32) -> Result<(), SshError> {
-        if let Some(theirs) = self.chans.get(&ours).and_then(|c| c.remote_id) {
+        if let Some(c) = self.chans.get_mut(&ours)
+            && let Some(theirs) = c.remote_id
+        {
+            c.recv_window = c.recv_window.saturating_add(n);
             let mut b = vec![MSG_CHANNEL_WINDOW_ADJUST];
             put_u32(&mut b, theirs);
             put_u32(&mut b, n);
@@ -1058,6 +1151,7 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                     ours,
                     Chan {
                         remote_id: None,
+                        recv_window: LOCAL_WINDOW,
                         events: tx,
                         window: Arc::new(Semaphore::new(0)),
                         pending: Some((reply, rx)),

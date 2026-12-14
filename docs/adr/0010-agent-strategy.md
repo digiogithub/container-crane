@@ -134,24 +134,48 @@ repository (zlib, `develop`, 2.45.0):
     is open until it sees `IDLE`, so after a session ends (and after a server restart)
     the next poll that wants a tunnel answers `IDLE` once before `REQUIRED`, and a
     `REQUIRED` older than two check-ins plus 5 s is reset the same way.
-  - **Association and status:** the first poll binds the EdgeID to the environment
-    (no waiting room: whoever holds the edge key and polls first wins, like the
-    reference with trust on first connect); a Kubernetes platform header turns the kind
-    into `kubernetes_edge_agent`. Heartbeat = a poll within two check-in intervals plus
+  - **Edge ID pinned at creation (security review, 2026-12-14):** the server fixes the
+    EdgeID when the environment is created (a random UUIDv4, or a UUID the
+    administrator supplies: native `edge_id`, compatible form field `EdgeID`) and
+    shows it with the `docker run` command. Polls must present exactly that ID
+    (constant-time comparison); anything else, including a poll before any agent was
+    seen, gets the same 403 (`Invalid Edge identifier`) as an unknown or non-edge
+    environment. There is no first-poll association: an earlier version let the first
+    poller claim an unassociated environment, and since the agent signature is a fixed
+    message valid for every agent, the server would then have sent signed Docker
+    requests to whoever polled first. The first valid poll only records the agent's
+    version and platform (a Kubernetes platform header turns the kind into
+    `kubernetes_edge_agent`), with an atomic JSON merge of the environment
+    configuration (no read-modify-write).
+  - **Status:** Heartbeat = a poll within two check-in intervals plus
     20 s; it drives `Status` and `Heartbeat` in the compatible API. Scheduled snapshots
     do not open tunnels (they keep the last data and refresh the status from the
     heartbeat); an explicit snapshot does. Compose stacks use the existing relay over
     the tunnel client.
   - **Security:** the EdgeID acts as a bearer secret (whoever has it can poll and
-    decrypt the tunnel credentials), as in the reference; the UI says so and generates
-    random UUIDs. Credentials are per environment, regenerated for every tunnel
-    request, compared in constant time and never logged; a session can only register
-    the single reverse remote matching its environment's port; requests through the
-    tunnel are still signed; the loopback listeners never leave 127.0.0.1.
+    decrypt the tunnel credentials), as in the reference, so only administrators see
+    it (native `edge.edge_id`, compatible `EdgeID`; empty for everyone else). Tunnel
+    credentials are per environment, single-use (a successful authentication uses them
+    up), expire two check-in intervals plus 30 s after they are issued, are compared in
+    constant time and never logged. While an environment has an open tunnel, another
+    session is refused (at authentication, and again when it would become ready); the
+    open one is never replaced. A session can only register the single reverse remote
+    matching its environment's port; requests through the tunnel are still signed; the
+    loopback listeners never leave 127.0.0.1.
+  - **Limits:** at most 256 simultaneous tunnel connections and 8 per source address
+    (excess connections are closed at accept); a connection must be answered (HTTP
+    upgrade) within the handshake time (30 s) and must then complete the SSH handshake,
+    authentication and configuration within another 30 s; writes time out after 30 s;
+    websocket messages and SSH packets are capped at 64 KiB (plus framing); at most 4
+    packets are read ahead; output held back during a re-key is capped (4096 messages,
+    4 MiB), and the client's data on a channel may not exceed the window we granted
+    (2 MiB), or the session is dropped. The key exchange is a strict state machine
+    (KEXINIT → ECDH init → NEWKEYS, one at a time); connection-layer messages are
+    refused before authentication. Attacker-supplied strings (user names, refusal
+    texts) are truncated and escaped before they reach a log line. The limits are
+    hidden flags (`--tunnel-handshake-timeout`, `--tunnel-max-connections`,
+    `--tunnel-max-per-ip`).
   - **Not supported yet:** edge stacks, edge jobs, edge configurations (their agent
     endpoints answer 404 after the edge-ID check; we never announce any), automatic
     onboarding with a global key (`POST /api/endpoints/global-key` → 400), async mode
-    (`/api/endpoints/edge/async` → 400), edge groups and the waiting room. Docker
-    upgrades (attach/exec hijack) through agents get the 101 but no data, for standard
-    and edge agents alike (pre-existing: the reference uses the agent's websocket
-    endpoints); follow-up.
+    (`/api/endpoints/edge/async` → 400), edge groups and the waiting room.

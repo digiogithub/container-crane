@@ -113,8 +113,10 @@ export type EnvironmentKind =
 /** Edge state of an edge environment (native API, read-only). */
 export interface EdgeView {
   edge_key: string;
-  /** Associated agent; null until its first poll. */
-  edge_id: string | null;
+  /** The edge ID the agent must be started with (administrators only). */
+  edge_id?: string;
+  /** Whether the agent has polled at least once. */
+  associated: boolean;
   checkin_interval: number;
   /** Unix time of the last poll. */
   last_check_in: number | null;

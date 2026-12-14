@@ -166,9 +166,10 @@ pub async fn compat_list(
     let f = EndpointFilter::parse(query.as_deref());
     let snaps = state.store().snapshots().await?;
     let policies = access_policies(&state, &auth).await?;
+    let admin = auth.principal.is_admin();
     let mut all: Vec<Endpoint> = Vec::new();
     for e in visible(&state, &auth).await? {
-        let dto = with_edge(&state, &e, with_policies(to_compat(&e, &snaps), &policies)).await?;
+        let dto = with_edge(&state, &e, with_policies(to_compat(&e, &snaps), &policies), admin).await?;
         all.push(super::security::with_settings(&state, dto).await?);
     }
     let available = all.len();
@@ -191,7 +192,7 @@ pub async fn summary(State(state): State<AppState>, auth: Auth) -> ApiResult<Jso
     let mut by_group: std::collections::BTreeMap<String, usize> = Default::default();
     let mut up = 0;
     for e in &envs {
-        if with_edge(&state, e, to_compat(e, &snaps)).await?.status == endpoint_status::UP {
+        if with_edge(&state, e, to_compat(e, &snaps), false).await?.status == endpoint_status::UP {
             up += 1;
         }
         let t = match e.kind {
@@ -277,11 +278,12 @@ pub async fn user_effective_access(
     Ok(Json(out))
 }
 
-/// Adds the edge fields (and heartbeat-based status) of edge environments.
-async fn with_edge(state: &AppState, env: &Environment, mut e: Endpoint) -> ApiResult<Endpoint> {
+/// Adds the edge fields (and heartbeat-based status) of edge environments; the edge
+/// ID only for administrators (`show_id`).
+async fn with_edge(state: &AppState, env: &Environment, mut e: Endpoint, show_id: bool) -> ApiResult<Endpoint> {
     if env.kind.is_edge() {
         let config = state.store().environment_config(env.id).await?;
-        e.edge = super::edge::compat_fields(state, env, &config);
+        e.edge = super::edge::compat_fields(state, env, &config, show_id);
         e.status = if e.edge.heartbeat { endpoint_status::UP } else { endpoint_status::DOWN };
     }
     Ok(e)
@@ -289,7 +291,7 @@ async fn with_edge(state: &AppState, env: &Environment, mut e: Endpoint) -> ApiR
 
 /// Compatible view of one environment with its latest snapshot.
 pub async fn endpoint_dto(state: &AppState, env: Environment) -> ApiResult<Endpoint> {
-    let e = with_edge(state, &env, to_compat(&env, &state.store().snapshots().await?)).await?;
+    let e = with_edge(state, &env, to_compat(&env, &state.store().snapshots().await?), false).await?;
     super::security::with_settings(state, e).await
 }
 
@@ -301,7 +303,7 @@ pub async fn compat_get(State(state): State<AppState>, auth: Auth, Path(id): Pat
     }
     let policies = access_policies(&state, &auth).await?;
     let e = with_policies(to_compat(&env, &state.store().snapshots().await?), &policies);
-    let e = with_edge(&state, &env, e).await?;
+    let e = with_edge(&state, &env, e, auth.principal.is_admin()).await?;
     Ok(Json(super::security::with_settings(&state, e).await?))
 }
 
@@ -336,6 +338,10 @@ pub struct EnvironmentDto {
     /// `--edge-checkin-interval`).
     #[serde(default, skip_serializing)]
     pub checkin_interval: Option<u64>,
+    /// Edge environments: the agent's edge ID, a UUID (write-only; default: a random
+    /// one, returned in `edge`).
+    #[serde(default, skip_serializing)]
+    pub edge_id: Option<String>,
     /// Edge environments: key, association and tunnel state (read-only).
     #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub edge: Option<super::edge::EdgeView>,
@@ -356,6 +362,7 @@ impl From<Environment> for EnvironmentDto {
             tls_enabled: false,
             tunnel_addr: None,
             checkin_interval: None,
+            edge_id: None,
             edge: None,
         }
     }
@@ -367,7 +374,7 @@ pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<V
     for e in visible(&state, &auth).await? {
         let config = state.store().environment_config(e.id).await?;
         let tls = config.get("tls_secret").is_some() || config.get("agent_cert_sha256").is_some();
-        let edge = super::edge::view(&state, &e, &config);
+        let edge = super::edge::view(&state, &e, &config, auth.principal.is_admin());
         out.push(EnvironmentDto { tls_enabled: tls, edge, ..e.into() });
     }
     Ok(Json(out))
@@ -430,7 +437,13 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
             }
         }
         EnvironmentKind::DockerEdgeAgent | EnvironmentKind::KubernetesEdgeAgent => {
-            let (server, edge) = super::edge::edge_config(state, &p.url, p.tunnel_addr.as_deref(), p.checkin_interval)?;
+            let (server, edge) = super::edge::edge_config(
+                state,
+                &p.url,
+                p.tunnel_addr.as_deref(),
+                p.checkin_interval,
+                p.edge_id.as_deref(),
+            )?;
             url = server;
             config.extend(edge);
         }
@@ -459,7 +472,8 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
     if config.as_object().is_some_and(|c| !c.is_empty()) {
         state.store().set_environment_config(env.id, &config).await?;
     }
-    let edge = super::edge::view(state, &env, &config);
+    // Only administrators create environments.
+    let edge = super::edge::view(state, &env, &config, true);
     Ok(EnvironmentDto { tls_enabled, edge, ..EnvironmentDto::from(env) })
 }
 
@@ -542,12 +556,13 @@ pub async fn compat_create(
             tls_enabled: false,
             tunnel_addr: get("edgetunnelserveraddress"),
             checkin_interval: get("edgecheckininterval").and_then(|v| v.parse().ok()),
+            edge_id: get("edgeid"),
             edge: None,
         },
     )
     .await?;
     let env = state.store().environment(created.id).await?;
-    Ok(Json(with_edge(&state, &env, to_compat(&env, &[])).await?))
+    Ok(Json(with_edge(&state, &env, to_compat(&env, &[]), true).await?))
 }
 
 /// `DELETE /api/crane/environments/{id}` (admin).

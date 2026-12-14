@@ -1,8 +1,10 @@
 //! Edge agents (ADR 0010): the poll endpoint and the calls an agent makes next, all
 //! authenticated by the agent's edge ID (`X-PortainerAgent-EdgeID`) instead of a user.
-//! The first poll with an edge ID associates it with the environment; later polls
-//! with another ID are refused.
+//! The edge ID is fixed when the environment is created (a random UUID unless the
+//! administrator gives one); a call with any other ID is refused with the same 403 as
+//! every other failure, so nothing can claim an environment by polling first.
 
+use crate::tunnel::constant_time_eq;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -15,14 +17,31 @@ use serde::Serialize;
 use super::error::{ApiError, ApiResult};
 use crate::state::{AppState, now_unix};
 
-/// Edge settings of a new environment: the URL agents poll and the tunnel address
-/// written into the edge key. `server_url` defaults to `--public-url`; the tunnel
-/// address to the host of that URL with the tunnel listener's port.
+/// Every refused edge call gets this same answer (unknown environment, not an edge
+/// one, missing or wrong edge ID), so a caller learns nothing from the difference.
+fn refused() -> ApiError {
+    ApiError::forbidden("Invalid Edge identifier")
+}
+
+/// The edge ID of a new environment: the given one when it is a UUID, else a random one.
+fn pinned_edge_id(given: Option<&str>) -> ApiResult<String> {
+    match given.map(str::trim).filter(|g| !g.is_empty()) {
+        Some(g) if g.len() == 36 && uuid::Uuid::try_parse(g).is_ok() => Ok(g.to_owned()),
+        Some(_) => Err(ApiError::bad_request("The edge ID must be a UUID")),
+        None => Ok(uuid::Uuid::new_v4().to_string()),
+    }
+}
+
+/// Edge settings of a new environment: the edge ID its agent must present, the URL
+/// agents poll and the tunnel address written into the edge key. `server_url`
+/// defaults to `--public-url`; the tunnel address to the host of that URL with the
+/// tunnel listener's port.
 pub(crate) fn edge_config(
     state: &AppState,
     server_url: &str,
     tunnel_addr: Option<&str>,
     checkin: Option<u64>,
+    edge_id: Option<&str>,
 ) -> ApiResult<(String, serde_json::Map<String, serde_json::Value>)> {
     let server = match server_url.trim() {
         "" => state.config().public_url.clone().unwrap_or_default(),
@@ -54,6 +73,7 @@ pub(crate) fn edge_config(
         return Err(ApiError::bad_request("The URL must not contain '|'"));
     }
     let mut config = serde_json::Map::new();
+    config.insert("edge_id".into(), pinned_edge_id(edge_id)?.into());
     config.insert("edge_server_url".into(), server.clone().into());
     config.insert("edge_tunnel_addr".into(), tunnel.into());
     if let Some(c) = checkin.filter(|c| *c > 0) {
@@ -82,14 +102,20 @@ pub(crate) fn heartbeat(state: &AppState, env: i64, checkin: u64) -> bool {
     state.tunnels().last_check_in(env).is_some_and(|t| now_unix() <= t + 2 * checkin + 20)
 }
 
-/// Edge fields of the compatible environment view.
-pub(crate) fn compat_fields(state: &AppState, env: &Environment, config: &serde_json::Value) -> EdgeFields {
+/// Edge fields of the compatible environment view. The edge ID is a credential: only
+/// administrators (`show_id`) get it.
+pub(crate) fn compat_fields(
+    state: &AppState,
+    env: &Environment,
+    config: &serde_json::Value,
+    show_id: bool,
+) -> EdgeFields {
     if !env.kind.is_edge() {
         return EdgeFields::default();
     }
     let checkin = checkin_of(state, config);
     EdgeFields {
-        edge_id: config["edge_id"].as_str().unwrap_or_default().to_owned(),
+        edge_id: if show_id { config["edge_id"].as_str().unwrap_or_default().to_owned() } else { String::new() },
         edge_key: edge_key(state, env, config),
         edge_checkin_interval: checkin as i64,
         last_check_in_date: state.tunnels().last_check_in(env.id).unwrap_or(0) as i64,
@@ -101,8 +127,12 @@ pub(crate) fn compat_fields(state: &AppState, env: &Environment, config: &serde_
 #[derive(Debug, Clone, Serialize)]
 pub struct EdgeView {
     pub edge_key: String,
-    /// Associated agent (`None` until its first poll).
+    /// The edge ID the agent must be started with (administrators only: it is the
+    /// agent's credential).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub edge_id: Option<String>,
+    /// Whether the agent has polled at least once.
+    pub associated: bool,
     pub checkin_interval: u64,
     /// Unix time of the last poll seen by this process.
     pub last_check_in: Option<u64>,
@@ -114,12 +144,13 @@ pub struct EdgeView {
     pub tunnel_addr: String,
 }
 
-pub(crate) fn view(state: &AppState, env: &Environment, config: &serde_json::Value) -> Option<EdgeView> {
+pub(crate) fn view(state: &AppState, env: &Environment, config: &serde_json::Value, show_id: bool) -> Option<EdgeView> {
     env.kind.is_edge().then(|| {
         let checkin = checkin_of(state, config);
         EdgeView {
             edge_key: edge_key(state, env, config),
-            edge_id: config["edge_id"].as_str().map(str::to_owned),
+            edge_id: config["edge_id"].as_str().filter(|_| show_id).map(str::to_owned),
+            associated: config.get("edge_associated_at").is_some(),
             checkin_interval: checkin,
             last_check_in: state.tunnels().last_check_in(env.id),
             heartbeat: heartbeat(state, env.id, checkin),
@@ -139,57 +170,58 @@ fn header_str<'a>(h: &'a HeaderMap, k: &str) -> Option<&'a str> {
 }
 
 /// The environment an edge call is about, checking the caller's edge ID.
-async fn edge_env(state: &AppState, id: i64, headers: &HeaderMap) -> ApiResult<(Environment, serde_json::Value)> {
-    let edge_id = header_str(headers, HEADER_EDGE_ID).ok_or_else(|| ApiError::forbidden("Missing Edge identifier"))?;
-    // Same answer for unknown and non-edge environments.
-    let env = state.store().environment(id).await.ok().filter(|e| e.kind.is_edge());
-    let env = env.ok_or_else(|| ApiError::forbidden("Unknown Edge environment"))?;
-    let config = state.store().environment_config(id).await?;
-    match config["edge_id"].as_str() {
-        Some(known) if known == edge_id => Ok((env, config)),
-        Some(_) => Err(ApiError::forbidden("Invalid Edge identifier")),
-        None => Err(ApiError::forbidden("No Edge agent is associated with this environment yet")),
+async fn edge_env(
+    state: &AppState,
+    id: i64,
+    headers: &HeaderMap,
+) -> ApiResult<(Environment, serde_json::Value, String)> {
+    let given = header_str(headers, HEADER_EDGE_ID).ok_or_else(refused)?;
+    let env = state.store().environment(id).await.ok().filter(|e| e.kind.is_edge()).ok_or_else(refused)?;
+    let config = state.store().environment_config(id).await.map_err(|_| refused())?;
+    let pinned = config["edge_id"].as_str().ok_or_else(refused)?;
+    if !constant_time_eq(pinned.as_bytes(), given.as_bytes()) {
+        return Err(refused());
     }
+    Ok((env, config, given.to_owned()))
 }
 
 /// `GET /api/endpoints/{id}/edge/status`: the agent's poll.
 pub async fn status(State(state): State<AppState>, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Response> {
-    let edge_id = header_str(&headers, HEADER_EDGE_ID).ok_or_else(|| ApiError::forbidden("Missing Edge identifier"))?;
-    let env = state.store().environment(id).await.ok().filter(|e| e.kind.is_edge());
-    let mut env = env.ok_or_else(|| ApiError::forbidden("Unknown Edge environment"))?;
-    let mut config = state.store().environment_config(id).await?;
-    let version = header_str(&headers, HEADER_EDGE_VERSION).map(str::to_owned);
-    match config["edge_id"].as_str() {
-        Some(known) if known == edge_id => {}
-        Some(_) => return Err(ApiError::forbidden("Invalid Edge identifier")),
-        None => {
-            // First poll: associate this agent; it tells which platform it runs on.
-            let kind = match header_str(&headers, HEADER_EDGE_PLATFORM) {
-                Some("2") => EnvironmentKind::KubernetesEdgeAgent,
-                Some("1" | "3") => EnvironmentKind::DockerEdgeAgent,
-                _ => env.kind,
-            };
-            if !config.is_object() {
-                config = serde_json::json!({});
-            }
-            config["edge_id"] = edge_id.into();
-            if let Some(v) = &version {
-                config["agent_version"] = v.clone().into();
-            }
-            state.store().set_environment_config(id, &config).await?;
-            if kind != env.kind {
-                state.store().set_environment_kind(id, kind).await?;
-                env.kind = kind;
-            }
-            state.forget_engine(id);
-            tracing::info!(environment = id, kind = ?kind, "edge agent associated");
-            // First snapshot through the tunnel, so the environment shows its contents.
-            let st = state.clone();
-            let e = env.clone();
-            tokio::spawn(async move {
-                crate::jobs::snapshot_environment_with(&st, &e, true).await;
-            });
-        }
+    let (mut env, config, edge_id) = edge_env(&state, id, &headers).await?;
+    let edge_id = edge_id.as_str();
+    let version = header_str(&headers, HEADER_EDGE_VERSION).map(|v| v.chars().take(64).collect::<String>());
+    // The agent says which platform it runs on.
+    let kind = match header_str(&headers, HEADER_EDGE_PLATFORM) {
+        Some("2") => EnvironmentKind::KubernetesEdgeAgent,
+        Some("1" | "3") => EnvironmentKind::DockerEdgeAgent,
+        _ => env.kind,
+    };
+    let first = config.get("edge_associated_at").is_none();
+    let mut patch = serde_json::Map::new();
+    if first {
+        patch.insert("edge_associated_at".into(), now_unix().into());
+    }
+    if let Some(v) = &version
+        && config["agent_version"].as_str() != Some(v.as_str())
+    {
+        patch.insert("agent_version".into(), v.clone().into());
+    }
+    if !patch.is_empty() {
+        state.store().merge_environment_config(id, &patch).await?;
+    }
+    if kind != env.kind {
+        state.store().set_environment_kind(id, kind).await?;
+        env.kind = kind;
+        state.forget_engine(id);
+    }
+    if first {
+        tracing::info!(environment = id, kind = ?kind, "edge agent polled for the first time");
+        // First snapshot through the tunnel, so the environment shows its contents.
+        let st = state.clone();
+        let e = env.clone();
+        tokio::spawn(async move {
+            crate::jobs::snapshot_environment_with(&st, &e, true).await;
+        });
     }
     let checkin = checkin_of(&state, &config);
     let wait = std::time::Duration::from_secs((checkin * 3 + 20).min(120));
@@ -229,7 +261,7 @@ pub async fn nothing_here(
     if let Some(id) = id {
         edge_env(&state, id, &headers).await?;
     } else if header_str(&headers, HEADER_EDGE_ID).is_none() {
-        return Err(ApiError::forbidden("Missing Edge identifier"));
+        return Err(refused());
     }
     Err(ApiError::not_found("Edge stacks, jobs and configurations are not supported"))
 }
@@ -263,14 +295,18 @@ mod tests {
     #[tokio::test]
     async fn edge_config_defaults_the_tunnel_to_the_url_host() {
         let (_d, s) = state().await;
-        let (url, c) = edge_config(&s, "http://10.1.2.3:9000/", None, Some(7)).unwrap();
+        let (url, c) = edge_config(&s, "http://10.1.2.3:9000/", None, Some(7), None).unwrap();
         assert_eq!(url, "http://10.1.2.3:9000");
+        assert!(uuid::Uuid::try_parse(c["edge_id"].as_str().unwrap()).is_ok(), "random UUID");
         assert_eq!(c["edge_tunnel_addr"], "10.1.2.3:8123");
         assert_eq!(c["edge_checkin_interval"], 7);
-        let (_, c) = edge_config(&s, "https://crane.example", Some("tunnel.example:443"), None).unwrap();
+        let id = "0b8e3f2a-6c1d-4e5f-9a7b-8c9d0e1f2a3b";
+        let (_, c) = edge_config(&s, "https://crane.example", Some("tunnel.example:443"), None, Some(id)).unwrap();
         assert_eq!(c["edge_tunnel_addr"], "tunnel.example:443");
-        assert!(edge_config(&s, "ftp://x", None, None).is_err());
-        assert!(edge_config(&s, "", None, None).is_err(), "no --public-url");
-        assert!(edge_config(&s, "http://x", Some("nohost"), None).is_err());
+        assert_eq!(c["edge_id"], id);
+        assert!(edge_config(&s, "https://crane.example", None, None, Some("my-agent")).is_err(), "not a UUID");
+        assert!(edge_config(&s, "ftp://x", None, None, None).is_err());
+        assert!(edge_config(&s, "", None, None, None).is_err(), "no --public-url");
+        assert!(edge_config(&s, "http://x", Some("nohost"), None, None).is_err());
     }
 }

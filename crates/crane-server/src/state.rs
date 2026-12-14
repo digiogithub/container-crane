@@ -92,7 +92,12 @@ impl AppState {
         let agent = agent_signer(&store, &secrets).await?;
         let tunnels = crate::tunnel::Tunnels::new(
             tunnel_host_key(&store, &secrets).await?,
-            Duration::from_secs(config.edge_tunnel_idle.max(1)),
+            crate::tunnel::Limits {
+                idle: Duration::from_secs(config.edge_tunnel_idle.max(1)),
+                handshake: Duration::from_secs(config.tunnel_handshake_timeout.max(1)),
+                max_connections: config.tunnel_max_connections.max(1),
+                max_per_ip: config.tunnel_max_per_ip.max(1),
+            },
         );
         let jwt = JwtKeys::new(&jwt_key(&store, &secrets).await?, config.session_timeout)?;
         bootstrap_admin(&config, &store).await?;

@@ -43,6 +43,24 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Sets the top-level keys of `patch` in an environment's configuration in one
+    /// statement (no read-modify-write race with other writers); `null` removes a key.
+    pub async fn merge_environment_config(
+        &self,
+        id: EnvironmentId,
+        patch: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<()> {
+        let r = sqlx::query("UPDATE environments SET config = json_patch(config, ?) WHERE id = ?")
+            .bind(serde_json::to_string(patch)?)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -73,6 +91,10 @@ mod tests {
         assert_eq!(s.environment_config(e.id).await.unwrap(), serde_json::json!({}));
         s.set_environment_config(e.id, &serde_json::json!({"kubeconfig_secret": 3})).await.unwrap();
         assert_eq!(s.environment_config(e.id).await.unwrap()["kubeconfig_secret"], 3);
+        let patch = serde_json::json!({"agent_version": "2.27.9", "kubeconfig_secret": null});
+        s.merge_environment_config(e.id, patch.as_object().unwrap()).await.unwrap();
+        assert_eq!(s.environment_config(e.id).await.unwrap(), serde_json::json!({"agent_version": "2.27.9"}));
+        assert!(s.merge_environment_config(999, patch.as_object().unwrap()).await.is_err());
     }
 }
 
