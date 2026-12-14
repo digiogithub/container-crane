@@ -20,6 +20,7 @@ mod stacks;
 mod teams;
 mod templates;
 mod users;
+mod webhooks;
 
 use std::path::Path;
 use std::str::FromStr;
@@ -40,6 +41,7 @@ pub use stacks::{EnvVar, GitConfig, NewStack, StackRecord};
 pub use teams::{Membership, TeamRecord};
 pub use templates::{CustomTemplateRecord, NewCustomTemplate};
 pub use users::{NewUser, UserRecord};
+pub use webhooks::Webhook;
 
 /// Store errors.
 #[derive(Debug, thiserror::Error)]

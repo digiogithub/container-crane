@@ -72,6 +72,10 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | DELETE | `/api/endpoints/{id}` | ✅ | stored secrets removed too | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | PUT | `/api/endpoints/{id}/settings` | 🟡 | `SecuritySettings` enforced for regular users (Docker proxy bodies and compose stacks); `EnableGPUManagement`/`Gpus` stored only | `docker_proxy.rs::security_settings_restrict_regular_users` |
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
+| GET/POST | `/api/webhooks` | ✅ | service webhooks (`WebhookType` 1); `filters={ResourceID,EndpointID}`; list limited to reachable environments | `docker_proxy.rs::service_webhooks_and_force_update` |
+| PUT/DELETE | `/api/webhooks/{id}` | ✅ | PUT changes `RegistryID` | `docker_proxy.rs::service_webhooks_and_force_update` |
+| POST | `/api/webhooks/{token}?tag=` | ✅ | unauthenticated; force update with image pull (optionally a new tag) | `docker_proxy.rs::service_webhooks_and_force_update` |
+| PUT | `/api/endpoints/{id}/forceupdateservice` | ✅ | `{serviceID, pullImage}` | `docker_proxy.rs::service_webhooks_and_force_update` |
 | GET | `/api/docker/{id}/dashboard` | ✅ | container/image/volume/network/service/stack counts, ownership-filtered | `docker_proxy.rs::docker_dashboard_and_recreate` |
 | POST | `/api/docker/{id}/containers/{containerId}/recreate` | ✅ | `PullImage`; same config and networks, old container restored on failure, ownership follows | `docker_proxy.rs::docker_dashboard_and_recreate` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; resource ownership for Standard users (lists filtered, per-resource checks, creations owned; ADR 0007); no hijacked attach | `docker_proxy.rs::*` |

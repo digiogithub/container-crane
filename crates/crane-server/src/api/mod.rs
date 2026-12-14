@@ -22,6 +22,7 @@ mod system;
 mod teams;
 mod templates;
 mod users;
+mod webhooks;
 mod ws;
 
 use axum::Router;
@@ -75,6 +76,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/docker/{id}/dashboard", get(docker_extra::dashboard))
+        .route("/api/endpoints/{id}/forceupdateservice", put(webhooks::force_update))
+        .route("/api/webhooks", get(webhooks::list).post(webhooks::create))
+        .route("/api/webhooks/{id}", put(webhooks::update).delete(webhooks::delete).post(webhooks::execute))
         .route("/api/docker/{id}/containers/{container}/recreate", post(docker_extra::recreate))
         .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
         .route("/api/endpoints/{id}/kubernetes/helm", get(helm::releases).post(helm::install))

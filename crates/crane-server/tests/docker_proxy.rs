@@ -54,6 +54,22 @@ async fn mock_engine(dir: &std::path::Path) -> String {
         .route("/containers/{id}/stop", post(|| async { StatusCode::NO_CONTENT }))
         .route("/containers/{id}/rename", post(|| async { StatusCode::NO_CONTENT }))
         .route("/containers/{id}/start", post(|| async { StatusCode::NO_CONTENT }))
+        .route(
+            "/services/{id}",
+            get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                if id != "svc1" {
+                    return (StatusCode::NOT_FOUND, axum::Json(json!({"message": "service not found"})));
+                }
+                (StatusCode::OK, axum::Json(json!({"ID": "svc1", "Version": {"Index": 7}, "Spec": {"Name": "web", "TaskTemplate": {"ContainerSpec": {"Image": "nginx:1.25@sha256:abc"}}}})))
+            }),
+        )
+        .route(
+            "/services/{id}/update",
+            post(|axum::extract::RawQuery(q): axum::extract::RawQuery, body: axum::Json<Value>| async move {
+                // Echo what the engine received.
+                axum::Json(json!({"query": q, "spec": body.0}))
+            }),
+        )
         .route("/networks", get(|| async { axum::Json(json!([{"Id": "n1", "Name": "bridge"}])) }))
         .route(
             "/v1.45/build",
@@ -1166,4 +1182,66 @@ async fn docker_dashboard_and_recreate() {
     let (s, _) =
         call(&t.router, Method::POST, &format!("/api/docker/{id}/containers/zzz/recreate"), &t.admin, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn service_webhooks_and_force_update() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "local", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (s, r) = call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/endpoints/{id}/forceupdateservice"),
+        &t.admin,
+        Some(json!({"serviceID": "svc1", "pullImage": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["query"], "version=7");
+    assert_eq!(r["spec"]["TaskTemplate"]["ForceUpdate"], 1);
+    assert_eq!(r["spec"]["TaskTemplate"]["ContainerSpec"]["Image"], "nginx:1.25", "digest dropped to pull again");
+
+    let (s, w) = call(
+        &t.router,
+        Method::POST,
+        "/api/webhooks",
+        &t.admin,
+        Some(json!({"ResourceID": "svc1", "EndpointID": id, "WebhookType": 1})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{w}");
+    let token = w["Token"].as_str().unwrap().to_owned();
+    let dup = json!({"ResourceID": "svc1", "EndpointID": id, "WebhookType": 1});
+    assert_eq!(call(&t.router, Method::POST, "/api/webhooks", &t.admin, Some(dup)).await.0, StatusCode::CONFLICT);
+    let filters = format!("/api/webhooks?filters=%7B%22ResourceID%22%3A%22svc1%22%2C%22EndpointID%22%3A{id}%7D");
+    let (_, list) = call(&t.router, Method::GET, &filters, &t.admin, None).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+
+    // The token alone triggers it, with an optional new tag.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/api/webhooks/{token}?tag=1.27"))
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(t.router.clone().oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT);
+    for bad in
+        [format!("/api/webhooks/{token}?tag=a/b"), "/api/webhooks/00000000-0000-0000-0000-000000000000".to_owned()]
+    {
+        let req = Request::builder().method(Method::POST).uri(bad.clone()).body(Body::empty()).unwrap();
+        assert_ne!(t.router.clone().oneshot(req).await.unwrap().status(), StatusCode::NO_CONTENT, "{bad}");
+    }
+    let wid = w["Id"].as_i64().unwrap();
+    let (s, w2) =
+        call(&t.router, Method::PUT, &format!("/api/webhooks/{wid}"), &t.admin, Some(json!({"RegistryID": 99}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "{w2}");
+    let (s, _) = call(&t.router, Method::DELETE, &format!("/api/webhooks/{wid}"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
 }

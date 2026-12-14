@@ -4,8 +4,11 @@
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
+use axum::http::StatusCode;
 use crane_core::ownership::kind;
 use crane_core::rbac::Permission;
+use crane_docker::engine::{EngineAddr, EngineClient};
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
 
 use super::auth::Auth;
@@ -13,6 +16,89 @@ use super::environments::access;
 use super::error::{ApiError, ApiResult};
 use super::ownership as own;
 use crate::state::AppState;
+
+/// One JSON call to the engine; non-2xx (except 304) becomes 502 with the engine's message.
+pub(crate) async fn engine_call(
+    client: &EngineClient<Body>,
+    addr: &EngineAddr,
+    method: &str,
+    path: String,
+    body: Option<Value>,
+    registry_auth: Option<String>,
+) -> ApiResult<Value> {
+    let mut req = axum::http::Request::builder().method(method).uri(path);
+    if let Some(h) = registry_auth {
+        req = req.header("x-registry-auth", h);
+    }
+    let body = match body {
+        Some(b) => {
+            req = req.header("content-type", "application/json");
+            Body::from(serde_json::to_vec(&b).map_err(ApiError::internal)?)
+        }
+        None => Body::empty(),
+    };
+    let req = req.body(body).map_err(ApiError::internal)?;
+    let res = crane_docker::proxy::forward(client, addr, req)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Docker request failed", format!("{e:?}")))?;
+    let status = res.status();
+    let bytes = res.into_body().collect().await.map(|c| c.to_bytes()).unwrap_or_default();
+    if !status.is_success() && status != StatusCode::NOT_MODIFIED {
+        let msg = serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .and_then(|v| v["message"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
+        let code = if status == StatusCode::NOT_FOUND { StatusCode::NOT_FOUND } else { StatusCode::BAD_GATEWAY };
+        return Err(ApiError::new(code, "Docker request failed", msg));
+    }
+    Ok(serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
+}
+
+/// Forces a Swarm service to redeploy its tasks (`ForceUpdate` + 1), optionally with a
+/// new image tag and re-resolving the image (pull). Returns the engine's answer.
+pub(crate) async fn force_update_service(
+    state: &AppState,
+    client: &EngineClient<Body>,
+    addr: &EngineAddr,
+    service: &str,
+    pull: bool,
+    tag: Option<&str>,
+    registry_id: i64,
+) -> ApiResult<Value> {
+    let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
+    let svc = engine_call(client, addr, "GET", format!("/services/{}", enc(service)), None, None).await?;
+    let version = svc.pointer("/Version/Index").and_then(Value::as_i64).unwrap_or(0);
+    let mut spec = svc["Spec"].clone();
+    let image =
+        spec.pointer("/TaskTemplate/ContainerSpec/Image").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut new_image = image.clone();
+    if pull || tag.is_some() {
+        // Drop the pinned digest so the engine resolves the tag again.
+        new_image = new_image.split('@').next().unwrap_or_default().to_owned();
+    }
+    if let Some(t) = tag {
+        let slash = new_image.rfind('/').map(|i| i + 1).unwrap_or(0);
+        if let Some(colon) = new_image[slash..].find(':') {
+            new_image.truncate(slash + colon);
+        }
+        new_image = format!("{new_image}:{t}");
+    }
+    if let Some(cs) = spec.pointer_mut("/TaskTemplate/ContainerSpec") {
+        cs["Image"] = Value::String(new_image.clone());
+    }
+    if let Some(tt) = spec.pointer_mut("/TaskTemplate") {
+        let n = tt.get("ForceUpdate").and_then(Value::as_i64).unwrap_or(0);
+        tt["ForceUpdate"] = json!(n + 1);
+    }
+    let auth = if registry_id > 0 {
+        let r = state.store().registry(registry_id).await.map_err(|_| ApiError::bad_request("Unknown registry"))?;
+        state.registry_auth(&r).await.map_err(ApiError::internal)?.map(|a| crane_docker::registry::x_registry_auth(&a))
+    } else {
+        super::registries::pull_auth(state, &new_image, None).await?
+    };
+    engine_call(client, addr, "POST", format!("/services/{}/update?version={version}", enc(service)), Some(spec), auth)
+        .await
+}
 
 /// `GET /api/docker/{id}/dashboard`: resource counts, filtered by ownership for
 /// restricted users like the lists they would get through the proxy.
@@ -114,35 +200,8 @@ pub async fn recreate(
         super::security::check_container(&s, &json!({"HostConfig": old["HostConfig"]}))?;
     }
 
-    let call = |method: &str, path: String, body: Option<Value>| {
-        let (client, addr) = (&client, &addr);
-        let method = method.to_owned();
-        async move {
-            let mut req = axum::http::Request::builder().method(method.as_str()).uri(path);
-            let body = match body {
-                Some(b) => {
-                    req = req.header("content-type", "application/json");
-                    Body::from(serde_json::to_vec(&b).unwrap_or_default())
-                }
-                None => Body::empty(),
-            };
-            let req = req.body(body).map_err(ApiError::internal)?;
-            let res = crane_docker::proxy::forward(client, addr, req).await.map_err(|e| {
-                ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "Docker request failed", format!("{e:?}"))
-            })?;
-            let status = res.status();
-            let bytes =
-                http_body_util::BodyExt::collect(res.into_body()).await.map(|c| c.to_bytes()).unwrap_or_default();
-            if !status.is_success() && status != axum::http::StatusCode::NOT_MODIFIED {
-                let msg = serde_json::from_slice::<Value>(&bytes)
-                    .ok()
-                    .and_then(|v| v["message"].as_str().map(str::to_owned))
-                    .unwrap_or_else(|| String::from_utf8_lossy(&bytes).into_owned());
-                return Err(ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "Docker request failed", msg));
-            }
-            Ok(serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
-        }
-    };
+    let call =
+        |method: &'static str, path: String, body: Option<Value>| engine_call(&client, &addr, method, path, body, None);
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
 
     if pull {
@@ -153,11 +212,11 @@ pub async fn recreate(
         }
         let res = crane_docker::proxy::forward(&client, &addr, req.body(Body::empty()).map_err(ApiError::internal)?)
             .await
-            .map_err(|e| ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "Pull failed", format!("{e:?}")))?;
+            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Pull failed", format!("{e:?}")))?;
         let ok = res.status().is_success();
-        let _ = http_body_util::BodyExt::collect(res.into_body()).await;
+        let _ = res.into_body().collect().await;
         if !ok {
-            return Err(ApiError::new(axum::http::StatusCode::BAD_GATEWAY, "Pull failed", image));
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Pull failed", image));
         }
     }
 
