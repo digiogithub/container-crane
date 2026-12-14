@@ -21,7 +21,8 @@ crates/
   crane-docker/            Docker/Swarm via bollard; Docker API reverse proxy
   crane-kube/              Kubernetes via kube-rs; Helm; kubectl shell; API proxy
   crane-auth/              passwords, JWT, API keys, OAuth2/OIDC (GitHub, Google) + allow-list
-  crane-compat/            Portainer-compatible API: DTOs (PascalCase JSON), enums, routes
+  crane-compat/            Portainer-compatible API: DTOs (PascalCase JSON), enums, conversions (pure;
+                           handlers live in crane-server/src/api)
   crane-migrate/           read-only BoltDB reader + portainer.db importer
   crane-wasm/              wasm-bindgen crate used by web workers (not a default member)
 web/                       web UI (PWA); see its README and the frontend ADR
@@ -44,10 +45,11 @@ Rust toolchain lives in `~/.cargo/bin` (prepend it to PATH if `cargo` is not fou
 | Task | Command |
 |------|---------|
 | Check | `cargo check --workspace` |
-| Test | `cargo test --workspace` (prefer the Sluice `verify` tool when available) |
+| Gates | Sluice `verify` tool (gates `fmt`, `clippy`, `test` in `.sluice.toml`; they run through `scripts/with-rust.sh` so `~/.cargo/bin` is on PATH) |
+| Test | `cargo test --workspace` (only when Sluice is unavailable) |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format | `cargo fmt --all` |
-| Run server | `cargo run -p crane-server -- --help` (TODO: flags) |
+| Run server | `cargo run -p crane-server -- --data ./data --bind 127.0.0.1:9000` (`--help` lists flags) |
 | WASM | `wasm-pack build crates/crane-wasm --target web --out-dir ../../web/src/wasm/pkg` (TODO) |
 | Web UI | `cd web && pnpm install && pnpm dev` (TODO) |
 | Helm lint | `helm lint charts/container-crane` |

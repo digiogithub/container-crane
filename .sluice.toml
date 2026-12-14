@@ -1,0 +1,49 @@
+# Sluice repository configuration, written by `sluice init`.
+# Commit it: the gates are shared by everyone who works on this repository.
+# weight: a number is a ceiling in budget units (roughly the CPU threads the
+# gate uses); "auto" starts at half the daemon budget and learns a lower
+# weight from measured runs (needs Sluice 0.4.0). An omitted weight means 1.
+version = 1
+
+[defaults]
+agent_hook_policy = "fail-fast"   # fail-fast | wait | run-unqueued
+human_hook_policy = "wait"        # wait | run-unqueued
+tail_lines = 40
+
+# Detected at the root: rust.
+# Projects below the root are not configured; add their gates by hand:
+#   crates/crane-auth (Cargo.toml)
+#   crates/crane-compat (Cargo.toml)
+#   crates/crane-core (Cargo.toml)
+#   crates/crane-docker (Cargo.toml)
+#   crates/crane-kube (Cargo.toml)
+#   crates/crane-migrate (Cargo.toml)
+#   crates/crane-server (Cargo.toml)
+#   crates/crane-store (Cargo.toml)
+#   crates/crane-wasm (Cargo.toml)
+
+[gates.fmt]
+# Detected from Cargo.toml.
+cmd = "scripts/with-rust.sh cargo fmt --check"
+weight = 1
+timeout = "10m"
+hooks = ["pre-commit"]
+key_inputs = ["scripts/with-rust.sh rustc --version"]
+
+[gates.clippy]
+# Detected from Cargo.toml.
+cmd = "scripts/with-rust.sh cargo clippy --workspace --all-targets -- -D warnings"
+weight = "auto"
+timeout = "20m"
+hooks = ["pre-commit"]
+key_inputs = ["scripts/with-rust.sh rustc --version", "scripts/with-rust.sh cargo clippy --version"]
+env = { CARGO_BUILD_JOBS = "4" }
+
+[gates.test]
+# Detected from Cargo.toml.
+cmd = "scripts/with-rust.sh cargo test --workspace"
+weight = "auto"
+timeout = "30m"
+hooks = ["pre-push"]
+key_inputs = ["scripts/with-rust.sh rustc --version"]
+env = { CARGO_BUILD_JOBS = "4" }
