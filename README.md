@@ -5,13 +5,22 @@ standalone, Docker Swarm and Kubernetes. It aims at feature parity with the comm
 container-management UIs, a faster and friendlier interface, and enough API and
 data compatibility to replace an existing Portainer installation in place.
 
-> Status: early development (MVP in progress). Nothing here is production-ready yet.
-> What works today: local users, sessions and API keys, GitHub/Google SSO with an
-> allow-list, environments (Docker socket/TCP, Kubernetes in-cluster/kubeconfig), RBAC
-> with per-environment roles and Kubernetes namespace access, Docker and Kubernetes API
-> proxies, container exec over websocket, compose stacks, snapshots, activity log,
-> HTTPS with a self-signed certificate, and the web UI shell. See
-> `docs/api-coverage.md` for the compatible API.
+> Status: early development. The MVP (milestone M1) is complete and most of M2
+> (drop-in replacement) works; nothing here is production-ready yet.
+> What works today:
+> - Local users, teams, sessions and API keys; GitHub/Google SSO with an allow-list;
+>   RBAC with per-environment roles and Kubernetes namespace access.
+> - Environments: Docker socket/TCP/TLS, existing standard agents, Kubernetes
+>   in-cluster/kubeconfig; Docker and Kubernetes API proxies; per-user kubeconfig.
+> - Container exec/attach and pod exec over websocket; compose and manifest stacks
+>   from the editor or from git (webhooks, auto-update); registries with pull
+>   credentials; node cordon/drain; snapshots; activity log.
+> - Import of an existing `portainer.db`/`.edb` on first start; HTTPS on 9443.
+> - Web UI (PWA) for most of the above; registries, git stacks, agent environments and
+>   the kubeconfig download are API-only for now.
+>
+> Not yet: Swarm, Helm releases, Edge agents, the web kubectl shell, templates,
+> backups. See `docs/api-coverage.md` for the compatible API and `docs/roadmap.md`.
 
 ## Highlights (planned)
 
