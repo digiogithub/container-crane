@@ -114,7 +114,7 @@ impl CraneMcp {
         };
         let mut req = req.body(body)?;
         req.extensions_mut().insert(McpOrigin);
-        let res = self.api.clone().oneshot(req).await.map_err(|e| ToolError(e.to_string()))?;
+        let Ok(res) = self.api.clone().oneshot(req).await;
         let status = res.status();
         let bytes = res.into_body().collect().await.map_err(|e| ToolError(e.to_string()))?.to_bytes().to_vec();
         if !status.is_success() {

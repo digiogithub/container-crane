@@ -6,10 +6,14 @@ ARG RUST_VERSION=1.99
 ARG NODE_MAJOR=24
 ARG COMPOSE_VERSION=v5.8.1
 ARG WASM_PACK_VERSION=0.15.0
+# Must equal the wasm-bindgen version in Cargo.lock. Built from source because the
+# prebuilt arm64 binary wasm-pack would download needs a newer glibc than bookworm's.
+ARG WASM_BINDGEN_VERSION=0.2.130
 
 FROM rust:${RUST_VERSION}-bookworm AS builder
 ARG NODE_MAJOR
 ARG WASM_PACK_VERSION
+ARG WASM_BINDGEN_VERSION
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
  && curl -fsSL https://deb.nodesource.com/setup_${NODE_MAJOR}.x | bash - \
@@ -17,7 +21,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && corepack enable \
  && rustup target add wasm32-unknown-unknown \
- && cargo install wasm-pack --version "${WASM_PACK_VERSION}" --locked
+ && cargo install wasm-pack --version "${WASM_PACK_VERSION}" --locked \
+ && cargo install wasm-bindgen-cli --version "${WASM_BINDGEN_VERSION}" --locked
 WORKDIR /src
 COPY . .
 # Web UI (builds the WASM worker module first), then the server embedding it.

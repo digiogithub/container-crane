@@ -42,6 +42,14 @@ jobs:
             exit 1
           fi
           echo "version=$tag" >> "$GITHUB_OUTPUT"
+      - name: Dockerfile wasm-bindgen matches Cargo.lock
+        run: |
+          lock=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
+          docker=$(sed -n 's/^ARG WASM_BINDGEN_VERSION=//p' Dockerfile)
+          if [ "$lock" != "$docker" ]; then
+            echo "::error::Dockerfile WASM_BINDGEN_VERSION ($docker) differs from Cargo.lock ($lock)"
+            exit 1
+          fi
 
   image:
     name: Image (${{ matrix.arch }})
