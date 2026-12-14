@@ -21,6 +21,7 @@
 	import HelmRepositories from './HelmRepositories.svelte';
 	import Instance from './Instance.svelte';
 	import Backup from './Backup.svelte';
+	import BackupS3 from './BackupS3.svelte';
 	import { downloadKubeconfig } from '#lib/kubeconfig-download.ts';
 
 	const TABS = [
@@ -139,6 +140,7 @@
 		<Instance />
 	{:else if tab === 'backup'}
 		<Backup />
+		<BackupS3 />
 	{:else if tab === 'signins'}
 		<SignIns />
 	{:else}

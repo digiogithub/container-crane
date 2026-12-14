@@ -74,6 +74,8 @@ struct Inner {
     /// The running HTTPS listener's configuration, reloaded when a certificate is uploaded.
     https: Mutex<Option<axum_server::tls_rustls::RustlsConfig>>,
     oidc_endpoints: tokio::sync::Mutex<Option<(Instant, crane_auth::oauth::Endpoints)>>,
+    /// Held while a backup to S3 runs (one at a time).
+    s3_backup: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -125,6 +127,7 @@ impl AppState {
                 templates_cache: tokio::sync::Mutex::new(None),
                 https: Mutex::new(None),
                 oidc_endpoints: tokio::sync::Mutex::new(None),
+                s3_backup: tokio::sync::Mutex::new(()),
             }),
         })
     }
@@ -226,6 +229,11 @@ impl AppState {
     pub async fn restart_requested(&self) {
         let mut rx = self.inner.restart.subscribe();
         let _ = rx.wait_for(|v| *v).await;
+    }
+
+    /// Held while a backup to S3 runs.
+    pub fn s3_backup_lock(&self) -> &tokio::sync::Mutex<()> {
+        &self.inner.s3_backup
     }
 
     pub fn setup_window_open(&self) -> bool {

@@ -41,6 +41,8 @@ import type {
 	UserRole
 } from './types';
 
+import type { S3Archive, S3BackupSettings, S3BackupSettingsUpdate, S3BackupStatus } from '#lib/backup-s3.ts';
+
 const quiet: RequestOptions = { quiet: true };
 
 export const auth = {
@@ -232,6 +234,16 @@ export const backup = {
 		form.append('file', file);
 		form.append('password', password);
 		return send('POST', '/api/restore', { body: form, headers: { 'X-Setup-Token': setupToken }, timeout: 300_000, quiet: true });
+	},
+	/** S3 backups (administrators). */
+	s3: {
+		settings: () => http.get<S3BackupSettings>('/api/backup/s3/settings'),
+		update: (body: S3BackupSettingsUpdate) => http.put<S3BackupSettings>('/api/backup/s3/settings', body),
+		status: () => http.get<S3BackupStatus>('/api/backup/s3/status', quiet),
+		execute: () => http.post<S3BackupStatus>('/api/backup/s3/execute', {}, { timeout: 3_600_000 }),
+		list: () => http.get<S3Archive[]>('/api/backup/s3/backups', quiet),
+		/** Replaces all data with the archive; the server restarts on success. */
+		restore: (key: string, password: string) => http.post<null>('/api/backup/s3/restore', { key, password }, { timeout: 3_600_000 })
 	},
 	/** Unauthenticated liveness probe used while the server restarts. */
 	status: (options?: RequestOptions) => http.get<Status>('/api/system/status', { quiet: true, timeout: 3000, ...options })

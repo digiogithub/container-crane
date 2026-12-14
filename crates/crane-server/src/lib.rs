@@ -4,14 +4,18 @@
 
 pub mod api;
 pub mod backup;
+pub mod backup_s3;
 pub mod client_ip;
 pub mod config;
+pub mod cron;
 pub mod git;
 pub mod helm;
 pub mod import;
 pub mod jobs;
 pub mod mcp;
 pub mod relay;
+pub mod s3;
+pub mod sigv4;
 pub mod state;
 pub mod tls;
 pub mod ui;

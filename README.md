@@ -42,6 +42,9 @@ data compatibility to replace an existing Portainer installation in place.
 - Portainer-compatible API for the endpoints existing tooling uses, and an importer
   for an existing `portainer.db`.
 - Helm chart for k3s and a compose file for standalone Docker hosts.
+- Backup and restore of the whole instance (optionally password-encrypted): download
+  an archive, or upload it on a schedule to any S3-compatible storage (AWS S3, MinIO,
+  RustFS...) with retention, and restore from a bucket key (Settings → Backup).
 - MCP server at `/mcp` so users connect their AI agents to read status and logs and
   manage workloads with their own rights.
 
@@ -115,6 +118,16 @@ Other installs:
 Development: `cd web && pnpm dev` serves the UI with `/api` proxied to
 `127.0.0.1:9000`. Checks run through Sluice gates (`fmt`, `clippy`, `test`,
 `chart`, `web`); see `AGENTS.md`.
+
+## Backups to S3
+
+Settings → Backup → "Scheduled backups to S3" (administrators): endpoint (empty for AWS;
+https, or http on loopback only), region, bucket, key prefix, access key, path-style
+addressing, archive password, a cron schedule in UTC and how many archives to keep.
+"Back up now" uploads immediately; the last run is shown there and in the activity
+log. The API is `/api/backup/s3/{settings,execute,status,backups,restore}`
+(`docs/api-coverage.md`, ADR 0013). To restore a fresh install from a bucket, send
+`POST /api/backup/s3/restore` with the setup token and the connection details.
 
 ## Connecting an AI agent (MCP)
 

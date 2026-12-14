@@ -7,6 +7,7 @@
 pub mod activity;
 mod auth;
 mod backup;
+mod backup_s3;
 mod docker_extra;
 mod environments;
 pub mod error;
@@ -64,6 +65,14 @@ fn api_router(state: AppState) -> Router {
         .route("/api/users/admin/check", get(users::admin_check))
         .route("/api/users/admin/init", post(users::admin_init))
         .route("/api/backup", post(backup::backup))
+        .route(
+            "/api/backup/s3/settings",
+            get(backup_s3::get_settings).put(backup_s3::update_settings).post(backup_s3::update_settings),
+        )
+        .route("/api/backup/s3/execute", post(backup_s3::execute))
+        .route("/api/backup/s3/status", get(backup_s3::status))
+        .route("/api/backup/s3/backups", get(backup_s3::list))
+        .route("/api/backup/s3/restore", post(backup_s3::restore))
         .route("/api/upload/tls/{certificate}", post(groups::upload_tls))
         .route("/api/endpoints/{id}/settings", put(security::update))
         .route("/api/templates", get(templates::app_templates))

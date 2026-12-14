@@ -77,6 +77,23 @@ pub async fn create(state: &AppState, password: Option<&str>) -> anyhow::Result<
     .await?
 }
 
+/// UTC time as `YYYY-MM-DD_HH-MM-SS` (archive names; sorts chronologically).
+pub fn time_stamp() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // Civil date from days since the epoch (proleptic Gregorian).
+    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}_{:02}-{:02}-{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
+}
+
 /// Relative path of an archive entry, if it is one a backup may contain.
 fn allowed(path: &Path) -> Option<PathBuf> {
     let mut parts = Vec::new();
@@ -201,6 +218,13 @@ pub fn apply_pending(data: &Path) -> anyhow::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stamp_shape() {
+        let s = time_stamp();
+        assert_eq!(s.len(), 19, "{s}");
+        assert!(s.starts_with("20"));
+    }
 
     #[test]
     fn entries() {

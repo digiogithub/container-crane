@@ -23,7 +23,7 @@ pub async fn backup(State(state): State<AppState>, auth: Auth, body: Bytes) -> A
     let p: BackupPayload = if body.is_empty() { BackupPayload::default() } else { super::error::parse_body(&body)? };
     let password = (!p.password.is_empty()).then_some(p.password.as_str());
     let bytes = crate::backup::create(&state, password).await.map_err(ApiError::internal)?;
-    let stamp = time_stamp();
+    let stamp = crate::backup::time_stamp();
     let name = if password.is_some() {
         format!("crane-backup-{stamp}.tar.gz.enc")
     } else {
@@ -39,22 +39,6 @@ pub async fn backup(State(state): State<AppState>, auth: Auth, body: Bytes) -> A
     );
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(res)
-}
-
-fn time_stamp() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    // Civil date from days since the epoch (proleptic Gregorian).
-    let (days, rem) = ((secs / 86_400) as i64, secs % 86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}_{:02}-{:02}-{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
 /// `POST /api/restore`: multipart `file` (+ `password`), on a fresh instance only
@@ -79,14 +63,4 @@ pub async fn restore(State(state): State<AppState>, headers: HeaderMap, mut form
     tracing::warn!("backup accepted; restarting to apply it");
     state.request_restart();
     Ok(StatusCode::OK)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn stamp_shape() {
-        let s = super::time_stamp();
-        assert_eq!(s.len(), 19, "{s}");
-        assert!(s.starts_with("20"));
-    }
 }
