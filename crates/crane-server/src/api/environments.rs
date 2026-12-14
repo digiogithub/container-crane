@@ -96,11 +96,83 @@ async fn visible(state: &AppState, auth: &Auth) -> ApiResult<Vec<Environment>> {
         .collect())
 }
 
-/// `GET /api/endpoints` (compatible).
-pub async fn compat_list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<Endpoint>>> {
+/// Filters of `GET /api/endpoints`: `start`, `limit` (0 = all), `search` (name or
+/// URL, case-insensitive), and id lists `types`, `groupIds`, `tagIds`, `endpointIds`,
+/// `excludeIds` (repeated, `[]`-suffixed or comma-separated). `tagsPartialMatch=true`
+/// keeps environments with any of `tagIds` instead of all.
+#[derive(Debug, Default, PartialEq)]
+struct EndpointFilter {
+    start: usize,
+    limit: usize,
+    search: Option<String>,
+    types: Vec<i64>,
+    group_ids: Vec<i64>,
+    tag_ids: Vec<i64>,
+    tags_partial: bool,
+    ids: Vec<i64>,
+    exclude: Vec<i64>,
+}
+
+impl EndpointFilter {
+    fn parse(query: Option<&str>) -> Self {
+        let mut f = Self::default();
+        for (k, v) in url::form_urlencoded::parse(query.unwrap_or("").as_bytes()) {
+            let ids = || v.split(',').filter_map(|x| x.trim().parse::<i64>().ok()).collect::<Vec<_>>();
+            match k.trim_end_matches("[]") {
+                "start" => f.start = v.parse().unwrap_or(0),
+                "limit" => f.limit = v.parse().unwrap_or(0),
+                "search" if !v.trim().is_empty() => f.search = Some(v.trim().to_lowercase()),
+                "types" => f.types.extend(ids()),
+                "groupIds" => f.group_ids.extend(ids()),
+                "tagIds" => f.tag_ids.extend(ids()),
+                "tagsPartialMatch" => f.tags_partial = v == "true",
+                "endpointIds" => f.ids.extend(ids()),
+                "excludeIds" => f.exclude.extend(ids()),
+                _ => {}
+            }
+        }
+        f
+    }
+
+    fn keeps(&self, e: &Endpoint) -> bool {
+        let tags = if self.tags_partial {
+            self.tag_ids.iter().any(|t| e.tag_ids.contains(t))
+        } else {
+            self.tag_ids.iter().all(|t| e.tag_ids.contains(t))
+        };
+        (self.types.is_empty() || self.types.contains(&e.kind))
+            && (self.group_ids.is_empty() || self.group_ids.contains(&e.group_id))
+            && (self.tag_ids.is_empty() || tags)
+            && (self.ids.is_empty() || self.ids.contains(&e.id))
+            && !self.exclude.contains(&e.id)
+            && self
+                .search
+                .as_ref()
+                .is_none_or(|s| e.name.to_lowercase().contains(s) || e.url.to_lowercase().contains(s))
+    }
+}
+
+/// `GET /api/endpoints` (compatible), with the filters above; `X-Total-Count` is the
+/// number of matches before paging, `X-Total-Available` the number visible at all.
+pub async fn compat_list(
+    State(state): State<AppState>,
+    auth: Auth,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> ApiResult<Response> {
+    let f = EndpointFilter::parse(query.as_deref());
     let snaps = state.store().snapshots().await?;
     let policies = access_policies(&state, &auth).await?;
-    Ok(Json(visible(&state, &auth).await?.iter().map(|e| with_policies(to_compat(e, &snaps), &policies)).collect()))
+    let all: Vec<Endpoint> =
+        visible(&state, &auth).await?.iter().map(|e| with_policies(to_compat(e, &snaps), &policies)).collect();
+    let available = all.len();
+    let matched: Vec<Endpoint> = all.into_iter().filter(|e| f.keeps(e)).collect();
+    let total = matched.len();
+    let page: Vec<Endpoint> =
+        matched.into_iter().skip(f.start).take(if f.limit == 0 { usize::MAX } else { f.limit }).collect();
+    let mut res = Json(page).into_response();
+    res.headers_mut().insert("x-total-count", total.into());
+    res.headers_mut().insert("x-total-available", available.into());
+    Ok(res)
 }
 
 /// Compatible view of one environment with its latest snapshot.
@@ -670,4 +742,37 @@ pub async fn node_action(
         _ => return Err(ApiError::bad_request("Unknown node action")),
     };
     Ok(Json(report))
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_filters() {
+        let f = EndpointFilter::parse(Some("start=1&limit=2&search=Prod&types[]=1&types=2,5&tagIds=3&excludeIds=9"));
+        assert_eq!((f.start, f.limit, f.search.as_deref()), (1, 2, Some("prod")));
+        assert_eq!(f.types, [1, 2, 5]);
+        let e = |id, kind, name: &str, tags: Vec<i64>| Endpoint {
+            id,
+            name: name.into(),
+            kind,
+            url: String::new(),
+            public_url: String::new(),
+            group_id: 1,
+            tag_ids: tags,
+            status: 1,
+            snapshots: vec![],
+            user_access_policies: Default::default(),
+            team_access_policies: Default::default(),
+        };
+        assert!(f.keeps(&e(1, 1, "prod-a", vec![3, 4])));
+        assert!(!f.keeps(&e(9, 1, "prod-b", vec![3])), "excluded");
+        assert!(!f.keeps(&e(2, 1, "dev", vec![3])), "search");
+        assert!(!f.keeps(&e(3, 6, "prod", vec![3])), "type");
+        let all = EndpointFilter::parse(Some("tagIds=3&tagIds=4"));
+        assert!(!all.keeps(&e(1, 1, "x", vec![3])));
+        let any = EndpointFilter::parse(Some("tagIds=3&tagIds=4&tagsPartialMatch=true"));
+        assert!(any.keeps(&e(1, 1, "x", vec![3])));
+    }
 }

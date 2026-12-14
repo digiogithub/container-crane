@@ -46,7 +46,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 
 | Method | Path | Status | Notes | Test |
 |---|---|---|---|---|
-| GET | `/api/endpoints` | 🟡 | filtered by access; no paging/filters yet; `User/TeamAccessPolicies` from role bindings (admins only) | `docker_proxy.rs::*` |
+| GET | `/api/endpoints` | 🟡 | filtered by access; `start`/`limit`, `search`, `types`, `groupIds`, `tagIds` (+`tagsPartialMatch`), `endpointIds`, `excludeIds`; `X-Total-Count`/`X-Total-Available`; `User/TeamAccessPolicies` from role bindings (admins only) | `docker_proxy.rs::*` |
 | GET | `/api/endpoints/{id}` | ✅ | | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | POST | `/api/endpoints` (multipart) | 🟡 | `EndpointCreationType` 1 (socket or tcp, TLS file parts), 2 (Docker agent; Kubernetes agents not detected yet), 5; Azure/Edge refused | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | PUT | `/api/endpoints/{id}` | 🟡 | Name, URL (Docker), PublicURL, GroupID, TagIDs; TLS/credentials via the native API | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
