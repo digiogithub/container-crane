@@ -48,9 +48,9 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 |---|---|---|---|---|
 | GET | `/api/endpoints` | 🟡 | filtered by access; no paging/filters yet; access policies empty | `docker_proxy.rs::*` |
 | GET | `/api/endpoints/{id}` | ✅ | | `docker_proxy.rs::snapshots_feed_compatible_status` |
-| POST | `/api/endpoints` (multipart) | ⬜ M2 | native `/api/crane/environments` exists | |
+| POST | `/api/endpoints` (multipart) | 🟡 | `EndpointCreationType` 1 (socket or tcp, TLS file parts), 2 (Docker agent; Kubernetes agents not detected yet), 5; Azure/Edge refused | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | PUT | `/api/endpoints/{id}` | 🟡 | Name, URL (Docker), PublicURL, GroupID, TagIDs; TLS/credentials via the native API | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
-| DELETE | `/api/endpoints/{id}` | ⬜ M2 | native delete exists | |
+| DELETE | `/api/endpoints/{id}` | ✅ | stored secrets removed too | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; no resource-control filtering, no hijacked attach | `docker_proxy.rs::*` |
 | ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
@@ -95,7 +95,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 |---|---|---|---|---|
 | GET | `/api/websocket/exec?endpointId=&id=` | ✅ | binary frames; `{"type":"resize"}` control frame | `exec_ws.rs::exec_round_trip_over_websocket` |
 | GET | `/api/websocket/pod?endpointId=&namespace=&podName=&container=&command=` | ✅ | same framing as exec | `pod_ws.rs` (ignored, needs k3s) |
-| GET | `/api/websocket/attach` | ⬜ M2 | | |
+| GET | `/api/websocket/attach?endpointId=&id=` | ✅ | container id or name; raw stream; resize via control frame | `exec_ws.rs::attach_round_trip_over_websocket` (ignored, local Docker) |
 
 ## Registries, settings, templates
 

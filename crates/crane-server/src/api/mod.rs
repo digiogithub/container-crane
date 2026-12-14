@@ -42,9 +42,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/users/{id}", get(users::get).put(users::update).delete(users::delete))
         .route("/api/users/{id}/passwd", put(users::passwd))
         .route("/api/users/me", get(users::me))
-        .route("/api/endpoints", get(environments::compat_list))
+        .route("/api/endpoints", get(environments::compat_list).post(environments::compat_create))
         .route("/api/endpoints/snapshot", post(environments::compat_snapshot_all))
-        .route("/api/endpoints/{id}", get(environments::compat_get).put(groups::update_endpoint))
+        .route(
+            "/api/endpoints/{id}",
+            get(environments::compat_get).put(groups::update_endpoint).delete(environments::delete),
+        )
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
@@ -82,6 +85,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stacks/{id}/start", post(stacks::start))
         .route("/api/stacks/{id}/stop", post(stacks::stop))
         .route("/api/websocket/exec", get(ws::exec))
+        .route("/api/websocket/attach", get(ws::attach))
         .route("/api/websocket/pod", get(ws::pod))
         .route("/api/crane/environments", get(environments::list).post(environments::create))
         .route("/api/crane/environments/{id}", delete(environments::delete))

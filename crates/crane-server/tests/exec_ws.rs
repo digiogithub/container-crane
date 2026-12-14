@@ -110,3 +110,65 @@ async fn exec_round_trip_over_websocket() {
     cleanup().await;
     assert!(found, "output was: {out:?}");
 }
+
+#[tokio::test]
+#[ignore = "needs a local Docker daemon and the alpine:latest image"]
+async fn attach_round_trip_over_websocket() {
+    let (base, jwt) = serve().await;
+    let http = reqwest::Client::new();
+    let auth = format!("Bearer {jwt}");
+    let env: Value = http
+        .post(format!("http://{base}/api/crane/environments"))
+        .header("Authorization", &auth)
+        .json(&json!({"name": "local", "kind": "docker", "url": "unix:///var/run/docker.sock"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let docker = format!("http://{base}/api/endpoints/{}/docker", env["id"]);
+    let name = format!("crane-attach-test-{}", std::process::id());
+    let created: Value = http
+        .post(format!("{docker}/containers/create?name={name}"))
+        .header("Authorization", &auth)
+        .json(&json!({"Image": "alpine:latest", "Cmd": ["sh"], "Tty": true, "OpenStdin": true, "Labels": {"crane.test": "1"}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let cid = created["Id"].as_str().expect("container created").to_owned();
+    http.post(format!("{docker}/containers/{cid}/start")).header("Authorization", &auth).send().await.unwrap();
+
+    // Unknown containers fail before the upgrade.
+    let mut bad = format!("ws://{base}/api/websocket/attach?endpointId={}&id=nope-{}", env["id"], std::process::id())
+        .into_client_request()
+        .unwrap();
+    bad.headers_mut().insert("Authorization", auth.parse().unwrap());
+    assert!(tokio_tungstenite::connect_async(bad).await.is_err());
+
+    let mut req =
+        format!("ws://{base}/api/websocket/attach?endpointId={}&id={name}", env["id"]).into_client_request().unwrap();
+    req.headers_mut().insert("Authorization", auth.parse().unwrap());
+    let (mut ws, _) = tokio_tungstenite::connect_async(req).await.expect("websocket upgrade");
+    ws.send(Message::Text(r#"{"type":"resize","cols":90,"rows":20}"#.into())).await.unwrap();
+    ws.send(Message::Text("echo attach-$((40+2)); stty size\n".into())).await.unwrap();
+    let mut out = String::new();
+    let found = tokio::time::timeout(Duration::from_secs(10), async {
+        while let Some(Ok(m)) = ws.next().await {
+            if let Message::Binary(b) = m {
+                out.push_str(&String::from_utf8_lossy(&b));
+                if out.contains("attach-42") && out.contains("20 90") {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false);
+    let _ = http.delete(format!("{docker}/containers/{cid}?force=1")).header("Authorization", &auth).send().await;
+    assert!(found, "output was: {out:?}");
+}

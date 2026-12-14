@@ -692,3 +692,71 @@ async fn registries_crud_and_pull_credentials() {
     let (s, _) = call(&t.router, Method::DELETE, &format!("/api/registries/{rid}"), &t.admin, None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
 }
+
+fn multipart(fields: &[(&str, &str)]) -> (String, String) {
+    let boundary = "crane-test-boundary";
+    let mut body = String::new();
+    for (k, v) in fields {
+        body.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"));
+    }
+    body.push_str(&format!("--{boundary}--\r\n"));
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+async fn post_form(t: &T, fields: &[(&str, &str)]) -> (StatusCode, Value) {
+    let (ct, body) = multipart(fields);
+    let req = Request::post("/api/endpoints")
+        .header("Authorization", format!("Bearer {}", t.admin))
+        .header(header::CONTENT_TYPE, ct)
+        .body(Body::from(body))
+        .unwrap();
+    let res = t.router.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn compatible_endpoint_create_and_delete() {
+    let t = setup().await;
+    let (_, tag) = call(&t.router, Method::POST, "/api/tags", &t.admin, Some(json!({"Name": "prod"}))).await;
+    let tag_ids = format!("[{}]", tag["ID"]);
+    let (s, e) = post_form(
+        &t,
+        &[("Name", "docker-a"), ("EndpointCreationType", "1"), ("URL", &t.url), ("TagIds", &tag_ids), ("GroupID", "1")],
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert_eq!((e["Type"].as_i64(), e["Name"].as_str()), (Some(1), Some("docker-a")));
+    assert_eq!(e["TagIds"], json!([tag["ID"]]));
+    let id = e["Id"].as_i64().unwrap();
+    let (s, info) = call(&t.router, Method::GET, &format!("/api/endpoints/{id}/docker/info"), &t.admin, None).await;
+    assert_eq!((s, info["NCPU"].as_i64()), (StatusCode::OK, Some(8)));
+
+    // Bare host:port gets tcp://; invalid TLS material is refused.
+    let (s, e) = post_form(&t, &[("Name", "remote"), ("EndpointCreationType", "1"), ("URL", "10.0.0.9:2375")]).await;
+    assert_eq!((s, e["URL"].as_str()), (StatusCode::OK, Some("tcp://10.0.0.9:2375")));
+    let (s, _) = post_form(
+        &t,
+        &[
+            ("Name", "x"),
+            ("EndpointCreationType", "1"),
+            ("URL", "10.0.0.9:2376"),
+            ("TLS", "true"),
+            ("TLSCACertFile", "not a pem"),
+        ],
+    )
+    .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    for bad in [&[("Name", "x")][..], &[("Name", "x"), ("EndpointCreationType", "3")], &[("EndpointCreationType", "1")]]
+    {
+        assert_eq!(post_form(&t, bad).await.0, StatusCode::BAD_REQUEST, "{bad:?}");
+    }
+
+    let (s, _) = call(&t.router, Method::DELETE, &format!("/api/endpoints/{id}"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    assert_eq!(
+        call(&t.router, Method::GET, &format!("/api/endpoints/{id}"), &t.admin, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+}

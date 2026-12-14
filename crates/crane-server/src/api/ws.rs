@@ -93,6 +93,80 @@ pub async fn exec(
     }))
 }
 
+/// Container id or name (`[A-Za-z0-9][A-Za-z0-9_.-]*`).
+fn valid_container(id: &str) -> bool {
+    id.len() <= 128
+        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
+/// `GET /api/websocket/attach?endpointId=&id=<container>`: attaches to a running
+/// container's main process (stdin, stdout, stderr; raw stream as the engine sends it).
+pub async fn attach(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<ExecQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    if !valid_container(&q.id) {
+        return Err(ApiError::bad_request("Invalid container id"));
+    }
+    let env = state.store().environment(q.endpoint_id).await?;
+    if !env.kind.is_docker() {
+        return Err(ApiError::bad_request("Not a Docker environment"));
+    }
+    authorize_exec(&state, &auth, &env).await?;
+    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let req = Request::post(format!("{}/containers/{}/attach?stream=1&stdin=1&stdout=1&stderr=1", addr.base(), q.id))
+        .header(header::HOST, "docker")
+        .header(header::CONNECTION, "Upgrade")
+        .header(header::UPGRADE, "tcp")
+        .body(Body::empty())
+        .map_err(ApiError::internal)?;
+    let res = client
+        .request(req)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Docker environment", e.to_string()))?;
+    match res.status() {
+        StatusCode::SWITCHING_PROTOCOLS | StatusCode::OK => {}
+        StatusCode::NOT_FOUND => return Err(ApiError::not_found("No such container")),
+        s => return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Attach failed", s.to_string())),
+    }
+    let upgraded = hyper::upgrade::on(res)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Attach stream not available", e.to_string()))?;
+    let (rd, wr) = tokio::io::split(TokioIo::new(upgraded));
+    let id = q.id.clone();
+    Ok(ws.on_upgrade(move |socket| {
+        bridge(socket, rd, wr, move |cols, rows| {
+            let (state, env, id) = (state.clone(), env.clone(), id.clone());
+            async move {
+                let Ok((client, addr)) = state.engine(&env).await else { return };
+                let Ok(req) = Request::post(format!("{}/containers/{id}/resize?h={rows}&w={cols}", addr.base()))
+                    .header(header::HOST, "docker")
+                    .body(Body::empty())
+                else {
+                    return;
+                };
+                if let Err(e) = client.request(req).await {
+                    tracing::debug!(error = %e, "attach resize failed");
+                }
+            }
+        })
+    }))
+}
+
+#[cfg(test)]
+#[test]
+fn container_ids() {
+    assert!(valid_container("web_1.x-y"));
+    assert!(valid_container("abc123"));
+    assert!(!valid_container("-x"));
+    assert!(!valid_container("a/b"));
+    assert!(!valid_container("a?b"));
+    assert!(!valid_container(""));
+}
+
 #[derive(Debug, Deserialize)]
 struct Control {
     #[serde(rename = "type")]

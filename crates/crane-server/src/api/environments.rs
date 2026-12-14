@@ -144,6 +144,13 @@ pub async fn create(
     Json(p): Json<EnvironmentDto>,
 ) -> ApiResult<impl IntoResponse> {
     auth.require_admin()?;
+    let created = create_environment(&state, p).await?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// Validates, stores secrets and creates an environment (shared by the native and the
+/// compatible API).
+pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> ApiResult<EnvironmentDto> {
     if p.name.trim().is_empty() {
         return Err(ApiError::bad_request("Name is required"));
     }
@@ -201,7 +208,77 @@ pub async fn create(
     if !config.is_empty() {
         state.store().set_environment_config(env.id, &serde_json::Value::Object(config)).await?;
     }
-    Ok((StatusCode::CREATED, Json(EnvironmentDto { tls_enabled, ..EnvironmentDto::from(env) })))
+    Ok(EnvironmentDto { tls_enabled, ..EnvironmentDto::from(env) })
+}
+
+/// `POST /api/endpoints` (admin): compatible creation from multipart/form-data
+/// (`EndpointCreationType` 1 Docker API, 2 agent, 5 local Kubernetes).
+pub async fn compat_create(
+    State(state): State<AppState>,
+    auth: Auth,
+    mut form: axum::extract::Multipart,
+) -> ApiResult<Json<Endpoint>> {
+    auth.require_admin()?;
+    let mut fields: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    while let Some(field) = form.next_field().await.map_err(|e| ApiError::bad_request(e.body_text()))? {
+        let name = field.name().unwrap_or_default().to_ascii_lowercase();
+        let value = field.text().await.map_err(|e| ApiError::bad_request(e.body_text()))?;
+        if value.len() > 1024 * 1024 {
+            return Err(ApiError::bad_request(format!("Field {name} is too large")));
+        }
+        fields.insert(name, value);
+    }
+    let get = |k: &str| fields.get(k).map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let flag = |k: &str| get(k).is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+    let creation: i64 = get("endpointcreationtype")
+        .ok_or_else(|| ApiError::bad_request("EndpointCreationType is required"))?
+        .parse()
+        .map_err(|_| ApiError::bad_request("Invalid EndpointCreationType"))?;
+    let raw_url = get("url").unwrap_or_default();
+    let with_scheme = |u: &str| if u.contains("://") { u.to_owned() } else { format!("tcp://{u}") };
+    let (kind, url) = match creation {
+        1 if raw_url.is_empty() => (EnvironmentKind::Docker, "unix:///var/run/docker.sock".to_owned()),
+        1 => (EnvironmentKind::Docker, with_scheme(&raw_url)),
+        2 if !raw_url.is_empty() => (EnvironmentKind::DockerAgent, with_scheme(&raw_url)),
+        5 => (EnvironmentKind::KubernetesLocal, String::new()),
+        2 => return Err(ApiError::bad_request("URL is required for agent environments")),
+        _ => return Err(ApiError::bad_request("This environment creation type is not supported yet")),
+    };
+    let tls = (kind == EnvironmentKind::Docker && flag("tls")).then(|| crane_docker::engine::TlsMaterial {
+        ca_pem: get("tlscacertfile"),
+        cert_pem: get("tlscertfile"),
+        key_pem: get("tlskeyfile"),
+        skip_verify: flag("tlsskipverify"),
+    });
+    let tag_ids: Vec<i64> = match get("tagids") {
+        Some(t) => serde_json::from_str(&t).map_err(|_| ApiError::bad_request("TagIds must be a JSON array"))?,
+        None => vec![],
+    };
+    let group_id = match get("groupid") {
+        Some(g) => Some(g.parse().map_err(|_| ApiError::bad_request("Invalid GroupID"))?),
+        None => None,
+    };
+    if let Some(g) = group_id {
+        state.store().group(g).await?;
+    }
+    let created = create_environment(
+        &state,
+        EnvironmentDto {
+            id: 0,
+            name: get("name").unwrap_or_default(),
+            kind,
+            url,
+            public_url: get("publicurl"),
+            group_id,
+            tag_ids,
+            kubeconfig: None,
+            tls,
+            tls_enabled: false,
+        },
+    )
+    .await?;
+    let env = state.store().environment(created.id).await?;
+    Ok(Json(to_compat(&env, &[])))
 }
 
 /// `DELETE /api/crane/environments/{id}` (admin).
