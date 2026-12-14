@@ -429,6 +429,7 @@ pub async fn create_ingress(
     ctx.namespace(&ns)?;
     let p: IngressWrite = parse_kube(&body)?;
     object_name(&p.name)?;
+    super::ingress_ctl::check_class(&state, &ctx, &ns, &p.classname).await?;
     let ing = Ingress {
         metadata: ObjectMeta {
             name: Some(p.name.clone()),
@@ -456,6 +457,7 @@ pub async fn update_ingress(
     ctx.namespace(&ns)?;
     let p: IngressWrite = parse_kube(&body)?;
     object_name(&p.name)?;
+    super::ingress_ctl::check_class(&state, &ctx, &ns, &p.classname).await?;
     let api = ctx.api::<Ingress>(Some(&ns));
     let mut cur = api.get(&p.name).await.map_err(kube_err)?;
     cur.spec = Some(ingress_spec(&p)?);

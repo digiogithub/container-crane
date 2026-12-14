@@ -11,9 +11,13 @@
 mod apps;
 mod cluster;
 mod config;
+mod describe;
+mod ingress_ctl;
+mod manifests;
 mod namespaces;
 mod network;
 mod rbac;
+mod storage;
 mod workloads;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,6 +131,20 @@ pub fn routes() -> Router<AppState> {
         .route(&r("/roles/delete"), post(rbac::delete_roles))
         .route(&r("/role_bindings/delete"), post(rbac::delete_role_bindings))
         .route(&r("/service_accounts/delete"), post(rbac::delete_service_accounts))
+        .route(&r("/namespaces/{ns}/service_accounts/{name}"), get(rbac::service_account))
+        .route(
+            &r("/namespaces/{ns}/service_accounts/{name}/image_pull_secrets"),
+            get(rbac::image_pull_secrets).put(rbac::set_image_pull_secrets),
+        )
+        .route(&r("/ingresscontrollers"), get(ingress_ctl::list).put(ingress_ctl::update))
+        .route(&r("/namespaces/{ns}/ingresscontrollers"), get(ingress_ctl::list_ns).put(ingress_ctl::update_ns))
+        .route(&r("/describe"), get(describe::describe))
+        .route(&r("/manifests/dry_run"), post(manifests::dry_run))
+        .route(&r("/metrics/applications_resources"), get(storage::applications_resources))
+        .route(&r("/namespaces/{ns}/persistent_volume_claims/{name}/resize"), put(storage::resize_pvc))
+        .route(&r("/persistent_volumes/delete"), post(storage::delete_pvs))
+        .route(&r("/persistent_volumes/{name}/reclaim_policy"), put(storage::reclaim_policy))
+        .route(&r("/storage_classes/{name}/default"), put(storage::set_default_storage_class))
 }
 
 /// Who is calling, on which environment, with which client.

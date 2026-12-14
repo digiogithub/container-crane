@@ -25,7 +25,7 @@ use crate::state::AppState;
 
 type Q = Query<BTreeMap<String, String>>;
 
-fn list_of(kind: &str, items: Value) -> Json<Value> {
+pub(super) fn list_of(kind: &str, items: Value) -> Json<Value> {
     Json(json!({"apiVersion": "v1", "kind": format!("{kind}List"), "metadata": {}, "items": items}))
 }
 
@@ -335,7 +335,7 @@ pub async fn storage_classes(State(state): State<AppState>, auth: Auth, Path(id)
 // --- capacity -----------------------------------------------------------------------------
 
 /// CPU in millicores from a Kubernetes quantity (`500m`, `2`, `1.5`).
-fn millicores(q: &str) -> i64 {
+pub(super) fn millicores(q: &str) -> i64 {
     match q.strip_suffix('m') {
         Some(m) => m.parse().unwrap_or(0),
         None => q.parse::<f64>().map(|c| (c * 1000.0).round() as i64).unwrap_or(0),
@@ -343,7 +343,7 @@ fn millicores(q: &str) -> i64 {
 }
 
 /// Memory in bytes from a Kubernetes quantity (`128Mi`, `1G`, `1000`).
-fn bytes(q: &str) -> i64 {
+pub(super) fn bytes(q: &str) -> i64 {
     const UNITS: [(&str, f64); 12] = [
         ("Ki", 1024.0),
         ("Mi", 1_048_576.0),

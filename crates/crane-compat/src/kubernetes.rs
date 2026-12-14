@@ -495,6 +495,102 @@ pub struct DrainPayload {
     pub timeoutseconds: Option<i64>,
 }
 
+/// One ingress controller (an IngressClass) of `GET /api/kubernetes/{id}/ingresscontrollers`
+/// and `/namespaces/{ns}/ingresscontrollers`, with whether it may be used.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct IngressController {
+    /// The controller of the class (`spec.controller`).
+    pub name: String,
+    /// The IngressClass name.
+    pub class_name: String,
+    /// `nginx`, `traefik`, `other` (detected) or `custom` (added by hand).
+    #[serde(rename = "Type")]
+    pub kind: String,
+    /// Whether ingresses may use the class (environment-wide, or in the namespace).
+    pub availability: bool,
+    /// True when the class has never been configured.
+    pub new: bool,
+    /// True when an ingress (in scope) uses the class.
+    pub used: bool,
+    /// Blocked environment-wide.
+    pub blocked: bool,
+    /// Namespaces where the class is blocked.
+    pub blocked_namespaces: Vec<String>,
+}
+
+/// One entry of the ingress controller update bodies (a JSON list of these).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct IngressControllerWrite {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub classname: String,
+    #[serde(default, rename = "type")]
+    pub kind: String,
+    #[serde(default)]
+    pub availability: bool,
+}
+
+/// `GET /api/kubernetes/{id}/metrics/applications_resources`: sums of the requests and
+/// limits of the running pods (CPU in millicores, memory in bytes).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct ApplicationResource {
+    pub cpu_request: i64,
+    pub cpu_limit: i64,
+    pub memory_request: i64,
+    pub memory_limit: i64,
+}
+
+/// Body of `PUT .../persistent_volume_claims/{name}/resize`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct PvcResize {
+    #[serde(default, alias = "storage")]
+    pub size: String,
+}
+
+/// Body of `PUT /api/kubernetes/{id}/persistent_volumes/{name}/reclaim_policy`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct ReclaimPolicyWrite {
+    #[serde(default, alias = "policy", alias = "persistentvolumereclaimpolicy")]
+    pub reclaimpolicy: String,
+}
+
+/// Body of `POST /api/kubernetes/{id}/manifests/dry_run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct ManifestDryRun {
+    #[serde(default, alias = "stackfilecontent", alias = "content")]
+    pub manifest: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
+}
+
+/// Outcome of a dry run for one object of a manifest.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunObject {
+    pub api_version: String,
+    pub kind: String,
+    pub name: String,
+    pub namespace: String,
+    pub valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Response of `POST /api/kubernetes/{id}/manifests/dry_run`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DryRunResult {
+    pub valid: bool,
+    pub results: Vec<DryRunObject>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

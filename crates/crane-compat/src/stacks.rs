@@ -54,6 +54,20 @@ pub struct StackCreateString {
     pub namespace: Option<String>,
 }
 
+/// `POST /api/stacks/create/kubernetes/url` payload. Parse case-insensitively.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct StackCreateUrl {
+    #[serde(default)]
+    pub stackname: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub manifesturl: String,
+    #[serde(default)]
+    pub composeformat: bool,
+}
+
 /// Update payload (`PUT /api/stacks/{id}`).
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "lowercase")]

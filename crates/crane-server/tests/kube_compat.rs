@@ -1,7 +1,10 @@
 //! The compatible Kubernetes helper API (`/api/kubernetes/{id}/...`) against a throwaway
 //! cluster (k3s in Docker, k3d, kind). Needs `CRANE_TEST_KUBECONFIG`. Creates the
 //! namespaces `crane-kc-a` and `crane-kc-b` and deletes them at the end; drains and
-//! uncordons the first node. Start a target with, for example:
+//! uncordons the first node; `kubernetes_helpers_storage_and_policies` uses `crane-kc-c`
+//! and cluster-scoped test objects named `crane-kc-*` (the two tests take turns, as one
+//! drains the node and the other switches the default storage class). Start a target
+//! with, for example:
 //! `docker run -d --privileged -p 127.0.0.1:16443:6443 -e K3S_KUBECONFIG_OUTPUT=/o/kubeconfig.yaml
 //! -e K3S_KUBECONFIG_MODE=644 -v $PWD:/o rancher/k3s:v1.33.6-k3s1 server --disable=traefik,metrics-server`
 //! (then point the kubeconfig at port 16443).
@@ -40,9 +43,11 @@ fn names(v: &Value, key: &str) -> Vec<String> {
     v.as_array().unwrap().iter().filter_map(|x| x[key].as_str().map(str::to_owned)).collect()
 }
 
-#[tokio::test]
-#[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
-async fn kubernetes_helpers() {
+/// Serialises the tests: they change cluster-wide state.
+static CLUSTER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Starts a server with an administrator and the target cluster as an environment.
+async fn start() -> (Srv, tempfile::TempDir, String, i64) {
     use Method as M;
     let kubeconfig =
         std::fs::read_to_string(std::env::var("CRANE_TEST_KUBECONFIG").expect("CRANE_TEST_KUBECONFIG")).unwrap();
@@ -75,6 +80,15 @@ async fn kubernetes_helpers() {
         )
         .await;
     let id = env["id"].as_i64().unwrap();
+    (s, dir, admin, id)
+}
+
+#[tokio::test]
+#[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
+async fn kubernetes_helpers() {
+    use Method as M;
+    let _turn = CLUSTER.lock().await;
+    let (s, _dir, admin, id) = start().await;
     let k = |p: &str| format!("/api/kubernetes/{id}{p}");
     let (a, b) = ("crane-kc-a", "crane-kc-b");
 
@@ -401,4 +415,311 @@ async fn kubernetes_helpers() {
     let (st, v) = s.req(&admin, M::DELETE, &k("/namespaces"), Some(json!([a, b]))).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v, json!([a, b]));
+}
+
+/// Waits until `f` returns true (up to a minute).
+async fn eventually<F, Fut>(mut f: F) -> bool
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    for _ in 0..60 {
+        if f().await {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    false
+}
+
+#[tokio::test]
+#[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
+async fn kubernetes_helpers_storage_and_policies() {
+    use Method as M;
+    let _turn = CLUSTER.lock().await;
+    let (s, _dir, admin, id) = start().await;
+    let k = |p: &str| format!("/api/kubernetes/{id}{p}");
+    let raw = |p: &str| format!("/api/endpoints/{id}/kubernetes{p}");
+    let c = "crane-kc-c";
+    let (st, v) = s.req(&admin, M::POST, &k("/namespaces"), Some(json!({"Name": c}))).await;
+    assert_eq!(st, 200, "{v}");
+
+    // A standard user granted namespace C.
+    let (_, u) = s
+        .req(&admin, M::POST, "/api/users", Some(json!({"Username": "ops", "Password": "ops-password-123", "Role": 2})))
+        .await;
+    let uid = u["Id"].as_i64().unwrap();
+    s.req(
+        &admin,
+        M::POST,
+        "/api/crane/role-bindings",
+        Some(json!({"subject": {"kind": "user", "id": uid}, "scope": {"kind": "environment", "id": id}, "role": "standard_user"})),
+    )
+    .await;
+    s.req(
+        &admin,
+        M::PUT,
+        &format!("/api/crane/environments/{id}/namespaces/{c}/access"),
+        Some(json!({"users": [uid]})),
+    )
+    .await;
+    let ops = s.login("ops", "ops-password-123").await;
+
+    // Ingress controllers: detection, environment and namespace policy, enforcement.
+    let class = json!({"apiVersion": "networking.k8s.io/v1", "kind": "IngressClass",
+        "metadata": {"name": "crane-kc-nginx"}, "spec": {"controller": "k8s.io/ingress-nginx"}});
+    let (st, v) = s.req(&admin, M::POST, &raw("/apis/networking.k8s.io/v1/ingressclasses"), Some(class)).await;
+    assert_eq!(st, 201, "{v}");
+    let find = |v: &Value| v.as_array().unwrap().iter().find(|x| x["ClassName"] == "crane-kc-nginx").cloned();
+    let (st, v) = s.req(&admin, M::GET, &k("/ingresscontrollers"), None).await;
+    assert_eq!(st, 200, "{v}");
+    let ctl = find(&v).expect("the new class");
+    assert_eq!(
+        (ctl["Name"].as_str(), ctl["Type"].as_str(), ctl["New"].as_bool(), ctl["Availability"].as_bool()),
+        (Some("k8s.io/ingress-nginx"), Some("nginx"), Some(true), Some(true))
+    );
+    let block = json!([{"Name": "k8s.io/ingress-nginx", "ClassName": "crane-kc-nginx", "Type": "nginx", "Availability": false}]);
+    assert_eq!(s.req(&ops, M::PUT, &k("/ingresscontrollers"), Some(block.clone())).await.0, 403);
+    assert_eq!(s.req(&admin, M::PUT, &k("/ingresscontrollers"), Some(block.clone())).await.0, 204);
+    let ctl = find(&s.req(&admin, M::GET, &k("/ingresscontrollers"), None).await.1).unwrap();
+    assert_eq!((ctl["New"].as_bool(), ctl["Availability"].as_bool()), (Some(false), Some(false)));
+    assert!(find(&s.req(&admin, M::GET, &k("/ingresscontrollers?allowedOnly=true"), None).await.1).is_none());
+    let ing = json!({"Name": "web", "ClassName": "crane-kc-nginx", "Paths": [{"Host": "w.example", "Path": "/", "ServiceName": "web", "Port": 80}]});
+    let (st, v) = s.req(&ops, M::POST, &k(&format!("/namespaces/{c}/ingresses")), Some(ing.clone())).await;
+    assert_eq!(st, 403, "blocked class: {v}");
+    let allow = json!([{"ClassName": "crane-kc-nginx", "Availability": true}]);
+    assert_eq!(s.req(&admin, M::PUT, &k("/ingresscontrollers"), Some(allow)).await.0, 204);
+    assert_eq!(
+        s.req(&ops, M::PUT, &k(&format!("/namespaces/{c}/ingresscontrollers")), Some(block.clone())).await.0,
+        403,
+        "namespace policy needs k8s.namespace.manage"
+    );
+    assert_eq!(s.req(&admin, M::PUT, &k(&format!("/namespaces/{c}/ingresscontrollers")), Some(block)).await.0, 204);
+    let (_, v) = s.req(&ops, M::GET, &k(&format!("/namespaces/{c}/ingresscontrollers")), None).await;
+    assert_eq!(find(&v).unwrap()["Availability"], false);
+    assert_eq!(find(&s.req(&admin, M::GET, &k("/ingresscontrollers"), None).await.1).unwrap()["Availability"], true);
+    assert_eq!(s.req(&ops, M::POST, &k(&format!("/namespaces/{c}/ingresses")), Some(ing.clone())).await.0, 403);
+    let (st, v) = s.req(&admin, M::POST, &k(&format!("/namespaces/{c}/ingresses")), Some(ing)).await;
+    assert_eq!(st, 204, "administrators are not bound by the policy: {v}");
+    let (_, v) = s.req(&admin, M::GET, &k(&format!("/namespaces/{c}/ingresscontrollers")), None).await;
+    assert_eq!(find(&v).unwrap()["Used"], true);
+    assert_eq!(s.req(&ops, M::GET, &k("/namespaces/crane-kc-zz/ingresscontrollers"), None).await.0, 403);
+
+    // A workload with requests and limits.
+    let deploy = json!({
+        "apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "web"},
+        "spec": {"replicas": 1, "selector": {"matchLabels": {"app": "web"}},
+            "template": {"metadata": {"labels": {"app": "web"}}, "spec": {
+                "containers": [{"name": "web", "image": "rancher/mirrored-pause:3.6",
+                    "resources": {"requests": {"cpu": "100m", "memory": "32Mi"}, "limits": {"cpu": "200m", "memory": "64Mi"}}}]}}}
+    });
+    let (st, v) =
+        s.req(&admin, M::POST, &raw(&format!("/apis/apps/v1/namespaces/{c}/deployments")), Some(deploy)).await;
+    assert_eq!(st, 201, "{v}");
+    let pods_running = || async {
+        let (_, p) = s.req(&admin, M::GET, &k(&format!("/namespaces/{c}/pods")), None).await;
+        p["items"].as_array().is_some_and(|i| i.iter().any(|p| p["status"]["phase"] == "Running"))
+    };
+    assert!(eventually(pods_running).await, "the pod runs");
+    let (st, r) = s.req(&ops, M::GET, &k("/metrics/applications_resources"), None).await;
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(
+        (r["CpuRequest"].as_i64(), r["CpuLimit"].as_i64(), r["MemoryRequest"].as_i64(), r["MemoryLimit"].as_i64()),
+        (Some(100), Some(200), Some(32 << 20), Some(64 << 20)),
+        "the restricted user only counts its namespaces"
+    );
+    let (_, all) = s.req(&admin, M::GET, &k("/metrics/applications_resources"), None).await;
+    assert!(all["CpuRequest"].as_i64().unwrap() >= 100, "{all}");
+    let (_, nodes) = s.req(&admin, M::GET, &k("/nodes"), None).await;
+    let node = nodes[0]["metadata"]["name"].as_str().unwrap().to_owned();
+    let (_, on) = s.req(&admin, M::GET, &k(&format!("/metrics/applications_resources?node={node}")), None).await;
+    assert_eq!(on, all);
+    let (_, none) = s.req(&admin, M::GET, &k("/metrics/applications_resources?node=crane-kc-none"), None).await;
+    assert_eq!(none["CpuRequest"], 0);
+
+    // Describe.
+    let d = |q: &str| k(&format!("/describe?{q}"));
+    let (st, v) = s.req(&admin, M::GET, &d(&format!("kind=Deployment&name=web&namespace={c}")), None).await;
+    assert_eq!(st, 200, "{v}");
+    let text = v["describe"].as_str().unwrap();
+    assert!(text.contains("Name:                 web") && text.contains("1 desired"), "{text}");
+    assert!(text.contains("Events:"), "{text}");
+    let secret = json!({"Name": "creds", "Data": {"token": "very-secret-value"}});
+    assert_eq!(s.req(&admin, M::POST, &k(&format!("/namespaces/{c}/secrets")), Some(secret)).await.0, 200);
+    let (_, v) = s.req(&admin, M::GET, &d(&format!("kind=secret&name=creds&namespace={c}")), None).await;
+    let text = v["describe"].as_str().unwrap();
+    assert!(text.contains("token:  17 bytes") && !text.contains("very-secret"), "{text}");
+    let (_, v) = s.req(&admin, M::GET, &d(&format!("kind=Node&name={node}")), None).await;
+    assert!(v["describe"].as_str().unwrap().contains("Kubelet Version"), "{v}");
+    let (st, v) = s.req(&ops, M::GET, &d(&format!("kind=Namespace&name={c}")), None).await;
+    assert_eq!(st, 200, "{v}");
+    let (_, pods) = s.req(&admin, M::GET, &k(&format!("/namespaces/{c}/pods")), None).await;
+    let pod = pods["items"][0]["metadata"]["name"].as_str().unwrap().to_owned();
+    let (_, v) = s.req(&ops, M::GET, &d(&format!("kind=Pod&name={pod}&namespace={c}")), None).await;
+    assert!(v["describe"].as_str().unwrap().contains("Controlled By:        ReplicaSet/"), "{v}");
+    assert_eq!(s.req(&admin, M::GET, &d("kind=Widget&name=x"), None).await.0, 400);
+    assert_eq!(s.req(&ops, M::GET, &d("kind=Pod&name=x&namespace=kube-system"), None).await.0, 403);
+    assert_eq!(s.req(&admin, M::GET, &d(&format!("kind=Pod&name=nope&namespace={c}")), None).await.0, 404);
+
+    // Manifest dry run: nothing is created.
+    let manifest = "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: dry\ndata:\n  a: b\n---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: broken\nspec:\n  template: {}\n---\napiVersion: crane.test/v1\nkind: Nope\nmetadata:\n  name: x\n";
+    let (st, v) =
+        s.req(&ops, M::POST, &k("/manifests/dry_run"), Some(json!({"Manifest": manifest, "Namespace": c}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["valid"], false);
+    let r = v["results"].as_array().unwrap();
+    assert_eq!((r[0]["valid"].as_bool(), r[0]["namespace"].as_str()), (Some(true), Some(c)), "{v}");
+    assert_eq!(r[1]["valid"], false);
+    assert!(r[1]["error"].as_str().unwrap().contains("selector"), "{v}");
+    assert_eq!(r[2]["valid"], false);
+    assert_eq!(s.req(&admin, M::GET, &k(&format!("/namespaces/{c}/configmaps/dry")), None).await.0, 404);
+    let ns_obj = "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: crane-kc-dry\n";
+    let (_, v) =
+        s.req(&ops, M::POST, &k("/manifests/dry_run"), Some(json!({"manifest": ns_obj, "namespace": c}))).await;
+    assert!(v["results"][0]["error"].as_str().unwrap().contains("cluster-scoped"), "{v}");
+    let (_, v) = s.req(&admin, M::POST, &k("/manifests/dry_run"), Some(json!({"manifest": ns_obj}))).await;
+    assert_eq!(v["valid"], true, "{v}");
+    assert_eq!(s.req(&admin, M::POST, &k("/manifests/dry_run"), Some(json!({"manifest": "a: [x"}))).await.0, 400);
+
+    // Storage: an expandable class with a statically bound volume, and a fixed class.
+    let sc = |name: &str, expand: bool| {
+        json!({"apiVersion": "storage.k8s.io/v1", "kind": "StorageClass", "metadata": {"name": name},
+            "provisioner": "kubernetes.io/no-provisioner", "allowVolumeExpansion": expand, "volumeBindingMode": "Immediate"})
+    };
+    for (n, e) in [("crane-kc-expand", true), ("crane-kc-fixed", false)] {
+        let (st, v) = s.req(&admin, M::POST, &raw("/apis/storage.k8s.io/v1/storageclasses"), Some(sc(n, e))).await;
+        assert_eq!(st, 201, "{v}");
+    }
+    let pv = json!({"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": "crane-kc-pv"},
+        "spec": {"capacity": {"storage": "2Gi"}, "accessModes": ["ReadWriteOnce"], "storageClassName": "crane-kc-expand",
+            "persistentVolumeReclaimPolicy": "Retain", "hostPath": {"path": "/tmp/crane-kc-pv"}}});
+    let (st, v) = s.req(&admin, M::POST, &raw("/api/v1/persistentvolumes"), Some(pv)).await;
+    assert_eq!(st, 201, "{v}");
+    let pvc = |name: &str, class: &str, volume: Option<&str>| {
+        json!({"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": name},
+            "spec": {"accessModes": ["ReadWriteOnce"], "storageClassName": class, "volumeName": volume,
+                "resources": {"requests": {"storage": "1Gi"}}}})
+    };
+    let claims = raw(&format!("/api/v1/namespaces/{c}/persistentvolumeclaims"));
+    assert_eq!(s.req(&admin, M::POST, &claims, Some(pvc("grow", "crane-kc-expand", Some("crane-kc-pv")))).await.0, 201);
+    assert_eq!(s.req(&admin, M::POST, &claims, Some(pvc("fixed", "crane-kc-fixed", None))).await.0, 201);
+    let bound = || async {
+        let (_, p) =
+            s.req(&admin, M::GET, &raw(&format!("/api/v1/namespaces/{c}/persistentvolumeclaims/grow")), None).await;
+        p["status"]["phase"] == "Bound"
+    };
+    assert!(eventually(bound).await, "the claim binds");
+    let resize = |n: &str| k(&format!("/namespaces/{c}/persistent_volume_claims/{n}/resize"));
+    assert_eq!(s.req(&ops, M::PUT, &resize("grow"), Some(json!({"size": "512Mi"}))).await.0, 400, "shrink");
+    let (st, v) = s.req(&ops, M::PUT, &resize("fixed"), Some(json!({"Size": "2Gi"}))).await;
+    assert_eq!(st, 400, "class without expansion: {v}");
+    let (st, v) = s.req(&ops, M::PUT, &resize("grow"), Some(json!({"size": "2Gi"}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["spec"]["resources"]["requests"]["storage"], "2Gi");
+
+    let reclaim = k("/persistent_volumes/crane-kc-pv/reclaim_policy");
+    assert_eq!(s.req(&ops, M::PUT, &reclaim, Some(json!({"reclaimPolicy": "Delete"}))).await.0, 403);
+    assert_eq!(s.req(&admin, M::PUT, &reclaim, Some(json!({"reclaimPolicy": "Sometimes"}))).await.0, 400);
+    let (st, v) = s.req(&admin, M::PUT, &reclaim, Some(json!({"ReclaimPolicy": "delete"}))).await;
+    assert_eq!((st, v["spec"]["persistentVolumeReclaimPolicy"].as_str()), (200, Some("Delete")), "{v}");
+    s.req(&admin, M::PUT, &reclaim, Some(json!({"reclaimPolicy": "Retain"}))).await;
+
+    let (_, classes) = s.req(&admin, M::GET, &k("/storage_classes"), None).await;
+    let default_before: Vec<String> = classes["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["metadata"]["annotations"]["storageclass.kubernetes.io/is-default-class"] == "true")
+        .filter_map(|c| c["metadata"]["name"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(s.req(&ops, M::PUT, &k("/storage_classes/crane-kc-expand/default"), None).await.0, 403);
+    assert_eq!(s.req(&admin, M::PUT, &k("/storage_classes/crane-kc-expand/default"), None).await.0, 204);
+    let (_, classes) = s.req(&admin, M::GET, &k("/storage_classes"), None).await;
+    let defaults: Vec<&str> = classes["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|c| c["metadata"]["annotations"]["storageclass.kubernetes.io/is-default-class"] == "true")
+        .filter_map(|c| c["metadata"]["name"].as_str())
+        .collect();
+    assert_eq!(defaults, ["crane-kc-expand"]);
+    assert_eq!(s.req(&admin, M::PUT, &k("/storage_classes/crane-kc-missing/default"), None).await.0, 404);
+    for d in &default_before {
+        assert_eq!(s.req(&admin, M::PUT, &k(&format!("/storage_classes/{d}/default")), None).await.0, 204);
+    }
+
+    // Service account image pull secrets.
+    let sa = k(&format!("/namespaces/{c}/service_accounts/default"));
+    assert_eq!(s.req(&ops, M::GET, &format!("{sa}/image_pull_secrets"), None).await.1, json!([]));
+    let (st, v) = s.req(&ops, M::PUT, &format!("{sa}/image_pull_secrets"), Some(json!(["regcred", "other"]))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(v["imagePullSecrets"], json!([{"name": "regcred"}, {"name": "other"}]));
+    assert_eq!(s.req(&ops, M::GET, &format!("{sa}/image_pull_secrets"), None).await.1, json!(["regcred", "other"]));
+    let (st, _) = s
+        .req(
+            &ops,
+            M::PUT,
+            &format!("{sa}/image_pull_secrets"),
+            Some(json!({"imagePullSecrets": [{"name": "regcred"}]})),
+        )
+        .await;
+    assert_eq!(st, 200);
+    assert_eq!(s.req(&ops, M::GET, &sa, None).await.1["imagePullSecrets"], json!([{"name": "regcred"}]));
+    let other_ns = k("/namespaces/kube-system/service_accounts/default/image_pull_secrets");
+    assert_eq!(s.req(&ops, M::PUT, &other_ns, Some(json!([]))).await.0, 403);
+
+    // Kubernetes stack from a manifest URL served locally.
+    let files = axum::Router::new()
+        .route(
+            "/m.yaml",
+            axum::routing::get(|| async {
+                "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: from-url\ndata:\n  a: b\n"
+            }),
+        )
+        .route("/junk", axum::routing::get(|| async { "<html>not a manifest</html>" }))
+        .route("/big", axum::routing::get(|| async { "#".repeat(6 << 20) }));
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let files_base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    tokio::spawn(async move { axum::serve(l, files).await.unwrap() });
+    let create = format!("/api/stacks/create/kubernetes/url?endpointId={id}");
+    let body = |url: String| json!({"StackName": "fromurl", "Namespace": c, "ManifestURL": url});
+    assert_eq!(s.req(&ops, M::POST, &create, Some(body(format!("{files_base}/junk")))).await.0, 400);
+    assert_eq!(s.req(&ops, M::POST, &create, Some(body(format!("{files_base}/big")))).await.0, 400);
+    assert_eq!(s.req(&ops, M::POST, &create, Some(body(format!("{files_base}/missing")))).await.0, 400);
+    assert_eq!(s.req(&ops, M::POST, &create, Some(body("file:///etc/passwd".into()))).await.0, 400);
+    let mut compose = body(format!("{files_base}/m.yaml"));
+    compose["ComposeFormat"] = json!(true);
+    assert_eq!(s.req(&ops, M::POST, &create, Some(compose)).await.0, 400);
+    let (st, stack) = s.req(&ops, M::POST, &create, Some(body(format!("{files_base}/m.yaml")))).await;
+    assert_eq!(st, 200, "{stack}");
+    assert_eq!(
+        (stack["Name"].as_str(), stack["Type"].as_i64(), stack["Namespace"].as_str()),
+        (Some("fromurl"), Some(3), Some(c))
+    );
+    let (_, cm) = s.req(&admin, M::GET, &k(&format!("/namespaces/{c}/configmaps/from-url")), None).await;
+    assert_eq!(cm["Data"]["a"], "b");
+    let (_, file) = s.req(&ops, M::GET, &format!("/api/stacks/{}/file", stack["Id"]), None).await;
+    assert!(file["StackFileContent"].as_str().unwrap().contains("from-url"));
+    let (st, _) = s.req(&ops, M::DELETE, &format!("/api/stacks/{}?endpointId={id}", stack["Id"]), None).await;
+    assert_eq!(st, 204);
+
+    // Clean up.
+    assert_eq!(
+        s.req(&admin, M::POST, &k("/persistent_volume_claims/delete"), Some(json!({c: ["grow", "fixed"]}))).await.0,
+        204
+    );
+    assert_eq!(s.req(&ops, M::POST, &k("/persistent_volumes/delete"), Some(json!(["crane-kc-pv"]))).await.0, 403);
+    let (st, v) = s
+        .req(&admin, M::POST, &k("/persistent_volumes/delete"), Some(json!(["crane-kc-pv", "crane-kc-missing"])))
+        .await;
+    assert_eq!(st, 204, "{v}");
+    for n in ["crane-kc-expand", "crane-kc-fixed"] {
+        s.req(&admin, M::DELETE, &raw(&format!("/apis/storage.k8s.io/v1/storageclasses/{n}")), None).await;
+    }
+    s.req(&admin, M::DELETE, &raw("/apis/networking.k8s.io/v1/ingressclasses/crane-kc-nginx"), None).await;
+    let (st, v) = s.req(&admin, M::DELETE, &k("/namespaces"), Some(json!([c]))).await;
+    assert_eq!(st, 200, "{v}");
+    // The other test drains the node: let the namespace go first.
+    let gone = || async { s.req(&admin, M::GET, &k(&format!("/namespaces/{c}")), None).await.0 == 404 };
+    assert!(eventually(gone).await, "namespace {c} is deleted");
 }

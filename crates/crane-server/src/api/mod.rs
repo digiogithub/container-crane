@@ -137,6 +137,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/stacks", get(stacks::list).post(stacks::create_legacy))
         .route("/api/stacks/create/standalone/string", post(stacks::create_standalone_string))
         .route("/api/stacks/create/kubernetes/string", post(stacks::create_kubernetes_string))
+        .route("/api/stacks/create/kubernetes/url", post(stacks::create_kubernetes_url))
         .route("/api/stacks/create/standalone/repository", post(stacks::create_repository_standalone))
         .route("/api/stacks/create/standalone/file", post(stacks::create_standalone_file))
         .route("/api/stacks/create/swarm/string", post(stacks::create_swarm_string))

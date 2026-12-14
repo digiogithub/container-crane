@@ -11,7 +11,7 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use crane_compat::stacks::{Pair, Stack, StackCreateString, StackFile, StackUpdate};
+use crane_compat::stacks::{Pair, Stack, StackCreateString, StackCreateUrl, StackFile, StackUpdate};
 use crane_core::model::{Environment, EnvironmentKind};
 use crane_core::rbac::{Access, Permission, Target, effective_access};
 use crane_docker::compose::{Action, Compose, project_name};
@@ -693,6 +693,66 @@ pub async fn create_kubernetes_string(
 ) -> ApiResult<Json<Stack>> {
     let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
     create_kubernetes(state, auth, id, parse_body(&body)?).await
+}
+
+/// Largest manifest downloaded by `create/kubernetes/url`.
+const MAX_URL_MANIFEST: usize = 5 << 20;
+
+/// Downloads a manifest over http(s) with a size cap and a timeout.
+async fn fetch_manifest(state: &AppState, url: &str) -> ApiResult<String> {
+    let u = reqwest::Url::parse(url).map_err(|_| ApiError::bad_request("ManifestURL is not a valid URL"))?;
+    if !matches!(u.scheme(), "http" | "https") {
+        return Err(ApiError::bad_request("ManifestURL must be an http or https URL"));
+    }
+    let bad = |d: String| ApiError::new(StatusCode::BAD_REQUEST, "Unable to download the manifest", d);
+    let mut res = state.http().get(u).timeout(Duration::from_secs(30)).send().await.map_err(|e| bad(e.to_string()))?;
+    if !res.status().is_success() {
+        return Err(bad(res.status().to_string()));
+    }
+    if res.content_length().is_some_and(|l| l > MAX_URL_MANIFEST as u64) {
+        return Err(bad("the manifest is larger than 5 MiB".into()));
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = res.chunk().await.map_err(|e| bad(e.to_string()))? {
+        if buf.len() + chunk.len() > MAX_URL_MANIFEST {
+            return Err(bad("the manifest is larger than 5 MiB".into()));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| bad("the manifest is not UTF-8 text".into()))
+}
+
+/// `POST /api/stacks/create/kubernetes/url?endpointId=`
+/// `{"StackName", "Namespace", "ManifestURL", "ComposeFormat"}`: downloads the manifest,
+/// then deploys it like `create/kubernetes/string`. Compose files are not supported.
+pub async fn create_kubernetes_url(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<EndpointQuery>,
+    body: Bytes,
+) -> ApiResult<Json<Stack>> {
+    let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
+    let p: StackCreateUrl = parse_body(&body)?;
+    if p.composeformat {
+        return Err(ApiError::bad_request("Compose files cannot be deployed to Kubernetes; use a manifest"));
+    }
+    // Authorise before fetching anything on the caller's behalf.
+    let env = state.store().environment(id).await?;
+    if !env.kind.is_kubernetes() {
+        return Err(ApiError::bad_request("Not a Kubernetes environment"));
+    }
+    require(&state, &auth, &env, Permission::StackDeploy).await?;
+    let yaml = fetch_manifest(&state, p.manifesturl.trim()).await?;
+    crane_kube::apply::parse(&yaml).map_err(apply_err)?;
+    let create = StackCreateString {
+        name: String::new(),
+        stackname: p.stackname,
+        stackfilecontent: yaml,
+        env: vec![],
+        swarmid: None,
+        namespace: p.namespace,
+    };
+    create_kubernetes(state, auth, id, create).await
 }
 
 async fn stored_manifest(state: &AppState, s: &StackRecord) -> ApiResult<String> {

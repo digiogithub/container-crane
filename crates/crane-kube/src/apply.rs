@@ -88,15 +88,41 @@ pub async fn resolve(
 ) -> Result<Vec<(ApiResource, Option<String>)>, ApplyError> {
     let mut out = Vec::new();
     for o in objects {
-        let (ar, caps): (ApiResource, ApiCapabilities) =
-            kube::discovery::pinned_kind(client, &gvk(&o.target)).await.map_err(|e| kube_err(&o.target, e))?;
-        let ns = match caps.scope {
-            Scope::Namespaced => Some(o.target.namespace.clone().unwrap_or_else(|| default_namespace.to_owned())),
-            Scope::Cluster => None,
-        };
-        out.push((ar, ns));
+        out.push(resolve_one(client, o, default_namespace).await?);
     }
     Ok(out)
+}
+
+/// Resolves one object's resource and scope, and the namespace it will land in.
+pub async fn resolve_one(
+    client: &kube::Client,
+    o: &ManifestObject,
+    default_namespace: &str,
+) -> Result<(ApiResource, Option<String>), ApplyError> {
+    let (ar, caps): (ApiResource, ApiCapabilities) =
+        kube::discovery::pinned_kind(client, &gvk(&o.target)).await.map_err(|e| kube_err(&o.target, e))?;
+    let ns = match caps.scope {
+        Scope::Namespaced => Some(o.target.namespace.clone().unwrap_or_else(|| default_namespace.to_owned())),
+        Scope::Cluster => None,
+    };
+    Ok((ar, ns))
+}
+
+/// The object as sent: namespace set, and the stack label when there is a stack.
+fn prepared(o: &ManifestObject, ns: Option<&str>, stack: Option<&str>) -> serde_json::Value {
+    let mut obj = o.object.clone();
+    if let Some(meta) = obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
+        if let Some(ns) = ns {
+            meta.insert("namespace".into(), ns.into());
+        }
+        if let Some(stack) = stack {
+            let labels = meta.entry("labels").or_insert_with(|| serde_json::json!({}));
+            if let Some(l) = labels.as_object_mut() {
+                l.insert(STACK_LABEL.into(), stack.into());
+            }
+        }
+    }
+    obj
 }
 
 fn api(client: &kube::Client, ar: &ApiResource, ns: Option<&str>) -> Api<DynamicObject> {
@@ -115,21 +141,29 @@ pub async fn apply(
 ) -> Result<(), ApplyError> {
     let params = PatchParams::apply(FIELD_MANAGER).force();
     for (o, (ar, ns)) in objects.iter().zip(resolved) {
-        let mut obj = o.object.clone();
-        if let Some(meta) = obj.get_mut("metadata").and_then(|m| m.as_object_mut()) {
-            if let Some(ns) = ns {
-                meta.insert("namespace".into(), ns.clone().into());
-            }
-            let labels = meta.entry("labels").or_insert_with(|| serde_json::json!({}));
-            if let Some(l) = labels.as_object_mut() {
-                l.insert(STACK_LABEL.into(), stack.into());
-            }
-        }
+        let obj = prepared(o, ns.as_deref(), Some(stack));
         api(client, ar, ns.as_deref())
             .patch(&o.target.name, &params, &Patch::Apply(&obj))
             .await
             .map_err(|e| kube_err(&o.target, e))?;
     }
+    Ok(())
+}
+
+/// Server-side applies one object with `dryRun=All`: the API server validates and
+/// admits it (schema, defaults, admission webhooks) without persisting anything.
+pub async fn dry_run(
+    client: &kube::Client,
+    o: &ManifestObject,
+    ar: &ApiResource,
+    ns: Option<&str>,
+) -> Result<(), ApplyError> {
+    let params = PatchParams::apply(FIELD_MANAGER).force().dry_run();
+    let obj = prepared(o, ns, None);
+    api(client, ar, ns)
+        .patch(&o.target.name, &params, &Patch::Apply(&obj))
+        .await
+        .map_err(|e| kube_err(&o.target, e))?;
     Ok(())
 }
 
@@ -180,5 +214,16 @@ mod tests {
         assert!(matches!(parse("apiVersion: v1\nkind: ConfigMap\n"), Err(ApplyError::Invalid { .. })));
         assert!(matches!(parse("a: [unclosed"), Err(ApplyError::Invalid { .. })));
         assert!(parse("---\n").is_err());
+    }
+
+    #[test]
+    fn prepared_objects_get_namespace_and_optional_stack_label() {
+        let o = &parse("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: a\n").unwrap()[0];
+        let dry = prepared(o, Some("ns"), None);
+        assert_eq!(dry["metadata"]["namespace"], "ns");
+        assert!(dry["metadata"].get("labels").is_none());
+        let applied = prepared(o, None, Some("shop"));
+        assert_eq!(applied["metadata"]["labels"][STACK_LABEL], "shop");
+        assert!(applied["metadata"].get("namespace").is_none());
     }
 }

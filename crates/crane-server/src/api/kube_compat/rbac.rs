@@ -202,6 +202,92 @@ pub async fn delete_service_accounts(
     Ok(StatusCode::NO_CONTENT)
 }
 
+// --- service account image pull secrets ------------------------------------------------
+
+/// Secret names of an image pull secrets body: a list of names or of `{"name"}`
+/// references, bare or under `imagePullSecrets`.
+pub fn pull_secret_names(body: &[u8]) -> ApiResult<Vec<String>> {
+    let v: Value = serde_json::from_slice(body).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let list = match &v {
+        Value::Array(a) => a.clone(),
+        Value::Object(o) => o
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("imagePullSecrets"))
+            .and_then(|(_, v)| v.as_array().cloned())
+            .ok_or_else(|| ApiError::bad_request("imagePullSecrets must be a list"))?,
+        _ => return Err(ApiError::bad_request("Expected a list of secret names")),
+    };
+    let mut out: Vec<String> = Vec::new();
+    for item in list {
+        let name = match &item {
+            Value::String(s) => Some(s.clone()),
+            Value::Object(o) => {
+                o.iter().find(|(k, _)| k.eq_ignore_ascii_case("name")).and_then(|(_, v)| v.as_str().map(str::to_owned))
+            }
+            _ => None,
+        }
+        .ok_or_else(|| ApiError::bad_request("Each image pull secret is a name or {\"name\": ...}"))?;
+        super::object_name(&name)?;
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    Ok(out)
+}
+
+fn secret_names(sa: &ServiceAccount) -> Vec<String> {
+    sa.image_pull_secrets.iter().flatten().map(|r| r.name.clone()).filter(|n| !n.is_empty()).collect()
+}
+
+/// `GET /api/kubernetes/{id}/namespaces/{ns}/service_accounts/{name}`.
+pub async fn service_account(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, ns, name)): Path<(i64, String, String)>,
+) -> ApiResult<Json<SaDto>> {
+    let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
+    ctx.namespace(&ns)?;
+    super::object_name(&name)?;
+    let sa = ctx.api::<ServiceAccount>(Some(&ns)).get(&name).await.map_err(kube_err)?;
+    Ok(Json(service_account_dto(&sa)))
+}
+
+/// `GET /api/kubernetes/{id}/namespaces/{ns}/service_accounts/{name}/image_pull_secrets`:
+/// the secret names.
+pub async fn image_pull_secrets(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, ns, name)): Path<(i64, String, String)>,
+) -> ApiResult<Json<Vec<String>>> {
+    let ctx = Ctx::new(&state, &auth, id, Permission::ResourceRead).await?;
+    ctx.namespace(&ns)?;
+    super::object_name(&name)?;
+    let sa = ctx.api::<ServiceAccount>(Some(&ns)).get(&name).await.map_err(kube_err)?;
+    Ok(Json(secret_names(&sa)))
+}
+
+/// `PUT /api/kubernetes/{id}/namespaces/{ns}/service_accounts/{name}/image_pull_secrets`:
+/// replaces the list (`["name"]` or `{"imagePullSecrets": [...]}`); returns the account.
+pub async fn set_image_pull_secrets(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, ns, name)): Path<(i64, String, String)>,
+    body: Bytes,
+) -> ApiResult<Json<SaDto>> {
+    let ctx = Ctx::new(&state, &auth, id, Permission::Create).await?;
+    ctx.namespace(&ns)?;
+    super::object_name(&name)?;
+    let names = pull_secret_names(&body)?;
+    let refs: Vec<Value> = names.iter().map(|n| serde_json::json!({"name": n})).collect();
+    let patch = serde_json::json!({"imagePullSecrets": refs});
+    let sa = ctx
+        .api::<ServiceAccount>(Some(&ns))
+        .patch(&name, &kube::api::PatchParams::default(), &kube::api::Patch::Merge(&patch))
+        .await
+        .map_err(kube_err)?;
+    Ok(Json(service_account_dto(&sa)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -219,5 +305,15 @@ mod tests {
         let sa = ServiceAccount { metadata: m("default", Some("apps")), ..Default::default() };
         assert!(service_account_dto(&sa).is_system);
         assert!(loose_name("system:auth-delegator").is_ok() && loose_name("a b").is_err());
+    }
+
+    #[test]
+    fn pull_secret_bodies() {
+        assert_eq!(pull_secret_names(br#"["a","b","a"]"#).unwrap(), ["a", "b"]);
+        assert_eq!(pull_secret_names(br#"{"ImagePullSecrets":[{"Name":"x"},"y"]}"#).unwrap(), ["x", "y"]);
+        assert!(pull_secret_names(br#"[]"#).unwrap().is_empty());
+        assert!(pull_secret_names(br#"["Bad_Name"]"#).is_err());
+        assert!(pull_secret_names(br#"{"other":[]}"#).is_err());
+        assert!(pull_secret_names(br#"[1]"#).is_err());
     }
 }
