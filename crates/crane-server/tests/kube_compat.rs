@@ -2,7 +2,8 @@
 //! cluster (k3s in Docker, k3d, kind). Needs `CRANE_TEST_KUBECONFIG`. Creates the
 //! namespaces `crane-kc-a` and `crane-kc-b` and deletes them at the end; drains and
 //! uncordons the first node; `kubernetes_helpers_storage_and_policies` uses `crane-kc-c`
-//! and cluster-scoped test objects named `crane-kc-*` (the two tests take turns, as one
+//! and `rbac_objects_are_deleted` `crane-kc-d`, both with cluster-scoped test objects
+//! named `crane-kc-*` (the tests take turns, as one
 //! drains the node and the other switches the default storage class). Start a target
 //! with, for example:
 //! `docker run -d --privileged -p 127.0.0.1:16443:6443 -e K3S_KUBECONFIG_OUTPUT=/o/kubeconfig.yaml
@@ -790,4 +791,112 @@ async fn kubernetes_helpers_storage_and_policies() {
     // The other test drains the node: let the namespace go first.
     let gone = || async { s.req(&admin, M::GET, &k(&format!("/namespaces/{c}")), None).await.0 == 404 };
     assert!(eventually(gone).await, "namespace {c} is deleted");
+}
+
+#[tokio::test]
+#[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
+async fn rbac_objects_are_deleted() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
+    use Method as M;
+    let _turn = CLUSTER.lock().await;
+    let (s, _dir, admin, id) = start().await;
+    let k = |p: &str| format!("/api/kubernetes/{id}{p}");
+    let raw = |p: &str| format!("/api/endpoints/{id}/kubernetes{p}");
+    let d = "crane-kc-d";
+    let rbac = "/apis/rbac.authorization.k8s.io/v1";
+    let rule = json!([{"apiGroups": [""], "resources": ["pods"], "verbs": ["get"]}]);
+
+    let (st, v) = s.req(&admin, M::POST, &k("/namespaces"), Some(json!({"name": d}))).await;
+    assert_eq!(st, 200, "{v}");
+    let created = [
+        (format!("/api/v1/namespaces/{d}/serviceaccounts"), json!({"metadata": {"name": "crane-kc-sa"}})),
+        (format!("{rbac}/namespaces/{d}/roles"), json!({"metadata": {"name": "crane-kc-role"}, "rules": rule})),
+        (
+            format!("{rbac}/namespaces/{d}/rolebindings"),
+            json!({"metadata": {"name": "crane-kc-rb"},
+                   "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "crane-kc-role"},
+                   "subjects": [{"kind": "ServiceAccount", "name": "crane-kc-sa", "namespace": d}]}),
+        ),
+        (format!("{rbac}/clusterroles"), json!({"metadata": {"name": "crane-kc-del-cr"}, "rules": rule})),
+        (
+            format!("{rbac}/clusterrolebindings"),
+            json!({"metadata": {"name": "crane-kc-del-crb"},
+                   "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "ClusterRole", "name": "crane-kc-del-cr"},
+                   "subjects": [{"kind": "ServiceAccount", "name": "crane-kc-sa", "namespace": d}]}),
+        ),
+    ];
+    for (path, body) in &created {
+        let (st, v) = s.req(&admin, M::POST, &raw(path), Some(body.clone())).await;
+        assert_eq!(st, 201, "{path}: {v}");
+    }
+    let exists = |path: String| {
+        let (s, admin) = (&s, &admin);
+        async move { s.req(admin, M::GET, &raw(&path), None).await.0 == 200 }
+    };
+    let objects = [
+        format!("/api/v1/namespaces/{d}/serviceaccounts/crane-kc-sa"),
+        format!("{rbac}/namespaces/{d}/roles/crane-kc-role"),
+        format!("{rbac}/namespaces/{d}/rolebindings/crane-kc-rb"),
+        format!("{rbac}/clusterroles/crane-kc-del-cr"),
+        format!("{rbac}/clusterrolebindings/crane-kc-del-crb"),
+    ];
+    for o in &objects {
+        assert!(exists(o.clone()).await, "{o} was created");
+    }
+
+    // A standard user granted the namespace may not delete (environment.manage).
+    let (_, u) = s
+        .req(&admin, M::POST, "/api/users", Some(json!({"Username": "rb", "Password": "rb-password-123", "Role": 2})))
+        .await;
+    let uid = u["Id"].as_i64().unwrap();
+    s.req(
+        &admin,
+        M::POST,
+        "/api/crane/role-bindings",
+        Some(json!({"subject": {"kind": "user", "id": uid}, "scope": {"kind": "environment", "id": id}, "role": "standard_user"})),
+    )
+    .await;
+    s.req(
+        &admin,
+        M::PUT,
+        &format!("/api/crane/environments/{id}/namespaces/{d}/access"),
+        Some(json!({"users": [uid]})),
+    )
+    .await;
+    let user = s.login("rb", "rb-password-123").await;
+    let deletes = [
+        ("/role_bindings/delete", json!({d: ["crane-kc-rb"]})),
+        ("/roles/delete", json!({d: ["crane-kc-role"]})),
+        ("/service_accounts/delete", json!({d: ["crane-kc-sa"]})),
+        ("/cluster_role_bindings/delete", json!(["crane-kc-del-crb"])),
+        ("/cluster_roles/delete", json!(["crane-kc-del-cr"])),
+    ];
+    for (path, body) in &deletes {
+        assert_eq!(s.req(&user, M::POST, &k(path), Some(body.clone())).await.0, 403, "{path} as a standard user");
+    }
+    for o in &objects {
+        assert!(exists(o.clone()).await, "{o} survives a refused delete");
+    }
+    // Invalid names are refused before anything is deleted.
+    assert_eq!(s.req(&admin, M::POST, &k("/cluster_roles/delete"), Some(json!(["Bad/Name"]))).await.0, 400);
+
+    // Administrators delete; names that do not exist are ignored, so a repeat succeeds.
+    for _ in 0..2 {
+        for (path, body) in &deletes {
+            let (st, v) = s.req(&admin, M::POST, &k(path), Some(body.clone())).await;
+            assert_eq!(st, 204, "{path}: {v}");
+        }
+    }
+    for o in &objects {
+        let gone = || async { !exists(o.clone()).await };
+        assert!(eventually(gone).await, "{o} is deleted");
+    }
+
+    let (st, v) = s.req(&admin, M::DELETE, &k("/namespaces"), Some(json!([d]))).await;
+    assert_eq!(st, 200, "{v}");
+    let gone = || async { s.req(&admin, M::GET, &k(&format!("/namespaces/{d}")), None).await.0 == 404 };
+    assert!(eventually(gone).await, "namespace {d} is deleted");
 }
