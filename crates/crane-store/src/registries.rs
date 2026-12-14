@@ -130,3 +130,75 @@ mod tests {
         assert!(matches!(s.registry(r.id).await, Err(StoreError::NotFound)));
     }
 }
+
+/// Who may use a registry on one environment.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RegistryAccess {
+    pub registry_id: i64,
+    pub environment_id: i64,
+    pub users: Vec<i64>,
+    pub teams: Vec<i64>,
+    /// Kubernetes namespaces the registry is offered in (stored for compatibility).
+    pub namespaces: Vec<String>,
+}
+
+impl RegistryAccess {
+    pub fn allows(&self, user: i64, teams: &[i64]) -> bool {
+        self.users.contains(&user) || self.teams.iter().any(|t| teams.contains(t))
+    }
+}
+
+impl Store {
+    /// Access rows of every registry on every environment.
+    pub async fn registry_accesses(&self) -> Result<Vec<RegistryAccess>> {
+        let rows: Vec<(i64, i64, String, String, String)> = sqlx::query_as(
+            "SELECT registry_id, environment_id, users, teams, namespaces FROM registry_access ORDER BY registry_id, environment_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(registry_id, environment_id, u, t, n)| {
+                Ok(RegistryAccess {
+                    registry_id,
+                    environment_id,
+                    users: serde_json::from_str(&u).map_err(|e| StoreError::Invalid(e.to_string()))?,
+                    teams: serde_json::from_str(&t).map_err(|e| StoreError::Invalid(e.to_string()))?,
+                    namespaces: serde_json::from_str(&n).map_err(|e| StoreError::Invalid(e.to_string()))?,
+                })
+            })
+            .collect()
+    }
+
+    /// Removes the restriction of a registry on an environment.
+    pub async fn clear_registry_access(&self, registry_id: i64, environment_id: i64) -> Result<()> {
+        sqlx::query("DELETE FROM registry_access WHERE registry_id = ? AND environment_id = ?")
+            .bind(registry_id)
+            .bind(environment_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Replaces the access of a registry on an environment (empty lists: administrators
+    /// only).
+    pub async fn set_registry_access(&self, a: &RegistryAccess) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO registry_access (registry_id, environment_id, users, teams, namespaces) VALUES (?, ?, ?, ?, ?) \
+             ON CONFLICT(registry_id, environment_id) DO UPDATE SET users = excluded.users, teams = excluded.teams, \
+             namespaces = excluded.namespaces",
+        )
+        .bind(a.registry_id)
+        .bind(a.environment_id)
+        .bind(to_json(&a.users))
+        .bind(to_json(&a.teams))
+        .bind(to_json(&a.namespaces))
+        .execute(&self.pool)
+        .await
+        .map_err(|e| conflict_or(e, "registry access"))?;
+        Ok(())
+    }
+}
+
+fn to_json<T: serde::Serialize>(v: &T) -> String {
+    serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
+}

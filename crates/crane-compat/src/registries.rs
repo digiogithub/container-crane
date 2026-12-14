@@ -28,6 +28,9 @@ pub struct Registry {
     pub base_url: String,
     pub authentication: bool,
     pub username: String,
+    /// `{"<environment id>": {UserAccessPolicies, TeamAccessPolicies, Namespaces}}`
+    /// (administrators only).
+    pub registry_accesses: serde_json::Map<String, serde_json::Value>,
 }
 
 /// `POST /api/registries` and `PUT /api/registries/{id}` body (case-insensitive; on
@@ -66,10 +69,11 @@ mod tests {
             base_url: String::new(),
             authentication: true,
             username: "u".into(),
+            registry_accesses: Default::default(),
         };
         assert_eq!(
             serde_json::to_value(&r).unwrap(),
-            json!({"Id": 1, "Type": 3, "Name": "r", "URL": "r.example", "BaseURL": "", "Authentication": true, "Username": "u"})
+            json!({"Id": 1, "Type": 3, "Name": "r", "URL": "r.example", "BaseURL": "", "Authentication": true, "Username": "u", "RegistryAccesses": {}})
         );
     }
 

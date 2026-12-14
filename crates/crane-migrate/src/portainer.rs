@@ -217,6 +217,16 @@ struct RegistryRec {
     username: String,
     #[serde(default)]
     password: String,
+    #[serde(default)]
+    registry_accesses: Option<std::collections::BTreeMap<String, RegistryAccessRec>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "PascalCase", default)]
+struct RegistryAccessRec {
+    user_access_policies: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    team_access_policies: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    namespaces: Option<Vec<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -349,6 +359,9 @@ pub struct PlanStack {
     pub created_at: i64,
 }
 
+/// Users, teams and namespaces granted a registry on one environment.
+pub type Grant = (Vec<i64>, Vec<i64>, Vec<String>);
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct PlanRegistry {
     pub id: i64,
@@ -359,6 +372,9 @@ pub struct PlanRegistry {
     pub username: String,
     /// Clear-text password (`None`: anonymous).
     pub password: Option<String>,
+    /// Environment id → (users, teams, namespaces) granted the registry there. In the
+    /// source, environments without an entry are administrators-only.
+    pub accesses: std::collections::BTreeMap<i64, Grant>,
 }
 
 impl std::fmt::Debug for PlanRegistry {
@@ -687,6 +703,24 @@ fn build<R: Records>(records: &R, p: &mut Plan) -> Result<(), ImportError> {
                 base_url: r.base_url,
                 username: if r.authentication { r.username } else { String::new() },
                 password: (r.authentication && !r.password.is_empty()).then_some(r.password),
+                accesses: r
+                    .registry_accesses
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|(env, a)| {
+                        let ids = |m: Option<std::collections::BTreeMap<String, serde_json::Value>>| {
+                            m.unwrap_or_default().keys().filter_map(|k| k.parse().ok()).collect::<Vec<i64>>()
+                        };
+                        Some((
+                            env.parse().ok()?,
+                            (
+                                ids(a.user_access_policies),
+                                ids(a.team_access_policies),
+                                a.namespaces.unwrap_or_default(),
+                            ),
+                        ))
+                    })
+                    .collect(),
             });
         }
         let mut controls: Vec<ControlRec> = records.records("resource_control")?;

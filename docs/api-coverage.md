@@ -76,6 +76,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT/DELETE | `/api/webhooks/{id}` | ✅ | PUT changes `RegistryID` | `docker_proxy.rs::service_webhooks_and_force_update` |
 | POST | `/api/webhooks/{token}?tag=` | ✅ | unauthenticated; force update with image pull (optionally a new tag) | `docker_proxy.rs::service_webhooks_and_force_update` |
 | PUT | `/api/endpoints/{id}/forceupdateservice` | ✅ | `{serviceID, pullImage}` | `docker_proxy.rs::service_webhooks_and_force_update` |
+| GET | `/api/endpoints/{id}/registries` | ✅ | registries the caller may use on the environment | `docker_proxy.rs::registry_access_per_environment` |
+| PUT | `/api/endpoints/{id}/registries/{registryId}` | ✅ | `UserAccessPolicies`/`TeamAccessPolicies`/`Namespaces` (namespaces stored only); empty = administrators only; `Unrestricted: true` (ours) lifts it; enforced on pulls, builds, recreate, service updates and compose stacks; `RegistryAccesses` shown on `/api/registries` to administrators | `docker_proxy.rs::registry_access_per_environment` |
 | GET | `/api/roles` | ✅ | built-in roles; `Authorizations` uses our permission names | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |
 | POST / DELETE | `/api/endpoints/delete`, `/api/endpoints` | ✅ | batch `{"endpoints":[{"id"}]}`, admin | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |
 | DELETE | `/api/stacks/name/{name}?endpointId=` | ✅ | | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |

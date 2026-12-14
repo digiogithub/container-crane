@@ -115,6 +115,10 @@ async fn imports_an_encrypted_store_and_keeps_ids_passwords_and_access() {
         (regs[0]["URL"].as_str(), regs[0]["Authentication"].as_bool()),
         (Some("registry.internal:5000"), Some(true))
     );
+    // Granted to alice on environment 1; administrators-only elsewhere, as in the source.
+    let acc = &regs[0]["RegistryAccesses"];
+    assert_eq!(acc["1"]["UserAccessPolicies"], json!({"2": {"RoleId": 0}}), "{acc}");
+    assert_eq!(acc["3"]["UserAccessPolicies"], json!({}), "{acc}");
     let (_, keys) = call(&app, "GET", "/api/users/2/tokens", Some(&admin), None).await;
     assert_eq!(keys[0]["prefix"], "ptr_abc");
     drop(app);

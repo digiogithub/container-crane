@@ -591,7 +591,8 @@ pub async fn docker_proxy(
             })
             .unwrap_or_default();
         let given = parts.headers.get("x-registry-auth").and_then(|v| v.to_str().ok()).map(str::to_owned);
-        match super::registries::pull_auth(&state, &image, given.as_deref()).await? {
+        let who = super::registries::RegistryUser::User(&auth);
+        match super::registries::pull_auth(&state, &env, who, &image, given.as_deref()).await? {
             Some(h) => {
                 let v = axum::http::HeaderValue::try_from(h)
                     .map_err(|_| ApiError::bad_request("Invalid X-Registry-Auth"))?;
@@ -607,7 +608,7 @@ pub async fn docker_proxy(
         && !parts.headers.contains_key("x-registry-config")
         && acc.allows(Permission::RegistryUse)
     {
-        let auths = state.registry_auths().await.map_err(ApiError::internal)?;
+        let auths = super::registries::auths_for(&state, &env, super::registries::RegistryUser::User(&auth)).await?;
         if !auths.is_empty() {
             let v = axum::http::HeaderValue::try_from(crane_docker::registry::x_registry_config(&auths))
                 .map_err(|_| ApiError::bad_request("Invalid registry configuration"))?;

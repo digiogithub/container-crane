@@ -76,6 +76,18 @@ create/update bodies, and compose stacks check their file (string, upload and gi
 stack management. Defaults allow everything, as the reference does, so existing
 installations keep their behaviour. Kubernetes is governed by RBAC alone.
 
+### Registry access per environment (amendment, 2026-12-14)
+
+`PUT /api/endpoints/{id}/registries/{registryId}` stores which users and teams may use a
+registry's credentials on an environment (`registry_access`). A registry with no row
+for an environment stays usable there by everyone holding `RegistryUse` (our default,
+unchanged); a row limits it to the listed users and teams, and an empty row to
+administrators, which is the reference product's default. `{"Unrestricted": true}`
+removes the row. The rule applies wherever credentials are injected: image pulls and
+builds through the Docker proxy, container recreate, service force updates, and
+compose stacks (as the stack's last deployer). The importer creates a row for every
+environment of every registry, so imported registries keep the source's rule.
+
 ## Alternatives
 
 - Embed a policy engine (Casbin, Cedar): powerful but adds a DSL to maintain; our model

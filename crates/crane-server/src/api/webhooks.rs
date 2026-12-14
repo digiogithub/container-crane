@@ -10,6 +10,7 @@ use crane_core::rbac::Permission;
 use serde_json::Value;
 
 use super::auth::Auth;
+use super::docker_extra::ForceUpdate as Forced;
 use super::environments::access;
 use super::error::{ApiError, ApiResult, parse_body};
 use super::ownership as own;
@@ -167,18 +168,9 @@ pub async fn execute(
         return Err(ApiError::bad_request("Invalid tag"));
     }
     let env = state.store().environment(w.environment_id).await?;
-    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
     tracing::info!(webhook = w.id, service = %w.resource_id, "service webhook");
-    super::docker_extra::force_update_service(
-        &state,
-        &client,
-        &addr,
-        &w.resource_id,
-        true,
-        q.tag.as_deref(),
-        w.registry_id,
-    )
-    .await?;
+    let f = Forced { service: &w.resource_id, pull: true, tag: q.tag.as_deref(), registry_id: w.registry_id };
+    super::docker_extra::force_update_service(&state, &env, super::registries::RegistryUser::System, f).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -200,9 +192,9 @@ pub async fn force_update(
     let p: ForceUpdate = parse_body(&body)?;
     operable(&state, &auth, id, Some(&p.serviceid)).await?;
     let env = state.store().environment(id).await?;
-    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
-    let r =
-        super::docker_extra::force_update_service(&state, &client, &addr, &p.serviceid, p.pullimage, None, 0).await?;
+    let who = super::registries::RegistryUser::User(&auth);
+    let f = Forced { service: &p.serviceid, pull: p.pullimage, tag: None, registry_id: 0 };
+    let r = super::docker_extra::force_update_service(&state, &env, who, f).await?;
     Ok(Json(r))
 }
 

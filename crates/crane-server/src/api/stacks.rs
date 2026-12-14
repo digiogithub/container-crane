@@ -133,7 +133,14 @@ fn compose(state: &AppState) -> Compose {
 async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: Action) -> Result<String, String> {
     let project = project_name(&stack.name).map_err(|e| e.to_string())?;
     let d = dir(state, stack.id);
-    let registries = state.registry_auths().await.map_err(|e| e.to_string())?;
+    // Credentials the stack's deployer may use on this environment.
+    let who = if stack.updated_by.is_empty() { &stack.created_by } else { &stack.updated_by };
+    let deployer = Auth::on_behalf_of(state, who).await.ok();
+    let user = match &deployer {
+        Some(a) => super::registries::RegistryUser::User(a),
+        None => super::registries::RegistryUser::Nobody,
+    };
+    let registries = super::registries::auths_for(state, env, user).await.map_err(|e| e.to_string())?;
     // Agents need signed, pinned requests the CLI cannot make: relay through us.
     let (addr, tls, _relay) = if env.kind == EnvironmentKind::DockerAgent {
         let (client, target) = state.engine(env).await.map_err(|e| e.to_string())?;

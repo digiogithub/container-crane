@@ -54,17 +54,26 @@ pub(crate) async fn engine_call(
     Ok(serde_json::from_slice::<Value>(&bytes).unwrap_or(Value::Null))
 }
 
+/// What to force-update: the service, whether to pull its image again, an optional new
+/// tag and an explicit registry for the credentials (0: by image host).
+pub(crate) struct ForceUpdate<'a> {
+    pub service: &'a str,
+    pub pull: bool,
+    pub tag: Option<&'a str>,
+    pub registry_id: i64,
+}
+
 /// Forces a Swarm service to redeploy its tasks (`ForceUpdate` + 1), optionally with a
 /// new image tag and re-resolving the image (pull). Returns the engine's answer.
 pub(crate) async fn force_update_service(
     state: &AppState,
-    client: &EngineClient<Body>,
-    addr: &EngineAddr,
-    service: &str,
-    pull: bool,
-    tag: Option<&str>,
-    registry_id: i64,
+    env: &crane_core::model::Environment,
+    who: super::registries::RegistryUser<'_>,
+    f: ForceUpdate<'_>,
 ) -> ApiResult<Value> {
+    let ForceUpdate { service, pull, tag, registry_id } = f;
+    let (client, addr) = state.engine(env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let (client, addr) = (&client, &addr);
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
     let svc = engine_call(client, addr, "GET", format!("/services/{}", enc(service)), None, None).await?;
     let version = svc.pointer("/Version/Index").and_then(Value::as_i64).unwrap_or(0);
@@ -91,10 +100,14 @@ pub(crate) async fn force_update_service(
         tt["ForceUpdate"] = json!(n + 1);
     }
     let auth = if registry_id > 0 {
-        let r = state.store().registry(registry_id).await.map_err(|_| ApiError::bad_request("Unknown registry"))?;
+        let r = super::registries::usable(state, env, who)
+            .await?
+            .into_iter()
+            .find(|r| r.id == registry_id)
+            .ok_or_else(|| ApiError::forbidden("This registry is not available on this environment"))?;
         state.registry_auth(&r).await.map_err(ApiError::internal)?.map(|a| crane_docker::registry::x_registry_auth(&a))
     } else {
-        super::registries::pull_auth(state, &new_image, None).await?
+        super::registries::pull_auth(state, env, who, &new_image, None).await?
     };
     engine_call(client, addr, "POST", format!("/services/{}/update?version={version}", enc(service)), Some(spec), auth)
         .await
@@ -205,7 +218,8 @@ pub async fn recreate(
     let enc = |s: &str| url::form_urlencoded::byte_serialize(s.as_bytes()).collect::<String>();
 
     if pull {
-        let auth_header = super::registries::pull_auth(&state, &image, None).await?;
+        let who = super::registries::RegistryUser::User(&auth);
+        let auth_header = super::registries::pull_auth(&state, &env, who, &image, None).await?;
         let mut req = axum::http::Request::post(format!("/images/create?fromImage={}", enc(&image)));
         if let Some(h) = auth_header {
             req = req.header("x-registry-auth", h);

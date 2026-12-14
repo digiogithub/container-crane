@@ -5,6 +5,8 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use crane_compat::registries::{Registry, RegistryPayload, registry_type};
+use crane_core::model::Environment;
+use crane_core::rbac::Permission;
 use crane_store::{NewRegistry, RegistryRecord};
 
 use super::auth::Auth;
@@ -20,12 +22,14 @@ fn dto(r: &RegistryRecord) -> Registry {
         base_url: r.base_url.clone(),
         authentication: r.password_secret.is_some(),
         username: r.username.clone(),
+        registry_accesses: Default::default(),
     }
 }
 
 /// `GET /api/registries` (any authenticated user; no secrets).
-pub async fn list(State(state): State<AppState>, _auth: Auth) -> ApiResult<Json<Vec<Registry>>> {
-    Ok(Json(state.store().registries().await?.iter().map(dto).collect()))
+pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<Registry>>> {
+    let access = accesses_view(&state, &auth).await?;
+    Ok(Json(state.store().registries().await?.iter().map(|r| with_access(dto(r), &access)).collect()))
 }
 
 /// `GET /api/registries/{id}`.
@@ -122,23 +126,178 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// For `POST /images/create`: the `X-Registry-Auth` to send. An upstream-style
-/// `{"registryId": N}` reference is resolved to registry N's credentials; with no header,
-/// credentials are picked by the image's registry host. Other headers pass unchanged.
-pub async fn pull_auth(state: &AppState, image: &str, header: Option<&str>) -> ApiResult<Option<String>> {
-    use crane_docker::registry::{find_for_image, registry_id_reference, x_registry_auth};
-    match header {
-        Some(h) => match registry_id_reference(h) {
-            Some(0) => Ok(None),
-            Some(id) => {
-                let r = state.store().registry(id).await.map_err(|_| ApiError::bad_request("Unknown registry"))?;
-                Ok(state.registry_auth(&r).await.map_err(ApiError::internal)?.map(|a| x_registry_auth(&a)))
+/// On whose behalf registry credentials are used.
+pub enum RegistryUser<'a> {
+    /// The server itself (service webhooks): every registry.
+    System,
+    /// A user: registries they may use on the environment.
+    User(&'a Auth),
+    /// Nobody in particular (a stack whose deployer is gone): unrestricted registries only.
+    Nobody,
+}
+
+/// Registries usable on `env`: a registry with access rows for the environment is
+/// limited to the users and teams listed there (administrators and environment
+/// administrators always pass); one without rows is usable by anyone holding
+/// `RegistryUse` (ADR 0007).
+pub async fn usable(state: &AppState, env: &Environment, who: RegistryUser<'_>) -> ApiResult<Vec<RegistryRecord>> {
+    let all = state.store().registries().await?;
+    let viewer = match who {
+        RegistryUser::System => return Ok(all),
+        RegistryUser::User(auth) => {
+            let acc = super::environments::access(state, auth, env).await?;
+            if acc.admin || acc.allows(Permission::EnvironmentManage) {
+                return Ok(all);
             }
-            None => Ok(Some(h.to_owned())),
-        },
+            if !acc.allows(Permission::RegistryUse) {
+                return Ok(vec![]);
+            }
+            Some(auth)
+        }
+        RegistryUser::Nobody => None,
+    };
+    let rows: Vec<_> =
+        state.store().registry_accesses().await?.into_iter().filter(|a| a.environment_id == env.id).collect();
+    Ok(all
+        .into_iter()
+        .filter(|r| match rows.iter().find(|a| a.registry_id == r.id) {
+            None => true,
+            Some(a) => viewer.is_some_and(|v| a.allows(v.user.id, &v.principal.teams)),
+        })
+        .collect())
+}
+
+/// Credentials of the usable registries.
+pub async fn auths_for(
+    state: &AppState,
+    env: &Environment,
+    who: RegistryUser<'_>,
+) -> ApiResult<Vec<crane_docker::registry::RegistryAuth>> {
+    let mut out = Vec::new();
+    for r in usable(state, env, who).await? {
+        out.extend(state.registry_auth(&r).await.map_err(ApiError::internal)?);
+    }
+    Ok(out)
+}
+
+/// For `POST /images/create`: the `X-Registry-Auth` to send. An upstream-style
+/// `{"registryId": N}` reference is resolved to registry N's credentials (if usable);
+/// with no header, credentials are picked by the image's registry host among the usable
+/// registries. Other headers pass unchanged.
+pub async fn pull_auth(
+    state: &AppState,
+    env: &Environment,
+    who: RegistryUser<'_>,
+    image: &str,
+    header: Option<&str>,
+) -> ApiResult<Option<String>> {
+    use crane_docker::registry::{find_for_image, registry_id_reference, x_registry_auth};
+    match header.map(|h| (h, registry_id_reference(h))) {
+        Some((_, Some(0))) => Ok(None),
+        Some((_, Some(id))) => {
+            let r = usable(state, env, who)
+                .await?
+                .into_iter()
+                .find(|r| r.id == id)
+                .ok_or_else(|| ApiError::forbidden("This registry is not available to you on this environment"))?;
+            Ok(state.registry_auth(&r).await.map_err(ApiError::internal)?.map(|a| x_registry_auth(&a)))
+        }
+        Some((h, None)) => Ok(Some(h.to_owned())),
         None => {
-            let auths = state.registry_auths().await.map_err(ApiError::internal)?;
+            let auths = auths_for(state, env, who).await?;
             Ok(find_for_image(&auths, image).map(x_registry_auth))
         }
     }
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+struct AccessUpdate {
+    #[serde(default)]
+    useraccesspolicies: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    teamaccesspolicies: std::collections::BTreeMap<String, serde_json::Value>,
+    #[serde(default)]
+    namespaces: Vec<String>,
+    /// container-crane: lift the restriction (usable by everyone with registry use).
+    #[serde(default)]
+    unrestricted: bool,
+}
+
+/// `GET /api/endpoints/{id}/registries`: registries the caller may use there.
+pub async fn for_environment(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<Registry>>> {
+    let env = state.store().environment(id).await?;
+    if !super::environments::access(&state, &auth, &env).await?.has_any() {
+        return Err(ApiError::forbidden("No access to this environment"));
+    }
+    let access = accesses_view(&state, &auth).await?;
+    Ok(Json(
+        usable(&state, &env, RegistryUser::User(&auth)).await?.iter().map(|r| with_access(dto(r), &access)).collect(),
+    ))
+}
+
+/// `PUT /api/endpoints/{id}/registries/{registryId}` (admin): who may use the registry
+/// on that environment (empty policies: administrators only, as the reference does);
+/// `{"Unrestricted": true}` makes it usable by everyone allowed to use registries.
+pub async fn set_access(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, registry)): Path<(i64, i64)>,
+    body: Bytes,
+) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    state.store().environment(id).await?;
+    state.store().registry(registry).await?;
+    let p: AccessUpdate = parse_body(&body)?;
+    if p.unrestricted {
+        state.store().clear_registry_access(registry, id).await?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let ids = |m: &std::collections::BTreeMap<String, serde_json::Value>| -> ApiResult<Vec<i64>> {
+        m.keys().map(|k| k.parse().map_err(|_| ApiError::bad_request(format!("Invalid id {k}")))).collect()
+    };
+    let a = crane_store::RegistryAccess {
+        registry_id: registry,
+        environment_id: id,
+        users: ids(&p.useraccesspolicies)?,
+        teams: ids(&p.teamaccesspolicies)?,
+        namespaces: p.namespaces,
+    };
+    for u in &a.users {
+        state.store().user(*u).await.map_err(|_| ApiError::bad_request(format!("Unknown user {u}")))?;
+    }
+    for t in &a.teams {
+        state.store().team(*t).await.map_err(|_| ApiError::bad_request(format!("Unknown team {t}")))?;
+    }
+    state.store().set_registry_access(&a).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+type AccessView = Vec<crane_store::RegistryAccess>;
+
+/// Access rows, shown to administrators only.
+async fn accesses_view(state: &AppState, auth: &Auth) -> ApiResult<AccessView> {
+    Ok(if auth.principal.is_admin() { state.store().registry_accesses().await? } else { vec![] })
+}
+
+fn with_access(mut r: Registry, rows: &AccessView) -> Registry {
+    let policy = |ids: &[i64]| -> serde_json::Map<String, serde_json::Value> {
+        ids.iter().map(|i| (i.to_string(), serde_json::json!({"RoleId": 0}))).collect()
+    };
+    r.registry_accesses = rows
+        .iter()
+        .filter(|a| a.registry_id == r.id)
+        .map(|a| {
+            (
+                a.environment_id.to_string(),
+                serde_json::json!({"UserAccessPolicies": policy(&a.users), "TeamAccessPolicies": policy(&a.teams),
+                    "Namespaces": a.namespaces}),
+            )
+        })
+        .collect();
+    r
 }

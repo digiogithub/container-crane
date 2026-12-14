@@ -341,6 +341,14 @@ async fn apply_records(
             .await
             .with_context(|| format!("registry {}", g.name))?;
         r.registries += 1;
+        // Keep the source's rule: environments without a grant are administrators-only.
+        for e in &plan.environments {
+            let (users, teams, namespaces) = g.accesses.get(&e.id).cloned().unwrap_or_default();
+            let a = crane_store::RegistryAccess { registry_id: g.id, environment_id: e.id, users, teams, namespaces };
+            if let Err(err) = store.set_registry_access(&a).await {
+                r.warnings.push(format!("registry {} access on environment {}: {err}", g.name, e.id));
+            }
+        }
     }
     for c in &plan.resource_controls {
         match store.create_resource_control(c).await {

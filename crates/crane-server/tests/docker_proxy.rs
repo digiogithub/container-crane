@@ -1409,3 +1409,94 @@ async fn roles_batch_delete_and_stack_by_name() {
     let (s, _) = call(&t.router, Method::DELETE, "/api/stacks/name/web?endpointId=1", &t.admin, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn registry_access_per_environment() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "l", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (_, r) = call(
+        &t.router,
+        Method::POST,
+        "/api/registries",
+        &t.admin,
+        Some(json!({"Name": "gh", "Type": 8, "Authentication": true, "Username": "me", "Password": "tok"})),
+    )
+    .await;
+    let rid = r["Id"].as_i64().unwrap();
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let uid = u["Id"].as_i64().unwrap();
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/endpoints/{id}"),
+        &t.admin,
+        Some(json!({"UserAccessPolicies": {uid.to_string(): {"RoleId": 0}}})),
+    )
+    .await;
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    let pull = format!("/api/endpoints/{id}/docker/v1.45/images/create?fromImage=ghcr.io/org/app");
+    let regs = format!("/api/endpoints/{id}/registries");
+
+    // Unrestricted by default.
+    let (_, echo) = call(&t.router, Method::POST, &pull, &dev, None).await;
+    assert_eq!(decode_auth(&echo)["username"], "me");
+    assert_eq!(call(&t.router, Method::GET, &regs, &dev, None).await.1.as_array().map(Vec::len), Some(1));
+
+    // Granted to another user only: dev loses the credentials, the admin keeps them.
+    let access = format!("/api/endpoints/{id}/registries/{rid}");
+    let (s, _) =
+        call(&t.router, Method::PUT, &access, &dev, Some(json!({"UserAccessPolicies": {"1": {"RoleId": 0}}}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) =
+        call(&t.router, Method::PUT, &access, &t.admin, Some(json!({"UserAccessPolicies": {"1": {"RoleId": 0}}})))
+            .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, echo) = call(&t.router, Method::POST, &pull, &dev, None).await;
+    assert_eq!(echo["auth"], "", "{echo}");
+    assert_eq!(call(&t.router, Method::GET, &regs, &dev, None).await.1.as_array().map(Vec::len), Some(0));
+    let (_, echo) = call(&t.router, Method::POST, &pull, &t.admin, None).await;
+    assert_eq!(decode_auth(&echo)["username"], "me");
+    use base64::Engine as _;
+    let reference = base64::engine::general_purpose::STANDARD.encode(format!(r#"{{"registryId":{rid}}}"#));
+    let req = Request::post(&pull)
+        .header("Authorization", format!("Bearer {dev}"))
+        .header("X-Registry-Auth", reference)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(t.router.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let (_, list) = call(&t.router, Method::GET, "/api/registries", &t.admin, None).await;
+    assert_eq!(list[0]["RegistryAccesses"][id.to_string()]["UserAccessPolicies"]["1"]["RoleId"], 0, "{list}");
+
+    // Granting dev restores them; empty policies mean administrators only;
+    // `Unrestricted` lifts the restriction.
+    call(
+        &t.router,
+        Method::PUT,
+        &access,
+        &t.admin,
+        Some(json!({"UserAccessPolicies": {uid.to_string(): {"RoleId": 0}}})),
+    )
+    .await;
+    assert_eq!(decode_auth(&call(&t.router, Method::POST, &pull, &dev, None).await.1)["username"], "me");
+    call(&t.router, Method::PUT, &access, &t.admin, Some(json!({}))).await;
+    assert_eq!(call(&t.router, Method::POST, &pull, &dev, None).await.1["auth"], "");
+    call(&t.router, Method::PUT, &access, &t.admin, Some(json!({"Unrestricted": true}))).await;
+    assert_eq!(decode_auth(&call(&t.router, Method::POST, &pull, &dev, None).await.1)["username"], "me");
+    let (_, list) = call(&t.router, Method::GET, "/api/registries", &t.admin, None).await;
+    assert_eq!(list[0]["RegistryAccesses"], json!({}));
+}

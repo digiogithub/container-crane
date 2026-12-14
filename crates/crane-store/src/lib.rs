@@ -34,7 +34,7 @@ pub use environments::NewEnvironment;
 pub use groups::{EnvironmentUpdate, GroupRecord, TagRecord};
 pub use helm::HelmRepository;
 pub use namespaces::NamespaceAccess;
-pub use registries::{NewRegistry, RegistryRecord};
+pub use registries::{NewRegistry, RegistryAccess, RegistryRecord};
 pub use snapshots::Snapshot;
 pub use sso::SsoIdentity;
 pub use stacks::{EnvVar, GitConfig, NewStack, StackRecord};
