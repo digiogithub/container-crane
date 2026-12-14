@@ -7,14 +7,15 @@ Status: Accepted (2026-12-14)
 Operators expect the compatible `POST /api/backup` (download an archive, optionally
 password-protected) and `POST /api/restore` (upload it on a fresh install). Our data
 directory holds an SQLite database whose secrets are encrypted with the instance key
-(ADR 0002), stack files (`compose/`) and the HTTPS certificate (`certs/`). The instance
+(ADR 0002), stack files (`compose/`), custom templates (`custom_templates/`) and
+the HTTPS certificate (`certs/`). The instance
 key may live outside the data directory (`--secret-key-file`, e.g. a Kubernetes Secret),
 so a restore cannot assume the target's key equals the source's.
 
 ## Decision
 
 - **Archive**: gzipped tar with `crane.db` (a consistent copy made with `VACUUM INTO`),
-  `secret.key` (the source instance key), `compose/` and `certs/`. With a password, the
+  `secret.key` (the source instance key), `compose/`, `custom_templates/` and `certs/`. With a password, the
   archive is sealed: `CRANEBK1 | salt | nonce | XChaCha20-Poly1305(Argon2id(password))`.
   The format is our own; archives from the reference product are not accepted (migrate
   those with `--import-portainer`, ADR 0009, after extracting them).

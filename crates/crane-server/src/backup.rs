@@ -1,7 +1,8 @@
 //! Backup and restore of the data directory (ADR 0013).
 //!
 //! A backup is a gzipped tar of a consistent copy of the database (`crane.db`), the
-//! instance key (`secret.key`) and the `compose/` and `certs/` directories, optionally
+//! instance key (`secret.key`) and the `compose/`, `certs/` and `custom_templates/`
+//! directories, optionally
 //! sealed with a password (`crane_store::crypto::seal_with_password`).
 //!
 //! A restore is staged in `<data>/.restore`: the archive is checked, its secrets are
@@ -19,7 +20,7 @@ use crate::state::AppState;
 
 const DB: &str = "crane.db";
 const KEY: &str = "secret.key";
-const DIRS: [&str; 2] = ["compose", "certs"];
+const DIRS: [&str; 3] = ["compose", "certs", "custom_templates"];
 const STAGE: &str = ".restore";
 const READY: &str = "READY";
 /// Largest unpacked archive accepted (zip bombs).

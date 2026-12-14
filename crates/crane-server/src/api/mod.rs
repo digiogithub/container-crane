@@ -17,6 +17,7 @@ mod sso;
 pub mod stacks;
 mod system;
 mod teams;
+mod templates;
 mod users;
 mod ws;
 
@@ -46,6 +47,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/users/admin/check", get(users::admin_check))
         .route("/api/users/admin/init", post(users::admin_init))
         .route("/api/backup", post(backup::backup))
+        .route("/api/templates", get(templates::app_templates))
+        .route("/api/templates/{id}/file", post(templates::app_template_file))
+        .route("/api/custom_templates", get(templates::list))
+        .route("/api/custom_templates/create/string", post(templates::create_string))
+        .route("/api/custom_templates/create/file", post(templates::create_file))
+        .route("/api/custom_templates/create/repository", post(templates::create_repository))
+        .route("/api/custom_templates/{id}", get(templates::get).put(templates::update).delete(templates::delete))
+        .route("/api/custom_templates/{id}/file", get(templates::file))
+        .route("/api/custom_templates/{id}/git_fetch", put(templates::git_fetch))
         .route("/api/restore", post(backup::restore).layer(axum::extract::DefaultBodyLimit::max(1 << 30)))
         .route("/api/users", get(users::list).post(environments::create_user))
         .route("/api/users/{id}", get(users::get).put(users::update).delete(users::delete))

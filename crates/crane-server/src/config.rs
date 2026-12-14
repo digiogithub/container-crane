@@ -157,6 +157,11 @@ pub struct Config {
     #[arg(long, env = "CRANE_KUBECTL_SHELL_NAMESPACE", default_value = "crane-shell")]
     pub kubectl_shell_namespace: String,
 
+    /// URL of an app templates document (`{"version": "3", "templates": [...]}`);
+    /// empty: no app templates. Administrators can change it (`TemplatesURL`).
+    #[arg(long = "templates", env = "CRANE_TEMPLATES_URL", default_value = "")]
+    pub templates_url: String,
+
     /// Timeout of one compose operation, in seconds.
     #[arg(long, env = "CRANE_COMPOSE_TIMEOUT", default_value_t = 900)]
     pub compose_timeout: u64,

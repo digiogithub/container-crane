@@ -17,6 +17,7 @@ mod snapshots;
 mod sso;
 mod stacks;
 mod teams;
+mod templates;
 mod users;
 
 use std::path::Path;
@@ -35,6 +36,7 @@ pub use snapshots::Snapshot;
 pub use sso::SsoIdentity;
 pub use stacks::{EnvVar, GitConfig, NewStack, StackRecord};
 pub use teams::{Membership, TeamRecord};
+pub use templates::{CustomTemplateRecord, NewCustomTemplate};
 pub use users::{NewUser, UserRecord};
 
 /// Store errors.

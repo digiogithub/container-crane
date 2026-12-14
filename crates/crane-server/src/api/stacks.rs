@@ -463,7 +463,7 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
 }
 
 #[path = "stacks_git.rs"]
-mod git;
+pub(crate) mod git;
 pub use git::{
     auto_update_tick, create_repository_kubernetes, create_repository_standalone, git_redeploy, git_update, webhook,
 };

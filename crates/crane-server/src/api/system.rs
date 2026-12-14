@@ -76,7 +76,7 @@ async fn settings_dto(state: &AppState) -> Settings {
         user_session_timeout: format_go_duration(state.session_secs().await),
         kubeconfig_expiry: "0".into(),
         enable_telemetry: false,
-        templates_url: String::new(),
+        templates_url: state.templates_url().await,
         enable_edge_compute_features: false,
         black_listed_labels: vec![],
         internal_auth_settings: InternalAuthSettings {
@@ -117,6 +117,13 @@ pub async fn update_settings(
             return Err(ApiError::bad_request("UserSessionTimeout must be between 1m and 720h"));
         }
         rt.session_secs = Some(secs);
+    }
+    if let Some(url) = p.templatesurl {
+        let url = url.trim().to_owned();
+        if !(url.is_empty() || url.starts_with("https://") || url.starts_with("http://")) || url.len() > 2048 {
+            return Err(ApiError::bad_request("TemplatesURL must be an http(s) URL"));
+        }
+        rt.templates_url = Some(url);
     }
     state.set_runtime_settings(&rt).await.map_err(ApiError::internal)?;
     Ok(Json(settings_dto(&state).await))

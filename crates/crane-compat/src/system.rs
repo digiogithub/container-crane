@@ -138,6 +138,8 @@ pub struct SettingsUpdate {
     pub usersessiontimeout: Option<String>,
     #[serde(default)]
     pub enabletelemetry: Option<bool>,
+    #[serde(default)]
+    pub templatesurl: Option<String>,
 }
 
 /// Parses a Go duration made of `h`, `m` and `s` parts (`8h`, `1h30m`, `90s`).

@@ -21,7 +21,14 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT/DELETE | `/api/resource_controls/{id}` | 🟡 | PUT by administrators or a listed owner (owners cannot restrict to administrators or drop themselves); DELETE administrators | `docker_proxy.rs::standard_users_only_reach_their_own_resources` |
 | POST | `/api/backup` | 🟡 | administrators; `{"password"}` → tar.gz (sealed when a password is given); own format (ADR 0013) | `backup.rs::backup_restores_on_a_fresh_instance_with_another_key` |
 | POST | `/api/restore` | 🟡 | multipart `file`, `password`; fresh instance only (setup token, window); secrets re-encrypted to this instance key; restarts the server | `backup.rs::backup_restores_on_a_fresh_instance_with_another_key` |
-| GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h); telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
+| GET | `/api/templates` | 🟡 | document from `--templates` / `TemplatesURL` (empty by default: no app templates), cached 5 min; `administrator_only` hidden from others; ids by position when missing | `templates.rs::app_and_custom_templates` |
+| POST | `/api/templates/{id}/file` | 🟡 | Git-based templates (`repository.url` + `stackfile`) | `templates.rs::app_and_custom_templates` |
+| GET | `/api/custom_templates` | 🟡 | `?type=` (repeatable); `edge=true` → empty (no Edge); visibility by resource control type 8 | `templates.rs::app_and_custom_templates` |
+| POST | `/api/custom_templates/create/{string,file,repository}` | 🟡 | administrators' templates public, others private to their author; repository over http(s) only | `templates.rs::app_and_custom_templates` |
+| GET/PUT/DELETE | `/api/custom_templates/{id}` | 🟡 | changes by the author or administrators | `templates.rs::app_and_custom_templates` |
+| GET | `/api/custom_templates/{id}/file` | 🟡 | | `templates.rs::app_and_custom_templates` |
+| PUT | `/api/custom_templates/{id}/git_fetch` | 🟡 | returns `{"FileContent"}` | `templates.rs::app_and_custom_templates` |
+| GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h), `TemplatesURL`; telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
 | GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
 
@@ -115,7 +122,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/PUT/DELETE | `/api/registries/{id}` | ✅ | empty password on update keeps the stored one | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | — | pull credentials | ✅ | `images/create` gets `X-Registry-Auth` by image host, or from an upstream `{"registryId": N}` reference; compose gets a temporary `config.json` | `stacks.rs::private_registry_pulls_and_compose_deploys` (ignored, local registry) |
 | — | build credentials | ✅ | `POST /build` through the Docker proxy streams the context and gets `X-Registry-Config` with the stored credentials (unless the client sent one) | `docker_proxy.rs::registries_crud_and_pull_credentials` |
-| * | templates, ECR token exchange, registry browsing | ⬜ M2/M3 | | |
+| * | ECR token exchange, registry browsing | ⬜ M2/M3 | | |
 
 ## Data import (not an endpoint)
 

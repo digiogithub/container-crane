@@ -18,6 +18,7 @@ pub mod kind {
     pub const SECRET: i64 = 5;
     pub const STACK: i64 = 6;
     pub const CONFIG: i64 = 7;
+    pub const CUSTOM_TEMPLATE: i64 = 8;
 }
 
 /// Access rule attached to one resource.

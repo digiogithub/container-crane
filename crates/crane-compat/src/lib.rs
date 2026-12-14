@@ -13,4 +13,5 @@ pub mod registries;
 pub mod stacks;
 pub mod system;
 pub mod teams;
+pub mod templates;
 pub mod users;

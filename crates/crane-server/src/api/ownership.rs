@@ -239,8 +239,16 @@ use axum::Json;
 use axum::extract::{Path, State};
 use crane_compat::ownership::{ResourceControl as RcDto, ResourceControlCreate, ResourceControlUpdate};
 
-const KINDS: [i64; 7] =
-    [kind::CONTAINER, kind::SERVICE, kind::VOLUME, kind::NETWORK, kind::SECRET, kind::STACK, kind::CONFIG];
+const KINDS: [i64; 8] = [
+    kind::CONTAINER,
+    kind::SERVICE,
+    kind::VOLUME,
+    kind::NETWORK,
+    kind::SECRET,
+    kind::STACK,
+    kind::CONFIG,
+    kind::CUSTOM_TEMPLATE,
+];
 
 async fn validate_subjects(state: &AppState, users: &[i64], teams: &[i64]) -> ApiResult<()> {
     for u in users {

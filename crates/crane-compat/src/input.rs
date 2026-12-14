@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 /// Keys whose object values are user data and must not be case-folded.
-pub const OPAQUE_KEYS: &[&str] = &["labels", "annotations", "values", "options", "driveropts", "env"];
+pub const OPAQUE_KEYS: &[&str] = &["labels", "annotations", "values", "options", "driveropts", "env", "variables"];
 
 /// Parses a JSON body case-insensitively into `T`.
 pub fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, serde_json::Error> {

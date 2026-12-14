@@ -57,7 +57,7 @@ pub fn auto_update_json(c: &GitConfig, webhook: Option<&str>) -> Value {
     })
 }
 
-fn git_err(e: g::GitError) -> ApiError {
+pub(crate) fn git_err(e: g::GitError) -> ApiError {
     match e {
         g::GitError::Spawn(_) | g::GitError::Timeout(_) => {
             ApiError::new(StatusCode::BAD_GATEWAY, "Unable to fetch the repository", e.to_string())
@@ -118,9 +118,13 @@ async fn remote_of(state: &AppState, c: &GitConfig) -> ApiResult<Remote> {
 /// Clones the repository of `s` and checks the entry file stays inside it (a symlink
 /// must not expose files of the server). Returns the new commit.
 async fn fetch(state: &AppState, stack_id: i64, c: &GitConfig) -> ApiResult<String> {
+    fetch_into(state, &dir(state, stack_id), c).await
+}
+
+/// Clones the repository of `c` into `<d>/repo` and checks that its file stays inside.
+pub(crate) async fn fetch_into(state: &AppState, d: &std::path::Path, c: &GitConfig) -> ApiResult<String> {
     let remote = remote_of(state, c).await?;
-    let d = dir(state, stack_id);
-    tokio::fs::create_dir_all(&d).await.map_err(ApiError::internal)?;
+    tokio::fs::create_dir_all(d).await.map_err(ApiError::internal)?;
     let repo = d.join("repo");
     let commit = g::clone(&remote, &repo, GIT_TIMEOUT).await.map_err(git_err)?;
     let file = repo.join(&c.config_file_path);

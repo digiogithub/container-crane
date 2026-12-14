@@ -27,6 +27,8 @@ pub struct RuntimeSettings {
     pub snapshot_interval_secs: Option<u64>,
     #[serde(default)]
     pub session_secs: Option<u64>,
+    #[serde(default)]
+    pub templates_url: Option<String>,
 }
 
 const RUNTIME_SETTINGS: &str = "runtime_settings";
@@ -54,6 +56,7 @@ struct Inner {
     started: Instant,
     /// Set when the process should exit to be restarted (a staged restore).
     restart: tokio::sync::watch::Sender<bool>,
+    templates_cache: tokio::sync::Mutex<Option<(Instant, String, Arc<serde_json::Value>)>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -102,6 +105,7 @@ impl AppState {
                 agent,
                 started: Instant::now(),
                 restart: tokio::sync::watch::channel(false).0,
+                templates_cache: tokio::sync::Mutex::new(None),
             }),
         })
     }
@@ -149,6 +153,16 @@ impl AppState {
                 RuntimeSettings::default()
             }
         }
+    }
+
+    /// Effective app templates URL (setting, else `--templates`).
+    pub async fn templates_url(&self) -> String {
+        self.runtime_settings().await.templates_url.unwrap_or_else(|| self.config().templates_url.clone())
+    }
+
+    /// Cache of the app templates document: `(fetched at, url, document)`.
+    pub(crate) fn templates_cache(&self) -> &tokio::sync::Mutex<Option<(Instant, String, Arc<serde_json::Value>)>> {
+        &self.inner.templates_cache
     }
 
     pub async fn set_runtime_settings(&self, s: &RuntimeSettings) -> anyhow::Result<()> {
