@@ -10,19 +10,31 @@ pub enum ClusterError {
     Client(String),
 }
 
+/// Configuration of the pod's service account (`KubernetesLocal` environments).
+pub fn in_cluster_config() -> Result<kube::Config, ClusterError> {
+    kube::Config::incluster().map_err(|e| ClusterError::InCluster(e.to_string()))
+}
+
 /// Client using the pod's service account (`KubernetesLocal` environments).
 pub fn in_cluster() -> Result<kube::Client, ClusterError> {
-    let cfg = kube::Config::incluster().map_err(|e| ClusterError::InCluster(e.to_string()))?;
-    kube::Client::try_from(cfg).map_err(|e| ClusterError::Client(e.to_string()))
+    client(in_cluster_config()?)
+}
+
+/// Configuration from kubeconfig YAML (current context).
+pub async fn kubeconfig_config(yaml: &str) -> Result<kube::Config, ClusterError> {
+    let kc = kube::config::Kubeconfig::from_yaml(yaml).map_err(|e| ClusterError::Kubeconfig(e.to_string()))?;
+    kube::Config::from_custom_kubeconfig(kc, &kube::config::KubeConfigOptions::default())
+        .await
+        .map_err(|e| ClusterError::Kubeconfig(e.to_string()))
 }
 
 /// Client from kubeconfig YAML (`KubernetesKubeconfig` environments). Uses the current
 /// context. Must be called inside a tokio runtime.
 pub async fn from_kubeconfig(yaml: &str) -> Result<kube::Client, ClusterError> {
-    let kc = kube::config::Kubeconfig::from_yaml(yaml).map_err(|e| ClusterError::Kubeconfig(e.to_string()))?;
-    let cfg = kube::Config::from_custom_kubeconfig(kc, &kube::config::KubeConfigOptions::default())
-        .await
-        .map_err(|e| ClusterError::Kubeconfig(e.to_string()))?;
+    client(kubeconfig_config(yaml).await?)
+}
+
+pub fn client(cfg: kube::Config) -> Result<kube::Client, ClusterError> {
     kube::Client::try_from(cfg).map_err(|e| ClusterError::Client(e.to_string()))
 }
 

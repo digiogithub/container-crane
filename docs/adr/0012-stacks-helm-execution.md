@@ -23,6 +23,15 @@ templating/release storage in Rust would be a large, risky project with little p
 - **Helm**: run the `helm` binary (v3/v4) as a subprocess with a generated, short-lived
   kubeconfig for the target cluster and the user's permissions; parse `--output json`.
   Repositories managed per environment/user.
+  Implementation (amended 2026-12-14): the kubeconfig carries a 15-minute TokenRequest
+  token of the user's ServiceAccount (`crane-user-{id}`, the kubectl shell's, with
+  bindings reconciled from the user's access, ADR 0007), so Kubernetes enforces the
+  same limits as everywhere else (Helm release secrets included: users without secret
+  access cannot read releases). Each call runs in a fresh 0700 home with a cleared
+  environment, a timeout and an output cap. Chart sources are limited to the global
+  repository (`--helm-repository` / `HelmRepositoryURL`, empty by default) and the
+  user's own repositories, which must serve an `index.yaml`; `--atomic` and explicit
+  `list` state filters keep the arguments valid for Helm 3 and 4.
 - **Git**: `gix` (gitoxide) for clone/fetch with HTTPS/SSH credentials, falling back to
   the `git` binary if a feature is missing; polling scheduler + webhook endpoint
   (`/api/stacks/webhooks/{uuid}`).

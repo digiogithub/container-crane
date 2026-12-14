@@ -120,6 +120,8 @@ pub struct Settings {
     pub enable_telemetry: bool,
     #[serde(rename = "TemplatesURL")]
     pub templates_url: String,
+    #[serde(rename = "HelmRepositoryURL")]
+    pub helm_repository_url: String,
     pub enable_edge_compute_features: bool,
     pub black_listed_labels: Vec<serde_json::Value>,
     pub internal_auth_settings: InternalAuthSettings,
@@ -140,6 +142,8 @@ pub struct SettingsUpdate {
     pub enabletelemetry: Option<bool>,
     #[serde(default)]
     pub templatesurl: Option<String>,
+    #[serde(default)]
+    pub helmrepositoryurl: Option<String>,
 }
 
 /// Parses a Go duration made of `h`, `m` and `s` parts (`8h`, `1h30m`, `90s`).

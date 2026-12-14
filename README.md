@@ -20,7 +20,7 @@ data compatibility to replace an existing Portainer installation in place.
 > - Web kubectl shell (per-user pod and ServiceAccount) and import from a running
 >   instance through its API.
 >
-> Not yet: Swarm, Helm releases, Edge agents. See `docs/api-coverage.md` for the compatible API and `docs/roadmap.md`.
+> Not yet: Swarm, Edge agents, a web UI for Helm releases. See `docs/api-coverage.md` for the compatible API and `docs/roadmap.md`.
 
 ## Highlights (planned)
 

@@ -29,6 +29,8 @@ pub struct RuntimeSettings {
     pub session_secs: Option<u64>,
     #[serde(default)]
     pub templates_url: Option<String>,
+    #[serde(default)]
+    pub helm_repository_url: Option<String>,
 }
 
 const RUNTIME_SETTINGS: &str = "runtime_settings";
@@ -160,6 +162,11 @@ impl AppState {
         self.runtime_settings().await.templates_url.unwrap_or_else(|| self.config().templates_url.clone())
     }
 
+    /// Effective global Helm repository (setting, else `--helm-repository`).
+    pub async fn helm_repository(&self) -> String {
+        self.runtime_settings().await.helm_repository_url.unwrap_or_else(|| self.config().helm_repository.clone())
+    }
+
     /// Cache of the app templates document: `(fetched at, url, document)`.
     pub(crate) fn templates_cache(&self) -> &tokio::sync::Mutex<Option<(Instant, String, Arc<serde_json::Value>)>> {
         &self.inner.templates_cache
@@ -288,18 +295,23 @@ impl AppState {
         if let Some(c) = map.get(&env.id) {
             return Ok(c.clone());
         }
-        let client = match env.kind {
-            EnvironmentKind::KubernetesLocal => crane_kube::cluster::in_cluster()?,
+        let client = crane_kube::cluster::client(self.kube_config(env).await?)?;
+        map.insert(env.id, client.clone());
+        Ok(client)
+    }
+
+    /// Connection settings of a Kubernetes environment (server URL, CA, credentials).
+    pub async fn kube_config(&self, env: &Environment) -> anyhow::Result<kube::Config> {
+        Ok(match env.kind {
+            EnvironmentKind::KubernetesLocal => crane_kube::cluster::in_cluster_config()?,
             EnvironmentKind::KubernetesKubeconfig => {
                 let cfg = self.store().environment_config(env.id).await?;
                 let sid = cfg["kubeconfig_secret"].as_i64().context("environment has no kubeconfig")?;
                 let yaml = String::from_utf8(self.secrets().decrypt(&self.store().secret(sid).await?)?)?;
-                crane_kube::cluster::from_kubeconfig(&yaml).await?
+                crane_kube::cluster::kubeconfig_config(&yaml).await?
             }
             _ => anyhow::bail!("not a Kubernetes environment reachable directly"),
-        };
-        map.insert(env.id, client.clone());
-        Ok(client)
+        })
     }
 
     /// Marks a stack as having an operation in progress; false if it already had one.

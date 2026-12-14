@@ -77,6 +77,7 @@ async fn settings_dto(state: &AppState) -> Settings {
         kubeconfig_expiry: "0".into(),
         enable_telemetry: false,
         templates_url: state.templates_url().await,
+        helm_repository_url: state.helm_repository().await,
         enable_edge_compute_features: false,
         black_listed_labels: vec![],
         internal_auth_settings: InternalAuthSettings {
@@ -124,6 +125,13 @@ pub async fn update_settings(
             return Err(ApiError::bad_request("TemplatesURL must be an http(s) URL"));
         }
         rt.templates_url = Some(url);
+    }
+    if let Some(url) = p.helmrepositoryurl {
+        let url = url.trim().trim_end_matches('/').to_owned();
+        if !(url.is_empty() || url.starts_with("https://") || url.starts_with("http://")) || url.len() > 2048 {
+            return Err(ApiError::bad_request("HelmRepositoryURL must be an http(s) URL"));
+        }
+        rt.helm_repository_url = Some(url);
     }
     state.set_runtime_settings(&rt).await.map_err(ApiError::internal)?;
     Ok(Json(settings_dto(&state).await))

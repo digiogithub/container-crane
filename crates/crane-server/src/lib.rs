@@ -6,6 +6,7 @@ pub mod api;
 pub mod backup;
 pub mod config;
 pub mod git;
+pub mod helm;
 pub mod import;
 pub mod jobs;
 pub mod relay;

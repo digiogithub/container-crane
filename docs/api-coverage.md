@@ -28,7 +28,15 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/PUT/DELETE | `/api/custom_templates/{id}` | 🟡 | changes by the author or administrators | `templates.rs::app_and_custom_templates` |
 | GET | `/api/custom_templates/{id}/file` | 🟡 | | `templates.rs::app_and_custom_templates` |
 | PUT | `/api/custom_templates/{id}/git_fetch` | 🟡 | returns `{"FileContent"}` | `templates.rs::app_and_custom_templates` |
-| GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h), `TemplatesURL`; telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
+| GET/POST | `/api/users/{id}/helm/repositories` | 🟡 | self or administrators; `{"GlobalRepository","UserRepositories"}`; POST checks `index.yaml` | `helm.rs::repositories_and_chart_browsing` |
+| DELETE | `/api/users/{id}/helm/repositories/{repo}` | 🟡 | | `helm.rs::repositories_and_chart_browsing` |
+| GET | `/api/templates/helm?repo=` | 🟡 | index as JSON; global or own repositories only | `helm.rs::repositories_and_chart_browsing` |
+| GET | `/api/templates/helm/{values,readme,chart}` | 🟡 | `helm show`, text | `helm.rs::repositories_and_chart_browsing` |
+| GET/POST | `/api/endpoints/{id}/kubernetes/helm` | 🟡 | list (`namespace`, `filter`, `selector`); install/upgrade `{Name,Repo,Chart,Namespace,Values,Version,Atomic}`, `?dryRun=`; runs with the user's own Kubernetes rights (ADR 0012) | `helm.rs::releases_with_the_users_rights` (k3s) |
+| GET/DELETE | `/api/endpoints/{id}/kubernetes/helm/{release}` | 🟡 | status + `values` + `manifest` (`revision`); uninstall | `helm.rs::releases_with_the_users_rights` (k3s) |
+| GET | `/api/endpoints/{id}/kubernetes/helm/{release}/history` | 🟡 | | `helm.rs::releases_with_the_users_rights` (k3s) |
+| POST | `/api/endpoints/{id}/kubernetes/helm/{release}/rollback` | 🟡 | `revision` optional (previous) | `helm.rs::releases_with_the_users_rights` (k3s) |
+| GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h), `TemplatesURL`, `HelmRepositoryURL`; telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
 | GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
 

@@ -524,7 +524,7 @@ async fn kube_plan(
     Ok((objects, resolved))
 }
 
-fn valid_namespace(ns: &str) -> bool {
+pub(crate) fn valid_namespace(ns: &str) -> bool {
     crane_kube::exec::valid_name(ns, 63) && !ns.contains('.')
 }
 

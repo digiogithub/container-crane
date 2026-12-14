@@ -7,6 +7,7 @@
 pub mod apply;
 pub mod cluster;
 pub mod exec;
+pub mod helm;
 pub mod nodes;
 pub mod permissions;
 pub mod proxy;

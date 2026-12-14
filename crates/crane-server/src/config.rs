@@ -162,6 +162,15 @@ pub struct Config {
     #[arg(long = "templates", env = "CRANE_TEMPLATES_URL", default_value = "")]
     pub templates_url: String,
 
+    /// Global Helm chart repository offered to every user (empty: none). Administrators
+    /// can change it (`HelmRepositoryURL`).
+    #[arg(long = "helm-repository", env = "CRANE_HELM_REPOSITORY", default_value = "")]
+    pub helm_repository: String,
+
+    /// `helm` binary (v3 or v4) used for charts and releases.
+    #[arg(long, env = "CRANE_HELM_BIN", default_value = "helm")]
+    pub helm_bin: String,
+
     /// Timeout of one compose operation, in seconds.
     #[arg(long, env = "CRANE_COMPOSE_TIMEOUT", default_value_t = 900)]
     pub compose_timeout: u64,

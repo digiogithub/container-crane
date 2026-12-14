@@ -10,6 +10,7 @@ mod backup;
 mod environments;
 pub mod error;
 mod groups;
+mod helm;
 mod kubeconfig;
 mod ownership;
 mod registries;
@@ -70,6 +71,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
+        .route("/api/endpoints/{id}/kubernetes/helm", get(helm::releases).post(helm::install))
+        .route("/api/endpoints/{id}/kubernetes/helm/{release}", get(helm::release).delete(helm::uninstall))
+        .route("/api/endpoints/{id}/kubernetes/helm/{release}/history", get(helm::history))
+        .route("/api/endpoints/{id}/kubernetes/helm/{release}/rollback", post(helm::rollback))
+        .route("/api/templates/helm", get(helm::charts))
+        .route("/api/templates/helm/{command}", get(helm::chart_info))
+        .route("/api/users/{id}/helm/repositories", get(helm::repositories).post(helm::add_repository))
+        .route("/api/users/{id}/helm/repositories/{repo}", delete(helm::delete_repository))
         .route("/api/teams", get(teams::list).post(teams::create))
         .route("/api/teams/{id}", get(teams::get).put(teams::update).delete(teams::delete))
         .route("/api/teams/{id}/memberships", get(teams::team_memberships))
