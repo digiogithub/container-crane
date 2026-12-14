@@ -40,6 +40,9 @@ pub struct RuntimeSettings {
     /// Plain HTTP listener started (`/api/ssl`); default true. Applied on the next start.
     #[serde(default)]
     pub http_enabled: Option<bool>,
+    /// `AuthenticationMethod`: 1 internal (default) or 2 LDAP (ADR 0006).
+    #[serde(default)]
+    pub authentication_method: Option<i64>,
 }
 
 const RUNTIME_SETTINGS: &str = "runtime_settings";

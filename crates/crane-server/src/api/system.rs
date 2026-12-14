@@ -70,7 +70,8 @@ pub async fn settings(
 async fn settings_dto(state: &AppState) -> Settings {
     let rt = state.runtime_settings().await;
     Settings {
-        authentication_method: 1,
+        authentication_method: rt.authentication_method.unwrap_or(super::ldap::METHOD_INTERNAL),
+        ldap_settings: super::ldap::load(state).await.to_compat(),
         logo_url: rt.logo_url.unwrap_or_default(),
         snapshot_interval: format_go_duration(state.snapshot_interval().await),
         user_session_timeout: format_go_duration(state.session_secs().await),
@@ -90,7 +91,8 @@ async fn settings_dto(state: &AppState) -> Settings {
 
 /// `PUT /api/settings` (administrators): `LogoURL`, `SnapshotInterval` (≥ 1m, or
 /// `0s` to disable), `UserSessionTimeout` (1m..30 days, applies to new sessions);
-/// `EnableTelemetry` is accepted and stays off. Other fields are ignored.
+/// `EnableTelemetry` is accepted and stays off; `AuthenticationMethod` (1 internal,
+/// 2 LDAP) and `LDAPSettings` (ADR 0006). Other fields are ignored.
 pub async fn update_settings(
     State(state): State<AppState>,
     auth: super::auth::Auth,
@@ -100,6 +102,33 @@ pub async fn update_settings(
     auth.require_admin()?;
     let p: SettingsUpdate = parse_body(&body)?;
     let mut rt = state.runtime_settings().await;
+    // LDAP: merge and validate first, write only once everything else is valid too.
+    let method = match p.authenticationmethod {
+        None => rt.authentication_method.unwrap_or(super::ldap::METHOD_INTERNAL),
+        Some(m @ (super::ldap::METHOD_INTERNAL | super::ldap::METHOD_LDAP)) => m,
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "AuthenticationMethod must be 1 (internal) or 2 (LDAP); OAuth sign-in is configured on the server",
+            ));
+        }
+    };
+    let ldap_update = match p.ldapsettings {
+        Some(u) => {
+            let m = super::ldap::merge(&super::ldap::load(&state).await, u)?;
+            super::ldap::validate(&m)?;
+            Some(m)
+        }
+        None => None,
+    };
+    if method == super::ldap::METHOD_LDAP {
+        let m = match &ldap_update {
+            Some(m) => m.clone(),
+            None => super::ldap::Merged { settings: super::ldap::load(&state).await, new_password: None },
+        };
+        super::ldap::validate(&m)?;
+        super::ldap::check_complete(&m)?;
+    }
+    rt.authentication_method = Some(method);
     if let Some(url) = p.logourl {
         let url = url.trim().to_owned();
         if !(url.is_empty() || url.starts_with("https://") || url.starts_with("http://")) || url.len() > 2048 {
@@ -141,19 +170,23 @@ pub async fn update_settings(
     if let Some(b) = p.mcpwritetools {
         rt.mcp_write_tools = Some(b);
     }
+    if let Some(m) = ldap_update {
+        super::ldap::save(&state, m).await?;
+    }
     state.set_runtime_settings(&rt).await.map_err(ApiError::internal)?;
     Ok(Json(settings_dto(&state).await))
 }
 
 pub async fn public_settings(State(state): State<AppState>) -> Json<PublicSettings> {
+    let rt = state.runtime_settings().await;
     Json(PublicSettings {
-        authentication_method: 1,
+        authentication_method: rt.authentication_method.unwrap_or(super::ldap::METHOD_INTERNAL),
         oauth_login_uri: String::new(),
         oauth_logout_uri: String::new(),
         oauth_hide_internal_auth: false,
         required_password_length: state.config().password_min_length as i64,
         enable_telemetry: false,
-        logo_url: state.runtime_settings().await.logo_url.unwrap_or_default(),
+        logo_url: rt.logo_url.unwrap_or_default(),
         enable_edge_compute_features: false,
         show_kompose_build_option: false,
         is_docker_desktop_extension: false,

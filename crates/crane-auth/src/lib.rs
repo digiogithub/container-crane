@@ -1,12 +1,13 @@
-//! Authentication: local passwords, JWT sessions, API keys, GitHub and Google
-//! OIDC/OAuth2 with an email allow-list (ADR 0006).
+//! Authentication: local passwords, JWT sessions, API keys, GitHub, Google and generic
+//! OIDC/OAuth2 with an email allow-list, and LDAP (ADR 0006).
 //!
 //! Building blocks without an HTTP server framework or database access: the server wires
-//! them to its routes and the store. Only [`oauth`] performs network I/O (calls to the
-//! identity providers).
+//! them to its routes and the store. Only [`oauth`] and [`ldap`] perform network I/O
+//! (calls to the identity providers and the directory).
 
 pub mod apikey;
 pub mod jwt;
+pub mod ldap;
 pub mod oauth;
 pub mod password;
 pub mod ratelimit;

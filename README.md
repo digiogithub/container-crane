@@ -8,7 +8,8 @@ data compatibility to replace an existing Portainer installation in place.
 > Status: early development. The MVP (milestone M1) is complete and most of M2
 > (drop-in replacement) works; nothing here is production-ready yet.
 > What works today:
-> - Local users, teams, sessions and API keys; GitHub/Google SSO with an allow-list;
+> - Local users, teams, sessions and API keys; GitHub/Google/OIDC SSO with an allow-list;
+>   LDAP sign-in with group-to-team mapping;
 >   RBAC with per-environment roles and Kubernetes namespace access.
 > - Environments: Docker socket/TCP/TLS, existing standard agents (Docker and
 >   Kubernetes), Kubernetes in-cluster/kubeconfig; Docker and Kubernetes API proxies; per-user kubeconfig.
@@ -35,6 +36,9 @@ data compatibility to replace an existing Portainer installation in place.
   Workspace and any OpenID Connect provider (Keycloak, Authentik, Entra ID, ...),
   restricted to email addresses an administrator pre-authorised; optional domain or
   GitHub organisation rules turn other sign-ins into requests an administrator approves.
+  LDAP sign-in (ldap://, ldaps://, StartTLS; reader account; optional group search mapped
+  to teams by name; optional user auto-creation), configured in Settings → Authentication;
+  administrators with a local password keep signing in locally.
 - Portainer-compatible API for the endpoints existing tooling uses, and an importer
   for an existing `portainer.db`.
 - Helm chart for k3s and a compose file for standalone Docker hosts.

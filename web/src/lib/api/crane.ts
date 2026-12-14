@@ -11,6 +11,7 @@ import type {
 	EndpointUpdate,
 	NamespaceAccess,
 	InstanceSettings,
+	LdapSettingsInput,
 	Registry,
 	RegistryPayload,
 	ResourceControl,
@@ -47,6 +48,8 @@ export const auth = {
 	logout: () => http.post<null>('/api/auth/logout', undefined, quiet),
 	me: (options?: RequestOptions) => http.get<User>('/api/users/me', { ...quiet, ...options }),
 	providers: () => http.get<{ providers: AuthProvider[] }>('/api/crane/auth/providers', quiet),
+	/** Public settings; `AuthenticationMethod` 2 means directory (LDAP) accounts sign in. */
+	publicSettings: () => http.get<{ AuthenticationMethod: number }>('/api/settings/public', quiet),
 	/** `true` when an administrator exists (204), `false` when none does (404). */
 	adminExists: async () => {
 		const r = await request<null>('GET', '/api/users/admin/check', quiet);
@@ -203,9 +206,16 @@ export const mcpGrants = {
 	access: (userId?: number) => http.get<McpWriteAccess>(`/api/crane/mcp/write-access${userId ? `?user_id=${userId}` : ''}`)
 };
 
+/** LDAP sign-in (settings themselves go through `instanceSettings`). */
+export const ldap = {
+	/** Binds with the reader account of `settings` merged over the stored ones (204 on success). */
+	check: (settings: Partial<LdapSettingsInput>) => http.post<null>('/api/ldap/check', { LDAPSettings: settings }, quiet)
+};
+
 export const instanceSettings = {
 	get: () => http.get<InstanceSettings>('/api/settings'),
-	update: (patch: Partial<InstanceSettings>) => http.put<InstanceSettings>('/api/settings', patch)
+	update: (patch: Partial<Omit<InstanceSettings, 'LDAPSettings'>> & { LDAPSettings?: Partial<LdapSettingsInput> }) =>
+		http.put<InstanceSettings>('/api/settings', patch)
 };
 
 export const resourceControls = {

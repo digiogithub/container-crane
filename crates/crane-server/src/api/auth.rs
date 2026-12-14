@@ -168,27 +168,58 @@ pub async fn login(
         return Err(ApiError::too_many());
     }
     let store = state.store();
-    let fail = |reason: &'static str| {
-        let (username, origin) = (p.username.clone(), origin.clone());
+    let ldap_on = state.runtime_settings().await.authentication_method == Some(super::ldap::METHOD_LDAP);
+    let local = store.user_by_username(&p.username).await;
+    let method = match &local {
+        Ok(rec) if ldap_on && !super::ldap::uses_local_password(rec) => "ldap",
+        Err(_) if ldap_on => "ldap",
+        _ => "password",
+    };
+    let fail = |reason: &str| {
+        let (username, origin, reason) = (p.username.clone(), origin.clone(), reason.to_owned());
         async move {
-            let _ = store.log_auth(&username, &origin, "password", false, reason).await;
+            let _ = store.log_auth(&username, &origin, method, false, &reason).await;
             ApiError::new(StatusCode::UNPROCESSABLE_ENTITY, "Invalid credentials", "Invalid credentials")
         }
     };
-    let Ok(rec) = store.user_by_username(&p.username).await else {
-        // Spend comparable time to avoid username enumeration by timing.
-        let _ = crane_auth::password::hash(&p.password);
-        return Err(fail("unknown user").await);
+    let (user, detail) = if method == "ldap" {
+        // Directory sign-in (ADR 0006): every account except administrators that have a
+        // local password, so the initial admin can never be locked out.
+        match super::ldap::sign_in(&state, &p.username, &p.password).await {
+            Ok(found) => found,
+            Err(super::ldap::Denied::Credentials(reason)) => {
+                tracing::info!(username = %p.username, reason, "LDAP sign-in rejected");
+                return Err(fail(reason).await);
+            }
+            Err(super::ldap::Denied::Unavailable(e)) => {
+                tracing::warn!(error = %e, "LDAP sign-in failed");
+                let _ = store.log_auth(&p.username, &origin, method, false, "directory unavailable").await;
+                return Err(ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "The authentication server is unavailable",
+                    "The directory could not be reached; try again later",
+                ));
+            }
+        }
+    } else {
+        let Ok(rec) = local else {
+            // Spend comparable time to avoid username enumeration by timing.
+            let _ = crane_auth::password::hash(&p.password);
+            return Err(fail("unknown user").await);
+        };
+        let Some(hash) = rec.password_hash.as_deref() else { return Err(fail("no local password").await) };
+        let Some(v) = crane_auth::password::verify(&p.password, hash) else {
+            return Err(fail("bad password").await);
+        };
+        if v.needs_rehash {
+            let new_hash = crane_auth::password::hash(&p.password).map_err(ApiError::internal)?;
+            // Rehash without revoking sessions: same password, stronger hash.
+            sqlx_rehash(&state, rec.user.id, &new_hash).await?;
+        }
+        (rec.user, String::new())
     };
-    let Some(hash) = rec.password_hash.as_deref() else { return Err(fail("no local password").await) };
-    let Some(v) = crane_auth::password::verify(&p.password, hash) else { return Err(fail("bad password").await) };
-    if v.needs_rehash {
-        let new_hash = crane_auth::password::hash(&p.password).map_err(ApiError::internal)?;
-        // Rehash without revoking sessions: same password, stronger hash.
-        sqlx_rehash(&state, rec.user.id, &new_hash).await?;
-    }
-    let jwt = state.issue_session(&rec.user).await.map_err(ApiError::internal)?;
-    let _ = store.log_auth(&rec.user.username, &origin, "password", true, "").await;
+    let jwt = state.issue_session(&user).await.map_err(ApiError::internal)?;
+    let _ = store.log_auth(&user.username, &origin, method, true, &detail).await;
     let mut res = Json(AuthenticateResponse { jwt: jwt.clone() }).into_response();
     res.headers_mut().append(header::SET_COOKIE, session_cookie(&state, &jwt, state.jwt().lifetime_secs()));
     Ok(res)

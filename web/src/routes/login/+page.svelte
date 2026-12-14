@@ -12,6 +12,8 @@
 	const PROVIDER_LABELS: Record<string, string> = { github: 'GitHub', google: 'Google' };
 
 	let providers = $state<AuthProvider[]>([]);
+	/** Directory (LDAP) accounts sign in with the username/password form. */
+	let directory = $state(false);
 	/** `null` while checking; `false` shows the first-administrator form. */
 	let adminExists = $state<boolean | null>(null);
 	let checkError = $state<string | null>(null);
@@ -47,13 +49,14 @@
 			case 'timeout':
 				return 'The server is unreachable. Check your connection and try again.';
 			default:
-				return e.text;
+				return e.status === 503 ? 'The sign-in directory is unreachable. Try again later.' : e.text;
 		}
 	}
 
 	async function check() {
 		checkError = null;
-		const [admin, prov] = await Promise.all([auth.adminExists(), auth.providers()]);
+		const [admin, prov, pub] = await Promise.all([auth.adminExists(), auth.providers(), auth.publicSettings()]);
+		directory = pub.ok && pub.data?.AuthenticationMethod === 2;
 		if (admin.ok) adminExists = admin.data;
 		else {
 			adminExists = true;
@@ -210,6 +213,7 @@
 		{:else}
 			{#if restorePhase === 'done'}<p class="notice" role="status">Backup restored. Sign in with an account from the backup.</p>{/if}
 			<form class="form" onsubmit={login}>
+				{#if directory}<p class="muted">Sign in with your directory (LDAP) account.</p>{/if}
 				<label>Username <input class="input" autocomplete="username" required bind:value={username} /></label>
 				<label>Password <input class="input" type="password" autocomplete="current-password" required bind:value={password} /></label>
 				{#if error}<p class="form-error" role="alert">{error}</p>{/if}

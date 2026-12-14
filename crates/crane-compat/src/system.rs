@@ -108,8 +108,11 @@ pub struct InternalAuthSettings {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct Settings {
-    /// 1 internal (SSO is configured on our own endpoints, see ADR 0006).
+    /// 1 internal, 2 LDAP (OAuth/OIDC SSO is configured on our own endpoints, ADR 0006).
     pub authentication_method: i64,
+    /// LDAP settings; the reader password is never returned.
+    #[serde(rename = "LDAPSettings")]
+    pub ldap_settings: LdapSettings,
     #[serde(rename = "LogoURL")]
     pub logo_url: String,
     /// Go duration, e.g. `5m`.
@@ -155,6 +158,145 @@ pub struct SettingsUpdate {
     pub mcpenabled: Option<bool>,
     #[serde(default)]
     pub mcpwritetools: Option<bool>,
+    /// 1 internal or 2 LDAP.
+    #[serde(default)]
+    pub authenticationmethod: Option<i64>,
+    #[serde(default)]
+    pub ldapsettings: Option<LdapSettingsUpdate>,
+}
+
+/// `LDAPSettings` of [`Settings`] (and of `POST /api/ldap/check`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct LdapSettings {
+    pub anonymous_mode: bool,
+    #[serde(rename = "ReaderDN")]
+    pub reader_dn: String,
+    /// First server URL (older clients read a single URL).
+    #[serde(rename = "URL")]
+    pub url: String,
+    /// Server URLs, `ldap://host:port` or `ldaps://host:port`, tried in order.
+    #[serde(rename = "URLs")]
+    pub urls: Vec<String>,
+    #[serde(rename = "TLSConfig")]
+    pub tls_config: LdapTlsConfig,
+    #[serde(rename = "StartTLS")]
+    pub start_tls: bool,
+    pub search_settings: Vec<LdapSearchSettings>,
+    pub group_search_settings: Vec<LdapGroupSearchSettings>,
+    pub auto_create_users: bool,
+    /// 0 custom (the only kind this server distinguishes).
+    pub server_type: i64,
+    /// container-crane: a reader password is stored (it is never returned).
+    pub password_set: bool,
+}
+
+/// `TLSConfig` of [`LdapSettings`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LdapTlsConfig {
+    /// `ldaps://` (URLs without a scheme use it when true).
+    #[serde(rename = "TLS")]
+    pub tls: bool,
+    #[serde(rename = "TLSSkipVerify")]
+    pub tls_skip_verify: bool,
+    /// container-crane: extra trusted CA certificate(s), PEM text (the reference API
+    /// takes an uploaded file path instead).
+    #[serde(rename = "TLSCACert")]
+    pub tls_ca_cert: String,
+}
+
+/// One entry of `SearchSettings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LdapSearchSettings {
+    #[serde(rename = "BaseDN")]
+    pub base_dn: String,
+    #[serde(rename = "Filter")]
+    pub filter: String,
+    #[serde(rename = "UserNameAttribute")]
+    pub username_attribute: String,
+}
+
+/// One entry of `GroupSearchSettings`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LdapGroupSearchSettings {
+    #[serde(rename = "GroupBaseDN")]
+    pub group_base_dn: String,
+    #[serde(rename = "GroupFilter")]
+    pub group_filter: String,
+    #[serde(rename = "GroupAttribute")]
+    pub group_attribute: String,
+}
+
+/// `LDAPSettings` in `PUT /api/settings` and `POST /api/ldap/check` (lowercase keys,
+/// matched case-insensitively). Absent fields keep their stored value; an absent or
+/// empty `Password` keeps the stored one.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct LdapSettingsUpdate {
+    #[serde(default)]
+    pub anonymousmode: Option<bool>,
+    #[serde(default)]
+    pub readerdn: Option<String>,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub urls: Option<Vec<String>>,
+    #[serde(default)]
+    pub tlsconfig: Option<LdapTlsUpdate>,
+    #[serde(default)]
+    pub starttls: Option<bool>,
+    #[serde(default)]
+    pub searchsettings: Option<Vec<LdapSearchUpdate>>,
+    #[serde(default)]
+    pub groupsearchsettings: Option<Vec<LdapGroupSearchUpdate>>,
+    #[serde(default)]
+    pub autocreateusers: Option<bool>,
+}
+
+/// `TLSConfig` of [`LdapSettingsUpdate`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct LdapTlsUpdate {
+    #[serde(default)]
+    pub tls: Option<bool>,
+    #[serde(default)]
+    pub tlsskipverify: Option<bool>,
+    #[serde(default)]
+    pub tlscacert: Option<String>,
+}
+
+/// One `SearchSettings` entry of [`LdapSettingsUpdate`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct LdapSearchUpdate {
+    #[serde(default)]
+    pub basedn: String,
+    #[serde(default)]
+    pub filter: String,
+    #[serde(default)]
+    pub usernameattribute: String,
+}
+
+/// One `GroupSearchSettings` entry of [`LdapSettingsUpdate`].
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct LdapGroupSearchUpdate {
+    #[serde(default)]
+    pub groupbasedn: String,
+    #[serde(default)]
+    pub groupfilter: String,
+    #[serde(default)]
+    pub groupattribute: String,
+}
+
+/// `POST /api/ldap/check` payload.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct LdapCheckPayload {
+    #[serde(default)]
+    pub ldapsettings: LdapSettingsUpdate,
 }
 
 /// Parses a Go duration made of `h`, `m` and `s` parts (`8h`, `1h30m`, `90s`).

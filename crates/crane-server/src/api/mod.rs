@@ -14,6 +14,7 @@ mod groups;
 mod helm;
 mod kube_compat;
 mod kubeconfig;
+mod ldap;
 pub(crate) mod mcp_access;
 mod ownership;
 mod registries;
@@ -57,6 +58,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/registries/{id}", get(registries::get).put(registries::update).delete(registries::delete))
         .route("/api/settings/public", get(system::public_settings))
         .route("/api/settings", get(system::settings).put(system::update_settings))
+        .route("/api/ldap/check", post(ldap::check))
         .route("/api/auth", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/users/admin/check", get(users::admin_check))

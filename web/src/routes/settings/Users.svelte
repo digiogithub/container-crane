@@ -88,7 +88,7 @@
 <section class="card">
 	<h2>Create a user</h2>
 	<form class="form" onsubmit={create}>
-		<label>Username <span class="hint">For single sign-on users, any name; link their email in Single sign-on.</span><input class="input" required bind:value={username} /></label>
+		<label>Username <span class="hint">For single sign-on users, any name; link their email in Authentication.</span><input class="input" required bind:value={username} /></label>
 		<label
 			>Password <span class="hint">Leave empty for a user who only signs in with single sign-on.</span>
 			<input class="input" type="password" autocomplete="new-password" bind:value={password} />

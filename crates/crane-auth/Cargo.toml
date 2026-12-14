@@ -1,6 +1,6 @@
 [package]
 name = "crane-auth"
-description = "Authentication: local passwords, JWT sessions, API keys, GitHub and Google OIDC/OAuth2 with email allow-list."
+description = "Authentication: local passwords, JWT sessions, API keys, GitHub/Google/OIDC SSO with email allow-list, LDAP."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,5 +20,11 @@ getrandom = "0.4"
 reqwest = { version = "0.13", features = ["json", "form", "query"] }
 serde_json.workspace = true
 url = "2"
+ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls-pki-types = { version = "1", features = ["std"] }
+rustls-native-certs = "0.8"
+tracing.workspace = true
+tokio.workspace = true
 
 [dev-dependencies]

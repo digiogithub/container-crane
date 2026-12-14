@@ -75,6 +75,41 @@ are rejected and **never auto-provisioned**. Existing tooling authenticates with
 - SSO users may have no local password; admins can disable local login entirely except
   for a break-glass admin.
 
+### LDAP (amended 2026-12-14, CRANE-US-0053)
+- `AuthenticationMethod` (runtime setting, `PUT /api/settings`): 1 internal (default) or
+  2 LDAP. 3 (OAuth) is refused: OAuth/OIDC SSO is configured with server flags and runs
+  alongside either method. LDAP can be switched on only with complete settings (servers,
+  reader DN and password or anonymous search, a user search).
+- Settings are the compatible `LDAPSettings` shape, stored as one record; the reader
+  password is a row of the encrypted `secrets` table (ADR 0002), never returned
+  (`PasswordSet` tells whether one is stored). A write without a password keeps it, but
+  only while the server URLs and the reader DN stay the same: otherwise it must be typed
+  again, so a stored password is never sent to a server it was not entered for (same
+  rule for `POST /api/ldap/check`). The CA is PEM text (`TLSConfig.TLSCACert`), added to
+  the system roots; skip-verify is off by default.
+- Client: `ldap3` with rustls (aws-lc-rs provider, no OpenSSL), in `crane-auth::ldap`.
+  URLs `ldap://` or `ldaps://` tried in order; StartTLS for `ldap://`; 10 s timeouts.
+- Sign-in: administrators that have a local password always use it (the initial admin
+  can never be locked out, even with the directory down); every other account signs in
+  against the directory: reader bind → search `(&<filter>(<usernameAttribute>=<value>))`
+  → exactly one entry → bind as its DN with the typed password. The value is escaped as
+  RFC 4515 requires (every special and non-printable byte as `\XX`) and attribute names
+  are validated, so a username cannot widen the search (LDAP injection). Empty passwords
+  are rejected before any bind (an empty simple bind is an anonymous bind most servers
+  accept). Several matching entries are rejected. Failures keep the rate limiter and are
+  recorded in the sign-in log with method `ldap`; an unreachable directory answers 503.
+- Accounts are matched by username (case-insensitive). With auto-create off (the
+  default) a directory user without a local account is rejected and logged; with it on,
+  a password-less standard user is created with no environment access, as for approved
+  SSO requests. Pre-existing accounts without a local password (for example SSO users)
+  can also sign in through LDAP under the same username: switching LDAP on trusts the
+  directory for those names.
+- Group search (optional): groups under the group base DN whose membership attribute
+  holds the user DN (`member`, `uniqueMember`) or the username (`memberUid`) are read by
+  `cn`; on every sign-in the user is added to teams with the same name
+  (case-insensitive). Memberships are only added, never removed, and leaders keep their
+  role. Admin auto-population from groups is not implemented.
+
 ## Alternatives
 
 - Delegating auth to an external proxy (oauth2-proxy, Dex): adds a component and does
@@ -82,7 +117,8 @@ are rejected and **never auto-provisioned**. Existing tooling authenticates with
   behind a trusted proxy could be added later.
 - Session store in the DB instead of JWT: simpler revocation but breaks
   compatibility with tooling that expects a JWT. JWT + `token_version` covers revocation.
-- LDAP/AD: in the reference product; planned after MVP (M3), not part of the brief's MVP.
+- LDAP/AD: in the reference product; added after the MVP (see the LDAP section). Active
+  Directory works as a plain LDAP server (`sAMAccountName`, `member`); no AD preset.
 
 ## Consequences
 

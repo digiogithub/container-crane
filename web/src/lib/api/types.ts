@@ -400,6 +400,9 @@ export interface InstanceSettings {
 	McpEnabled: boolean;
 	/** Offer MCP tools that change things (start/stop, scale, redeploy…); read-only otherwise. */
 	McpWriteTools: boolean;
+	/** 1 internal, 2 LDAP. */
+	AuthenticationMethod?: number;
+	LDAPSettings?: LdapSettings;
 	[key: string]: unknown;
 }
 
@@ -421,3 +424,34 @@ export interface McpWriteAccess {
 	/** Grants that apply: 'user', 'role:1', 'team:3'. */
 	sources: string[];
 }
+
+export interface LdapSearchSettings {
+	BaseDN: string;
+	Filter: string;
+	UserNameAttribute: string;
+}
+
+export interface LdapGroupSearchSettings {
+	GroupBaseDN: string;
+	GroupFilter: string;
+	GroupAttribute: string;
+}
+
+/** `LDAPSettings` of `GET /api/settings`; the reader password is never returned. */
+export interface LdapSettings {
+	AnonymousMode: boolean;
+	ReaderDN: string;
+	URL: string;
+	URLs: string[];
+	TLSConfig: { TLS: boolean; TLSSkipVerify: boolean; TLSCACert: string };
+	StartTLS: boolean;
+	SearchSettings: LdapSearchSettings[];
+	GroupSearchSettings: LdapGroupSearchSettings[];
+	AutoCreateUsers: boolean;
+	ServerType: number;
+	/** A reader password is stored. */
+	PasswordSet: boolean;
+}
+
+/** `LDAPSettings` as written: like {@link LdapSettings}, plus the reader password (empty keeps the stored one). */
+export type LdapSettingsInput = Omit<LdapSettings, 'URL' | 'ServerType' | 'PasswordSet'> & { Password?: string };

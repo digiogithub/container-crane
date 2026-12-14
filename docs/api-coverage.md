@@ -14,7 +14,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/system/status` | ✅ | | `http.rs::status_is_compatible` |
 | GET | `/api/system/version` | ✅ | `--compat-version` sets the reported version | `http.rs::status_is_compatible` |
 | GET | `/api/system/info` | ✅ | Platform from the runtime; agent counts from environments | `http.rs::public_settings_and_system_info` |
-| POST | `/api/auth` | ✅ | `{"jwt"}` + httpOnly cookie; case-insensitive body; rate limited | `http.rs::login_*` |
+| POST | `/api/auth` | ✅ | `{"jwt"}` + httpOnly cookie; case-insensitive body; rate limited; with `AuthenticationMethod` 2 every account except administrators that have a local password signs in against LDAP (search with the reader, bind as the user; empty passwords refused; 503 when the directory is unreachable) | `http.rs::login_*`, `ldap.rs::local_admin_still_signs_in_when_the_directory_is_down`, `ldap.rs::real_directory` (ignored, `CRANE_TEST_LDAP`) |
 | POST | `/api/auth/logout` | ✅ | revokes all sessions of the user (token version) | `http.rs::login_me_logout_revokes_token` |
 | POST | `/api/auth/oauth/validate` | ⬜ M2 | our SSO uses `/api/auth/oauth/{provider}/login|callback` | |
 | POST | `/api/resource_controls` | 🟡 | administrators; types 1-7 (container, service, volume, network, secret, stack `{env}_{name}`, config); 409 when one exists | `docker_proxy.rs::standard_users_only_reach_their_own_resources`, `git_stacks.rs` |
@@ -37,8 +37,9 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/endpoints/{id}/kubernetes/helm/{release}/history` | 🟡 | | `helm.rs::releases_with_the_users_rights` (k3s) |
 | POST | `/api/endpoints/{id}/kubernetes/helm/{release}/rollback` | 🟡 | `revision` optional (previous) | `helm.rs::releases_with_the_users_rights` (k3s) |
 | GET/PUT | `/api/ssl` | ✅ | administrators; PEM `cert`+`key` checked to match, stored under `<data>/certs/` and hot-reloaded into the HTTPS listener (409 when set by `--tls-cert`); `httpEnabled` applies on the next start (refused when HTTPS is off) | `ssl.rs::ssl_settings_store_an_uploaded_certificate` |
-| GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h), `TemplatesURL`, `HelmRepositoryURL`; telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
-| GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
+| GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h), `TemplatesURL`, `HelmRepositoryURL`; `AuthenticationMethod` 1/2 (3 refused: OAuth/OIDC SSO lives on our own endpoints, ADR 0006) and `LDAPSettings` (`URLs`/`URL`, `StartTLS`, `TLSConfig.TLS`/`TLSSkipVerify`, `TLSConfig.TLSCACert` as PEM text instead of a file path, `AnonymousMode`, `ReaderDN`, write-only `Password`, `SearchSettings`, `GroupSearchSettings`, `AutoCreateUsers`; `PasswordSet` added; admin auto-populate not implemented); telemetry always off; other fields read-only or ignored | `http.rs::settings_read_update_and_apply`, `ldap.rs::settings_are_admin_only_validated_and_never_return_the_password` |
+| GET | `/api/settings/public` | 🟡 | `AuthenticationMethod` 1 or 2 (LDAP); our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info`, `ldap.rs::settings_are_admin_only_validated_and_never_return_the_password` |
+| POST | `/api/ldap/check` | ✅ | administrators; `{"LDAPSettings"}` merged over the stored settings (stored password reused only for the same servers and reader DN), binds with the reader account; 204 or 400 with the reason | `ldap.rs::local_admin_still_signs_in_when_the_directory_is_down`, `ldap.rs::real_directory` (ignored) |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
 
 ## Users, teams

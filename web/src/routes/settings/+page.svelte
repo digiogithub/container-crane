@@ -8,6 +8,7 @@
 	import Users from './Users.svelte';
 	import SsoAllowList from './SsoAllowList.svelte';
 	import SsoRules from './SsoRules.svelte';
+	import Ldap from './Ldap.svelte';
 	import { ssoPending } from './sso-pending.svelte.ts';
 	import { pendingBadge } from './sso.ts';
 	import Access from './Access.svelte';
@@ -29,7 +30,7 @@
 		{ id: 'instance', label: 'Instance', admin: true },
 		{ id: 'users', label: 'Users', admin: true },
 		{ id: 'teams', label: 'Teams', admin: true },
-		{ id: 'sso', label: 'Single sign-on', admin: true },
+		{ id: 'sso', label: 'Authentication', admin: true },
 		{ id: 'access', label: 'Access control', admin: true },
 		{ id: 'namespaces', label: 'Namespace access', admin: true },
 		{ id: 'groups', label: 'Groups & tags', admin: true },
@@ -121,6 +122,7 @@
 	{:else if tab === 'teams'}
 		<Teams />
 	{:else if tab === 'sso'}
+		<Ldap />
 		<SsoRules />
 		<SsoAllowList />
 	{:else if tab === 'access'}
