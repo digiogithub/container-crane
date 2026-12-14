@@ -13,11 +13,16 @@
 	import NamespaceAccess from './NamespaceAccess.svelte';
 	import Activity from './Activity.svelte';
 	import Registries from './Registries.svelte';
+	import HelmRepositories from './HelmRepositories.svelte';
+	import Instance from './Instance.svelte';
+	import Backup from './Backup.svelte';
 	import { downloadKubeconfig } from '#lib/kubeconfig-download.ts';
 
 	const TABS = [
 		{ id: 'general', label: 'General', admin: false },
 		{ id: 'keys', label: 'API keys', admin: false },
+		{ id: 'helm', label: 'Helm repositories', admin: false },
+		{ id: 'instance', label: 'Instance', admin: true },
 		{ id: 'users', label: 'Users', admin: true },
 		{ id: 'teams', label: 'Teams', admin: true },
 		{ id: 'sso', label: 'Single sign-on', admin: true },
@@ -25,6 +30,7 @@
 		{ id: 'namespaces', label: 'Namespace access', admin: true },
 		{ id: 'groups', label: 'Groups & tags', admin: true },
 		{ id: 'registries', label: 'Registries', admin: true },
+		{ id: 'backup', label: 'Backup', admin: true },
 		{ id: 'activity', label: 'Activity log', admin: true }
 	] as const;
 	type Tab = (typeof TABS)[number]['id'];
@@ -113,6 +119,12 @@
 		<GroupsTags />
 	{:else if tab === 'registries'}
 		<Registries />
+	{:else if tab === 'helm'}
+		<HelmRepositories />
+	{:else if tab === 'instance'}
+		<Instance />
+	{:else if tab === 'backup'}
+		<Backup />
 	{:else}
 		<Activity />
 	{/if}

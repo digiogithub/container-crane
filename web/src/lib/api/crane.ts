@@ -1,13 +1,18 @@
 // Session, users, environments and access control endpoints.
-import { http, request, type RequestOptions } from './client';
+import { http, request, send, type RequestOptions } from './client';
 import type {
 	ActivityEntry,
 	DrainReport,
 	EndpointGroup,
 	EndpointUpdate,
 	NamespaceAccess,
+	InstanceSettings,
 	Registry,
 	RegistryPayload,
+	ResourceControl,
+	ResourceControlCreate,
+	ResourceControlUpdate,
+	Status,
 	Stack,
 	StackCreateRepository,
 	StackGitUpdate,
@@ -152,4 +157,28 @@ export const environments = {
 	endpoints: (options?: RequestOptions) => http.get<Endpoint[]>('/api/endpoints', options),
 	update: (id: number, update: EndpointUpdate) => http.put<Endpoint>(`/api/endpoints/${id}`, update),
 	snapshot: (id: number) => http.post<null>(`/api/endpoints/${id}/snapshot`, undefined, { timeout: 30_000 })
+};
+
+export const instanceSettings = {
+	get: () => http.get<InstanceSettings>('/api/settings'),
+	update: (patch: Partial<InstanceSettings>) => http.put<InstanceSettings>('/api/settings', patch)
+};
+
+export const resourceControls = {
+	create: (body: ResourceControlCreate) => http.post<ResourceControl>('/api/resource_controls', body),
+	update: (id: number, body: ResourceControlUpdate) => http.put<ResourceControl>(`/api/resource_controls/${id}`, body)
+};
+
+export const backup = {
+	/** Streams the archive (binary); the caller reads the body and the file name. */
+	download: (password: string) => send('POST', '/api/backup', { json: { password }, headers: { Accept: '*/*' }, timeout: 300_000 }),
+	/** Fresh instances only: stages the backup; the server restarts on success. */
+	restore: (file: File, password: string, setupToken: string) => {
+		const form = new FormData();
+		form.append('file', file);
+		form.append('password', password);
+		return send('POST', '/api/restore', { body: form, headers: { 'X-Setup-Token': setupToken }, timeout: 300_000, quiet: true });
+	},
+	/** Unauthenticated liveness probe used while the server restarts. */
+	status: (options?: RequestOptions) => http.get<Status>('/api/system/status', { quiet: true, timeout: 3000, ...options })
 };

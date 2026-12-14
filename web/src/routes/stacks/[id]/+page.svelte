@@ -7,6 +7,8 @@
 	import EnvVarsEditor from '#lib/components/EnvVarsEditor.svelte';
 	import YamlEditor from '#lib/editor/YamlEditor.svelte';
 	import CodeEditor from '#lib/editor/CodeEditor.svelte';
+	import AccessControl from '#lib/components/AccessControl.svelte';
+	import { RC_STACK, stackResourceId } from '#lib/ownership.ts';
 	import type { ApiError } from '#lib/api/client.ts';
 	import type { Stack, StackEnvVar } from '#lib/api/types.ts';
 	import { stacks as stackApi } from '#lib/api/crane.ts';
@@ -271,6 +273,8 @@
 		{#if isSettling(stack)}<p class="muted" role="status">Deploying… this page refreshes until it finishes.</p>{/if}
 		{#if stack.Status === 4}<p class="form-error">The last deployment failed. Check the file and redeploy; the activity log has the error.</p>{/if}
 	</section>
+
+	<AccessControl control={stack.ResourceControl} resourceId={stackResourceId(stack.EndpointId, stack.Name)} type={RC_STACK} noun="stack" onsaved={() => loadStack()} />
 
 	{#if git}
 		<section class="card">

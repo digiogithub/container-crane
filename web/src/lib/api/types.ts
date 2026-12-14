@@ -186,6 +186,7 @@ export interface Stack {
 	GitConfig?: StackGitConfig | null;
 	AutoUpdate?: StackAutoUpdate | null;
 	Webhook?: string;
+	ResourceControl?: ResourceControl | null;
 }
 
 /** `AutoUpdate` of the repository payloads. */
@@ -306,4 +307,52 @@ export interface DrainReport {
 	evicted: string[];
 	skipped: string[];
 	failed: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Ownership (compatible resource controls).
+
+/** 6 stack, 8 custom template (others: Docker resources). */
+export type ResourceControlType = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+export interface ResourceControl {
+	Id: number;
+	ResourceId: string;
+	SubResourceIds?: string[];
+	Type: ResourceControlType;
+	UserAccesses: { UserId: number; AccessLevel?: number }[];
+	TeamAccesses: { TeamId: number; AccessLevel?: number }[];
+	Public: boolean;
+	AdministratorsOnly: boolean;
+	System?: boolean;
+}
+
+/** `PUT /api/resource_controls/{id}` body. */
+export interface ResourceControlUpdate {
+	Public: boolean;
+	AdministratorsOnly: boolean;
+	Users: number[];
+	Teams: number[];
+}
+
+/** `POST /api/resource_controls` body (administrators). */
+export interface ResourceControlCreate extends ResourceControlUpdate {
+	ResourceID: string;
+	Type: ResourceControlType;
+}
+
+// ---------------------------------------------------------------------------
+// Instance settings (compatible, administrators).
+
+export interface InstanceSettings {
+	LogoURL: string;
+	SnapshotInterval: string;
+	UserSessionTimeout: string;
+	TemplatesURL: string;
+	HelmRepositoryURL: string;
+	/** Serve the MCP endpoint `/mcp` for AI agents. */
+	McpEnabled: boolean;
+	/** Offer MCP tools that change things (start/stop, scale, redeploy…); read-only otherwise. */
+	McpWriteTools: boolean;
+	[key: string]: unknown;
 }

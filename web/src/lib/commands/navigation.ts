@@ -36,7 +36,24 @@ export const kubeNav: NavItem[] = [
 	{ id: 'pvcs', label: 'Volume claims', href: '/kubernetes/pvcs', icon: DOT },
 	{ id: 'namespaces', label: 'Namespaces', href: '/kubernetes/namespaces', icon: DOT },
 	{ id: 'nodes', label: 'Nodes', href: '/kubernetes/nodes', icon: DOT },
-	{ id: 'kube-events', label: 'Events', href: '/kubernetes/events', icon: DOT }
+	{ id: 'kube-events', label: 'Events', href: '/kubernetes/events', icon: DOT },
+	{ id: 'helm', label: 'Helm', href: '/kubernetes/helm', icon: DOT }
+];
+
+/** Kubernetes actions, offered in the command palette when a Kubernetes environment is selected. */
+export const kubeActions: NavItem[] = [{ id: 'helm-install', label: 'Install a Helm chart', href: '/kubernetes/helm/new', icon: DOT }];
+
+export const templatesNav: NavItem[] = [
+	{ id: 'app-templates', label: 'App templates', href: '/templates/app', keys: 'g t', icon: DOT },
+	{ id: 'custom-templates', label: 'Custom templates', href: '/templates/custom', icon: DOT }
+];
+
+/** Actions available everywhere (the target page checks permissions). */
+export const globalActions: (NavItem & { admin?: boolean })[] = [
+	{ id: 'custom-template-new', label: 'Create a custom template', href: '/templates/custom/new', icon: DOT },
+	{ id: 'helm-repositories', label: 'Manage my Helm repositories', href: '/settings?tab=helm', icon: DOT },
+	{ id: 'instance-settings', label: 'Instance settings (templates URL, Helm repository)', href: '/settings?tab=instance', icon: DOT, admin: true },
+	{ id: 'backup', label: 'Download a backup', href: '/settings?tab=backup', icon: DOT, admin: true }
 ];
 
 export const mainNav: NavItem[] = [
@@ -58,6 +75,13 @@ export const mainNav: NavItem[] = [
 		children: kubeNav
 	},
 	{ id: 'stacks', label: 'Stacks', href: '/stacks', keys: 'g s', icon: 'M12 3l9 5-9 5-9-5zM3 13l9 5 9-5' },
+	{
+		id: 'templates',
+		label: 'Templates',
+		href: '/templates',
+		icon: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 16.5h7M16.5 13v7',
+		children: templatesNav
+	},
 	{ id: 'settings', label: 'Settings', href: '/settings', keys: 'g ,', icon: 'M12 9a3 3 0 100 6 3 3 0 000-6zM19 12l2-1-1-3-2 .3-1.3-1.3.3-2-3-1-1 2h-2l-1-2-3 1 .3 2L6 7.3 4 7 3 10l2 1v2l-2 1 1 3 2-.3 1.3 1.3-.3 2 3 1 1-2h2l1 2 3-1-.3-2 1.3-1.3 2 .3 1-3-2-1z' }
 ];
 

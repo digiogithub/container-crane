@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
-	import { auth } from '#lib/api/crane.ts';
+	import { auth, backup } from '#lib/api/crane.ts';
+	import { observeRestart, type RestartWatch } from '#lib/backup.ts';
 	import type { ApiError } from '#lib/api/client.ts';
 	import type { AuthProvider } from '#lib/api/types.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
@@ -24,6 +25,14 @@
 	let setupPassword = $state('');
 	let setupConfirm = $state('');
 	let setupToken = $state('');
+
+	/** First run: create an administrator or restore a backup. */
+	let setupMode = $state<'admin' | 'restore'>('admin');
+	let restoreFile = $state<FileList | null>(null);
+	let restorePassword = $state('');
+	/** `restarting` while waiting for the server to come back after a restore. */
+	let restorePhase = $state<'idle' | 'restarting' | 'done'>('idle');
+	let restoreSlow = $state(false);
 
 	const ssoError = $derived(ssoErrorMessage(page.url.searchParams.get('error')));
 
@@ -68,6 +77,48 @@
 		else password = '';
 	}
 
+	function setupTokenError(status: number | undefined, fallback: string): string {
+		if (status === 403) return 'The setup token is missing or wrong, or the setup window has closed. Copy the token from the server log.';
+		if (status === 409) return 'An administrator already exists. Sign in instead.';
+		return fallback;
+	}
+
+	async function restore(e: SubmitEvent) {
+		e.preventDefault();
+		error = null;
+		const file = restoreFile?.[0];
+		if (!file) return void (error = 'Choose the backup file.');
+		busy = true;
+		const before = await backup.status();
+		const r = await backup.restore(file, restorePassword, setupToken.trim());
+		busy = false;
+		if (!r.ok) {
+			error = setupTokenError(r.error.status, r.error.text);
+			if (r.error.status === 409) adminExists = true;
+			return;
+		}
+		restorePhase = 'restarting';
+		await waitForRestart({ before: before.ok ? (before.data?.InstanceID ?? null) : null, sawDown: false });
+	}
+
+	/** Polls the status endpoint until the restarted server answers. */
+	async function waitForRestart(initial: RestartWatch) {
+		let watch = initial;
+		const started = Date.now();
+		for (;;) {
+			await new Promise((resolve) => setTimeout(resolve, 1500));
+			const r = await backup.status();
+			const step = observeRestart(watch, r.ok ? { ok: true, instanceId: r.data?.InstanceID ?? '' } : { ok: false });
+			watch = step.watch;
+			if (step.back) break;
+			restoreSlow = Date.now() - started > 30_000;
+		}
+		restorePhase = 'done';
+		restorePassword = '';
+		setupToken = '';
+		await check();
+	}
+
 	async function createAdmin(e: SubmitEvent) {
 		e.preventDefault();
 		error = null;
@@ -77,11 +128,8 @@
 		const r = await auth.initAdmin(setupUser.trim(), setupPassword, setupToken.trim());
 		if (!r.ok) {
 			busy = false;
-			if (r.error.status === 403) error = 'The setup token is missing or wrong, or the setup window has closed. Copy the token from the server log.';
-			else if (r.error.status === 409) {
-				error = 'An administrator already exists. Sign in instead.';
-				adminExists = true;
-			} else error = r.error.text;
+			error = setupTokenError(r.error.status, r.error.text);
+			if (r.error.status === 409) adminExists = true;
 			return;
 		}
 		const failure = await session.login(setupUser.trim(), setupPassword);
@@ -109,26 +157,58 @@
 			<p class="banner" role="alert">{checkError}</p>
 		{/if}
 
-		{#if adminExists === null}
+		{#if restorePhase === 'restarting'}
+			<h2>Restoring the backup</h2>
+			<p role="status" aria-live="polite">The backup was accepted and the server is restarting to apply it. This page continues by itself when it is back.</p>
+			{#if restoreSlow}
+				<p class="muted">
+					Still waiting. If nothing supervises the server process (Docker restart policy, Kubernetes, systemd), start it again by hand: it exits to apply the
+					backup.
+				</p>
+			{/if}
+		{:else if adminExists === null}
 			<p class="muted">Checking the server…</p>
 		{:else if adminExists === false}
-			<h2>Create the first administrator</h2>
-			<p class="muted">
-				This instance has no users yet. The server printed a one-time setup token to its log; paste it below. The token expires a few minutes after the
-				server starts.
-			</p>
-			<form class="form" onsubmit={createAdmin}>
-				<label>Username <input class="input" autocomplete="username" required bind:value={setupUser} /></label>
-				<label
-					>Password <span class="hint">At least {MIN_ADMIN_PASSWORD} characters.</span>
-					<input class="input" type="password" autocomplete="new-password" required minlength={MIN_ADMIN_PASSWORD} bind:value={setupPassword} />
-				</label>
-				<label>Confirm password <input class="input" type="password" autocomplete="new-password" required bind:value={setupConfirm} /></label>
-				<label>Setup token <input class="input mono" autocomplete="off" spellcheck="false" required bind:value={setupToken} /></label>
-				{#if error}<p class="form-error" role="alert">{error}</p>{/if}
-				<button class="btn primary" type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create administrator'}</button>
-			</form>
+			<div class="tabs" role="tablist" aria-label="First run">
+				<button type="button" role="tab" aria-selected={setupMode === 'admin'} onclick={() => ((setupMode = 'admin'), (error = null))}>New instance</button>
+				<button type="button" role="tab" aria-selected={setupMode === 'restore'} onclick={() => ((setupMode = 'restore'), (error = null))}>Restore from backup</button>
+			</div>
+			{#if setupMode === 'restore'}
+				<h2>Restore from a backup</h2>
+				<p class="muted">
+					Replaces this fresh instance with a backup downloaded from Settings › Backup. Paste the one-time setup token the server printed to its log. The server
+					restarts once the backup is accepted.
+				</p>
+				<form class="form" onsubmit={restore}>
+					<label>Backup file <input class="input" type="file" required accept=".gz,.enc,.tgz,application/gzip,application/octet-stream" bind:files={restoreFile} /></label>
+					<label
+						>Backup password <span class="hint">Leave empty for an unencrypted backup.</span>
+						<input class="input" type="password" autocomplete="off" bind:value={restorePassword} />
+					</label>
+					<label>Setup token <input class="input mono" autocomplete="off" spellcheck="false" required bind:value={setupToken} /></label>
+					{#if error}<p class="form-error" role="alert">{error}</p>{/if}
+					<button class="btn primary" type="submit" disabled={busy}>{busy ? 'Uploading…' : 'Restore'}</button>
+				</form>
+			{:else}
+				<h2>Create the first administrator</h2>
+				<p class="muted">
+					This instance has no users yet. The server printed a one-time setup token to its log; paste it below. The token expires a few minutes after the
+					server starts.
+				</p>
+				<form class="form" onsubmit={createAdmin}>
+					<label>Username <input class="input" autocomplete="username" required bind:value={setupUser} /></label>
+					<label
+						>Password <span class="hint">At least {MIN_ADMIN_PASSWORD} characters.</span>
+						<input class="input" type="password" autocomplete="new-password" required minlength={MIN_ADMIN_PASSWORD} bind:value={setupPassword} />
+					</label>
+					<label>Confirm password <input class="input" type="password" autocomplete="new-password" required bind:value={setupConfirm} /></label>
+					<label>Setup token <input class="input mono" autocomplete="off" spellcheck="false" required bind:value={setupToken} /></label>
+					{#if error}<p class="form-error" role="alert">{error}</p>{/if}
+					<button class="btn primary" type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create administrator'}</button>
+				</form>
+			{/if}
 		{:else}
+			{#if restorePhase === 'done'}<p class="notice" role="status">Backup restored. Sign in with an account from the backup.</p>{/if}
 			<form class="form" onsubmit={login}>
 				<label>Username <input class="input" autocomplete="username" required bind:value={username} /></label>
 				<label>Password <input class="input" type="password" autocomplete="current-password" required bind:value={password} /></label>
@@ -182,6 +262,15 @@
 	}
 	.btn.primary {
 		justify-content: center;
+	}
+	.tabs {
+		margin-bottom: 14px;
+	}
+	.notice {
+		margin: 0 0 14px;
+		padding: 8px 10px;
+		border: 1px solid var(--ok);
+		border-radius: var(--radius);
 	}
 	.sep {
 		display: flex;

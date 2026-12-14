@@ -6,7 +6,8 @@
 	import type { Column } from '#lib/components/table.ts';
 	import type { ApiError } from '#lib/api/client.ts';
 	import type { Stack } from '#lib/api/types.ts';
-	import { stacks as stackApi } from '#lib/api/crane.ts';
+	import { stacks as stackApi, teams as teamApi, users as userApi } from '#lib/api/crane.ts';
+	import { accessMode, ownershipLabel, ownershipTone, type Names } from '#lib/ownership.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { isSettling, stackKind, stackStatus } from '#lib/stacks.ts';
 	import { age, dateTime } from '#lib/format.ts';
@@ -15,6 +16,7 @@
 	let loaded = $state(false);
 	let error = $state<ApiError | null>(null);
 	let envFilter = $state<number | 'all'>('all');
+	let names = $state<Names>({ users: new Map(), teams: new Map() });
 
 	const envName = (id: number) => envs.list.find((e) => e.id === id)?.name ?? `#${id}`;
 	const visible = $derived(envFilter === 'all' ? rows : rows.filter((s) => s.EndpointId === envFilter));
@@ -28,8 +30,17 @@
 		loaded = true;
 	}
 
+	async function loadNames() {
+		const [u, t] = await Promise.all([userApi.list(), teamApi.list()]);
+		names = {
+			users: new Map(u.ok ? (u.data ?? []).map((x) => [x.Id, x.Username]) : []),
+			teams: new Map(t.ok ? (t.data ?? []).map((x) => [x.Id, x.Name]) : [])
+		};
+	}
+
 	onMount(() => {
 		void load();
+		void loadNames();
 		// Poll faster while something is deploying.
 		let t: ReturnType<typeof setTimeout>;
 		const tick = () => {
@@ -52,7 +63,8 @@
 		{ id: 'env', header: 'Environment', value: (s) => envName(s.EndpointId), width: 'minmax(120px, 1fr)' },
 		{ id: 'namespace', header: 'Namespace', value: (s) => s.Namespace ?? '', width: 'minmax(100px, 1fr)' },
 		{ id: 'updated', header: 'Updated', value: (s) => s.UpdateDate || s.CreationDate, format: (s) => age(s.UpdateDate || s.CreationDate), width: '90px', align: 'end' },
-		{ id: 'by', header: 'By', value: (s) => s.UpdatedBy || s.CreatedBy, width: '110px' }
+		{ id: 'by', header: 'By', value: (s) => s.UpdatedBy || s.CreatedBy, width: '110px' },
+		{ id: 'ownership', header: 'Ownership', value: (s) => ownershipLabel(s.ResourceControl, names), width: 'minmax(120px, 1fr)' }
 	];
 </script>
 
@@ -84,6 +96,8 @@
 				{:else if column.id === 'status'}
 					{@const st = stackStatus(s)}
 					<Badge tone={st.tone}>{st.label}</Badge>
+				{:else if column.id === 'ownership'}
+					<span title={ownershipLabel(s.ResourceControl, names)}><Badge tone={ownershipTone(accessMode(s.ResourceControl))}>{accessMode(s.ResourceControl)}</Badge></span>
 				{:else if column.id === 'updated'}
 					<span title={dateTime(s.UpdateDate || s.CreationDate)}>{age(s.UpdateDate || s.CreationDate)}</span>
 				{:else}

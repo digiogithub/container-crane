@@ -643,3 +643,76 @@ export function replacedName(name: string, now = new Date()): string {
 	const p = (n: number) => String(n).padStart(2, '0');
 	return `${name}-replaced-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}`;
 }
+
+// ---------------------------------------------------------------------------
+// Pre-fill from query parameters (app templates, links)
+
+/** `[ip:][host:]container[/proto]` → a port row, or null. */
+export function parsePortSpec(spec: string): PortRow | null {
+	const [main, proto = 'tcp'] = spec.trim().split('/', 2) as [string, string?];
+	if (!main || !PROTOCOLS.includes(proto as Protocol)) return null;
+	const parts = main.split(':');
+	if (parts.length > 3) return null;
+	const containerPort = parts.pop()!;
+	const hostPort = parts.pop() ?? '';
+	const hostIp = parts.pop() ?? '';
+	if (!/^\d+(-\d+)?$/.test(containerPort) || (hostPort && !/^\d+(-\d+)?$/.test(hostPort))) return null;
+	return { hostIp, hostPort, containerPort, protocol: proto as Protocol };
+}
+
+/** `[source:]target[:ro]` → a mount row (absolute source: bind, other: named volume, none: anonymous). */
+export function parseVolumeSpec(spec: string): MountRow | null {
+	const parts = spec.trim().split(':');
+	let readOnly = false;
+	if (parts.length > 1 && (parts.at(-1) === 'ro' || parts.at(-1) === 'rw')) readOnly = parts.pop() === 'ro';
+	if (parts.length > 2 || !parts.at(-1)?.startsWith('/')) return null;
+	const target = parts.pop()!;
+	const source = parts.pop() ?? '';
+	return { type: source.startsWith('/') ? 'bind' : 'volume', source, target, readOnly };
+}
+
+/**
+ * Applies `?image=&name=&env=K=V&port=&volume=&label=K=V&restart=&cmd=&network=&hostname=&privileged=1&tty=1`
+ * (repeatable `env`, `port`, `volume`, `label`) to a new form. Returns the values it could not use.
+ */
+export function applyQueryPrefill(form: ContainerForm, params: Pick<URLSearchParams, 'get' | 'getAll'>): string[] {
+	const ignored: string[] = [];
+	const image = params.get('image');
+	if (image) form.image = image;
+	const name = params.get('name');
+	if (name) form.name = name;
+	for (const e of params.getAll('env')) {
+		const i = e.indexOf('=');
+		if (i > 0) form.env.push({ name: e.slice(0, i), value: e.slice(i + 1) });
+		else if (e) form.env.push({ name: e, value: '' });
+	}
+	for (const l of params.getAll('label')) {
+		const i = l.indexOf('=');
+		if (i > 0) form.labels.push({ key: l.slice(0, i), value: l.slice(i + 1) });
+		else if (l) ignored.push(`label ${l}`);
+	}
+	for (const p of params.getAll('port')) {
+		const row = parsePortSpec(p);
+		if (row) form.ports.push(row);
+		else ignored.push(`port ${p}`);
+	}
+	for (const v of params.getAll('volume')) {
+		const row = parseVolumeSpec(v);
+		if (row) form.mounts.push(row);
+		else ignored.push(`volume ${v}`);
+	}
+	const restart = params.get('restart');
+	if (restart) {
+		if (RESTART_POLICIES.includes(restart as RestartName)) form.restart = restart as RestartName;
+		else ignored.push(`restart policy ${restart}`);
+	}
+	const cmd = params.get('cmd');
+	if (cmd) form.command = cmd;
+	const network = params.get('network');
+	if (network) form.network = network;
+	const hostname = params.get('hostname');
+	if (hostname) form.hostname = hostname;
+	if (params.get('privileged') === '1') form.privileged = true;
+	if (params.get('tty') === '1') form.tty = form.interactive = true;
+	return ignored;
+}

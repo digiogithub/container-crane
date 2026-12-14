@@ -10,6 +10,7 @@
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import {
+		applyQueryPrefill,
 		buildContainerCreate,
 		emptyContainerForm,
 		formFromInspect,
@@ -51,8 +52,11 @@
 	const title = $derived(mode === 'edit' ? `Edit ${original?.name ?? 'container'}` : mode === 'duplicate' ? `Duplicate ${original?.name ?? 'container'}` : 'Add container');
 
 	onMount(() => {
-		const image = page.url.searchParams.get('image');
-		if (image) form.image = image;
+		// Pre-fill from links and app templates (`?image=&env=&port=…`).
+		if (!fromId) {
+			const ignored = applyQueryPrefill(form, page.url.searchParams);
+			if (ignored.length) notes = [...notes, `Not applied: ${ignored.join(', ')}.`];
+		}
 		void api.images({ quiet: true }).then((r) => {
 			if (r.ok) imageTags = [...new Set((r.data ?? []).flatMap((i) => i.RepoTags ?? []).filter((t) => t !== '<none>:<none>'))].sort();
 		});

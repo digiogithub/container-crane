@@ -10,7 +10,7 @@
 	import UpdatePrompt from '#lib/components/UpdatePrompt.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
-	import { allNav, demoNav, dockerActions } from '#lib/commands/navigation.ts';
+	import { allNav, demoNav, dockerActions, globalActions, kubeActions } from '#lib/commands/navigation.ts';
 	import { shortcuts } from '#lib/commands/shortcuts.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { THEME_PREFERENCES } from '#lib/stores/theme.ts';
@@ -49,6 +49,12 @@
 		...(envs.selectedFamily === 'docker'
 			? dockerActions.map((item) => ({ id: `docker:${item.id}`, label: item.label, group: 'Docker', run: () => void goto(item.href) }))
 			: []),
+		...(envs.selectedFamily === 'kubernetes'
+			? kubeActions.map((item) => ({ id: `kube:${item.id}`, label: item.label, group: 'Kubernetes', run: () => void goto(item.href) }))
+			: []),
+		...globalActions
+			.filter((item) => !item.admin || session.isAdmin)
+			.map((item) => ({ id: `action:${item.id}`, label: item.label, group: 'Actions', run: () => void goto(item.href) })),
 		...(envs.list.some((e) => e.kind.startsWith('kubernetes'))
 			? [{ id: 'kubeconfig', label: 'Download kubeconfig (all clusters)', group: 'Kubernetes', run: () => void downloadKubeconfig() }]
 			: []),

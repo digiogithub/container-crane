@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { page } from '$app/state';
+	import { clearStackDraft, readStackDraft } from '#lib/stack-draft.ts';
 	import YamlEditor from '#lib/editor/YamlEditor.svelte';
 	import EnvVarsEditor from '#lib/components/EnvVarsEditor.svelte';
 	import { stacks as stackApi } from '#lib/api/crane.ts';
@@ -15,18 +17,20 @@
 	let source = $state<Source>('editor');
 	let git = $state(emptyGitForm());
 
-	const deployable = (e: { kind: string }) => envFamily(e.kind) !== 'other';
+	// A template handed over a file (`?draft=1`): only environments of its kind fit.
+	const draft = page.url.searchParams.get('draft') ? readStackDraft() : null;
+	const deployable = (e: { kind: string }) => (draft ? envFamily(e.kind) === draft.family : envFamily(e.kind) !== 'other');
 	const candidates = $derived(envs.list.filter(deployable));
 	let envId = $state<number | null>(envs.selected && deployable(envs.selected) ? envs.selected.id : null);
 	const env = $derived(envs.list.find((e) => e.id === envId) ?? null);
 	const family = $derived(env ? envFamily(env.kind) : null);
 
-	let name = $state('');
+	let name = $state(draft?.name ?? '');
 	let namespace = $state('default');
 	let namespaces = $state<string[]>([]);
-	let file = $state(COMPOSE_TEMPLATE);
+	let file = $state(draft?.file ?? COMPOSE_TEMPLATE);
 	let valid = $state(true);
-	let vars = $state<StackEnvVar[]>([]);
+	let vars = $state<StackEnvVar[]>(draft?.env.map((v) => ({ ...v })) ?? []);
 	let error = $state<string | null>(null);
 	let busy = $state(false);
 
@@ -77,6 +81,7 @@
 					: await stackApi.createCompose(env.id, name.trim(), file, env_);
 		busy = false;
 		if (!r.ok) return void (error = r.error.text);
+		if (draft) clearStackDraft();
 		toasts.success(family === 'kubernetes' ? `Stack ${name.trim()} deployed.` : `Stack ${name.trim()} is deploying…`);
 		if (r.data?.Id != null) void goto(`/stacks/${r.data.Id}`);
 		else void goto('/stacks');
@@ -88,6 +93,15 @@
 <div class="page-header">
 	<h1><a class="crumb" href="/stacks">Stacks</a> / Add</h1>
 </div>
+
+{#if draft}
+	<p class="card draft" role="note">
+		{draft.source || 'From a template'}: deploys to a {draft.family === 'kubernetes' ? 'Kubernetes' : 'Docker'} environment. Review the file before deploying.
+	</p>
+{/if}
+{#if draft && !candidates.length}
+	<p class="form-error">There is no {draft.family === 'kubernetes' ? 'Kubernetes' : 'Docker'} environment to deploy this template to.</p>
+{/if}
 
 <form class="form card" onsubmit={deploy}>
 	<div class="grid">
@@ -172,6 +186,9 @@
 </form>
 
 <style>
+	.draft {
+		margin: 0 0 12px;
+	}
 	.crumb {
 		color: var(--fg-muted);
 		text-decoration: none;

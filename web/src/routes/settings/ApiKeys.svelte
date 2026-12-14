@@ -8,6 +8,8 @@
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { dateTime } from '#lib/format.ts';
+	import { instanceSettings } from '#lib/api/crane.ts';
+	import { mcpCommand, mcpUrl } from '#lib/mcp.ts';
 
 	const me = session.user!.Id;
 	let keys = $state<ApiKey[]>([]);
@@ -26,7 +28,25 @@
 		} else error = r.error;
 	}
 
-	onMount(() => void load());
+	/** Administrators know whether MCP is on; for others the card is always shown. */
+	let mcpEnabled = $state(true);
+
+	onMount(() => {
+		void load();
+		if (session.isAdmin)
+			void instanceSettings.get().then((r) => {
+				if (r.ok) mcpEnabled = r.data?.McpEnabled ?? true;
+			});
+	});
+
+	async function copyText(text: string, what: string) {
+		try {
+			await navigator.clipboard.writeText(text);
+			toasts.success(`${what} copied.`);
+		} catch {
+			toasts.warn('Copy failed: select the text and copy it manually.');
+		}
+	}
 
 	async function create(e: SubmitEvent) {
 		e.preventDefault();
@@ -110,7 +130,31 @@
 	</form>
 </section>
 
+{#if mcpEnabled}
+	<section class="card">
+		<h2>Connect an AI agent</h2>
+		<p class="muted">
+			AI agents (Claude Code and other MCP clients) can use this server through the Model Context Protocol, with an API key from this page. The agent acts with your
+			own rights: it sees and changes only what you can.
+		</p>
+		<div class="btn-row">
+			<input class="input mono key" readonly value={mcpUrl(location.origin)} onfocus={(e) => e.currentTarget.select()} aria-label="MCP URL" />
+			<button class="btn" type="button" onclick={() => copyText(mcpUrl(location.origin), 'MCP URL')}>Copy URL</button>
+		</div>
+		<p class="label">Claude Code {#if created}<span class="hint">(with the key you just created)</span>{/if}</p>
+		<div class="btn-row">
+			<input class="input mono key" readonly value={mcpCommand(location.origin, created)} onfocus={(e) => e.currentTarget.select()} aria-label="Command to add the MCP server" />
+			<button class="btn" type="button" onclick={() => copyText(mcpCommand(location.origin, created), 'Command')}>Copy command</button>
+		</div>
+	</section>
+{/if}
+
 <style>
+	.label {
+		margin: 12px 0 6px;
+		font-weight: 600;
+		font-size: 13px;
+	}
 	.created {
 		margin-bottom: 14px;
 		padding: 10px 12px;
