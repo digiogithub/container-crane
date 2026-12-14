@@ -108,8 +108,8 @@
 				{#each channels as c (c.id)}
 					{@const status = deliveryStatus(c)}
 					<tr class:disabled={!c.enabled}>
-						<td>{c.name}{#if !c.enabled} <span class="muted">(disabled)</span>{/if}</td>
-						<td class="mono">{c.url}</td>
+						<td class="name">{c.name}{#if !c.enabled} <span class="muted">(disabled)</span>{/if}</td>
+						<td class="mono url" title={c.url}>{c.url}</td>
 						<td>{FORMATS.find((f) => f.id === c.format)?.label ?? c.format}</td>
 						<td>{levelLabel(c.minLevel)} and above{#if c.kinds.length}; {c.kinds.map(kindLabel).join(', ')}{/if}</td>
 						<td class={status.tone}>{status.text}</td>
@@ -171,6 +171,17 @@
 <style>
 	tr.disabled td:not(.btn-row) {
 		opacity: 0.6;
+	}
+	th,
+	td.name,
+	td.btn-row {
+		white-space: nowrap;
+	}
+	td.url {
+		max-width: 220px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	td.ok {
 		color: var(--ok);

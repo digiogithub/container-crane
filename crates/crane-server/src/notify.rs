@@ -168,7 +168,8 @@ fn truncate(s: &str, max: usize) -> String {
 /// One-line chat text: `[ERROR] title (environment)` and the message below.
 pub fn chat_text(n: &Notification, env_name: Option<&str>) -> String {
     let mut t = format!("[{}] {}", n.level.as_str().to_uppercase(), n.title);
-    if let Some(e) = env_name {
+    // Titles usually name the environment already ("Environment prod is down").
+    if let Some(e) = env_name.filter(|e| !n.title.contains(*e)) {
         t.push_str(&format!(" ({e})"));
     }
     if !n.message.is_empty() {
@@ -227,7 +228,12 @@ mod tests {
     fn formats() {
         assert_eq!(
             payload("slack", &n("connection refused"), Some("prod")),
-            json!({"text": "[ERROR] Environment prod is down (prod)\nconnection refused"})
+            json!({"text": "[ERROR] Environment prod is down\nconnection refused"}),
+            "the title already names the environment"
+        );
+        assert_eq!(
+            payload("slack", &n(""), Some("staging")),
+            json!({"text": "[ERROR] Environment prod is down (staging)"})
         );
         assert_eq!(payload("discord", &n(""), None), json!({"content": "[ERROR] Environment prod is down"}));
         let g = payload("generic", &n("x"), Some("prod"));
