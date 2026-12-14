@@ -6,6 +6,7 @@
 	import { ICONS } from '#lib/components/icons.ts';
 	import type { Column } from '#lib/components/table.ts';
 	import { age, kube, yamlHref, type Deployment } from '#lib/api/kube.ts';
+	import { editAppHref } from '#lib/kube-app.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { kubeNs } from '#lib/stores/kube-namespace.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
@@ -28,7 +29,7 @@
 		{ id: 'updated', header: 'Up-to-date', value: (d) => d.status?.updatedReplicas ?? 0, width: '100px', align: 'end' },
 		{ id: 'available', header: 'Available', value: (d) => d.status?.availableReplicas ?? 0, width: '90px', align: 'end' },
 		{ id: 'age', header: 'Age', value: (d) => d.metadata.creationTimestamp ?? '', format: (d) => age(d.metadata.creationTimestamp), width: '70px', align: 'end' },
-		{ id: 'actions', header: '', value: () => '', sortable: false, filterable: false, width: '60px' }
+		{ id: 'actions', header: '', value: () => '', sortable: false, filterable: false, width: '80px' }
 	];
 
 	function openScale(d: Deployment) {
@@ -51,12 +52,18 @@
 </script>
 
 <ResourceList bind:this={list} title="Deployments" load={() => api.deployments(ns)} {columns} key={(d) => d.metadata.uid} interval={5000}>
+	{#snippet actions()}
+		<a class="btn primary" href="/kubernetes/apps/new">Create application</a>
+	{/snippet}
 	{#snippet cell(d, column)}
 		{#if column.id === 'name'}
 			<a href={yamlHref('deployments', d.metadata)}>{d.metadata.name}</a>
 		{:else if column.id === 'ready'}
 			<Badge tone={ready(d) >= desired(d) ? (desired(d) === 0 ? 'muted' : 'ok') : 'warn'}>{ready(d)}/{desired(d)}</Badge>
 		{:else if column.id === 'actions'}
+			<a class="icon-btn" href={editAppHref('Deployment', d.metadata.namespace ?? 'default', d.metadata.name)} title="Edit" aria-label="Edit {d.metadata.name}"
+				><Icon path={ICONS.edit} size={15} /></a
+			>
 			<button class="icon-btn" type="button" title="Scale" aria-label="Scale {d.metadata.name}" onclick={() => openScale(d)}><Icon path={ICONS.scale} size={15} /></button>
 		{:else}
 			{column.format ? column.format(d) : String(column.value(d) ?? '')}

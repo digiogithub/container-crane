@@ -14,8 +14,8 @@
 		if (id != null && envs.selectedFamily === 'kubernetes') void kubeNs.load(id);
 	});
 
-	const clusterScoped = $derived(['/kubernetes/nodes', '/kubernetes/namespaces'].some((p) => page.url.pathname.startsWith(p)));
-	const detail = $derived(/^\/kubernetes\/(pods\/[^/]+\/[^/]+|nodes\/[^/]+|yaml|shell|helm\/[^/]+)/.test(page.url.pathname));
+	const clusterScoped = $derived(['/kubernetes/nodes', '/kubernetes/namespaces', '/kubernetes/cluster'].some((p) => page.url.pathname.startsWith(p)));
+	const detail = $derived(/^\/kubernetes\/(pods\/[^/]+\/[^/]+|nodes\/[^/]+|yaml|shell|helm\/[^/]+|apps\/|cluster)/.test(page.url.pathname));
 </script>
 
 <nav class="tabs" aria-label="Kubernetes">

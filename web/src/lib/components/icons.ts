@@ -12,5 +12,6 @@ export const ICONS = {
 	scale: 'M4 12h16M12 4v16',
 	pause: 'M8 5v14M16 5v14',
 	logout: 'M15 4h4v16h-4M10 8l-4 4 4 4M6 12h10',
-	bell: 'M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0'
+	bell: 'M6 16V11a6 6 0 1 1 12 0v5l2 2H4zM10 20a2 2 0 0 0 4 0',
+	edit: 'M4 20h4L19 9l-4-4L4 16zM13 7l4 4'
 } as const;

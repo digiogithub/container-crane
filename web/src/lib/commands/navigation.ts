@@ -47,11 +47,15 @@ export const kubeNav: NavItem[] = [
 	{ id: 'namespaces', label: 'Namespaces', href: '/kubernetes/namespaces', icon: DOT },
 	{ id: 'nodes', label: 'Nodes', href: '/kubernetes/nodes', icon: DOT },
 	{ id: 'kube-events', label: 'Events', href: '/kubernetes/events', icon: DOT },
-	{ id: 'helm', label: 'Helm', href: '/kubernetes/helm', icon: DOT }
+	{ id: 'helm', label: 'Helm', href: '/kubernetes/helm', icon: DOT },
+	{ id: 'kube-cluster', label: 'Cluster settings', href: '/kubernetes/cluster', icon: DOT }
 ];
 
 /** Kubernetes actions, offered in the command palette when a Kubernetes environment is selected. */
-export const kubeActions: NavItem[] = [{ id: 'helm-install', label: 'Install a Helm chart', href: '/kubernetes/helm/new', icon: DOT }];
+export const kubeActions: NavItem[] = [
+	{ id: 'helm-install', label: 'Install a Helm chart', href: '/kubernetes/helm/new', icon: DOT },
+	{ id: 'kube-app-new', label: 'Create a Kubernetes application', href: '/kubernetes/apps/new', icon: DOT }
+];
 
 export const templatesNav: NavItem[] = [
 	{ id: 'app-templates', label: 'App templates', href: '/templates/app', keys: 'g t', icon: DOT },

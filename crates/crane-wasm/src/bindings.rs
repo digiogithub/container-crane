@@ -105,6 +105,22 @@ pub fn json_to_yaml(json: &str) -> Result<String, JsError> {
     crate::yaml::json_to_yaml(json).map_err(|e| JsError::new(&e))
 }
 
+/// Parses multi-document YAML into a JSON array of the documents. Throws on invalid YAML.
+#[wasm_bindgen(js_name = yamlToJson)]
+pub fn yaml_to_json(text: &str) -> Result<String, JsError> {
+    crate::manifest::yaml_to_json(text).map_err(|e| JsError::new(&e))
+}
+
+/// Line diff of two Kubernetes objects given as JSON text (`null` for a missing side),
+/// after removing server-managed fields and masking Secret values. `context` lines are
+/// kept around changes; a negative value keeps every line. Returns
+/// `{rows:[{k,o,n,s}], added, removed, oldLines, newLines}` as JSON.
+#[wasm_bindgen(js_name = manifestDiff)]
+pub fn manifest_diff(left: &str, right: &str, context: i32) -> Result<String, JsError> {
+    let context = usize::try_from(context).ok();
+    crate::manifest::diff_objects_json(left, right, context).map_err(|e| JsError::new(&e))
+}
+
 /// Strips ANSI escape sequences.
 #[wasm_bindgen(js_name = stripAnsi)]
 pub fn strip_ansi(text: &str) -> String {

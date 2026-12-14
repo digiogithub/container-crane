@@ -18,6 +18,10 @@ data compatibility to replace an existing Portainer installation in place.
 >   credentials; node cordon/drain; snapshots; activity log.
 > - Import of an existing `portainer.db`/`.edb` on first start; HTTPS on 9443.
 > - Web UI (PWA) for all of the above; the kubectl shell is API-only for now.
+> - Kubernetes application form (Deployment/StatefulSet/DaemonSet with Service, Ingress,
+>   env, volumes, resources, probes) and YAML editing, both validated with a server dry run
+>   and previewed as a live-vs-new diff computed in a WebAssembly worker; cluster settings
+>   (allowed ingress classes, default storage class).
 > - Web kubectl shell (per-user pod and ServiceAccount) and import from a running
 >   instance through its API.
 >
