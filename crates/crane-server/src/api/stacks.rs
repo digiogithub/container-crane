@@ -672,6 +672,25 @@ async fn kube_delete(state: &AppState, auth: &Auth, s: &StackRecord, env: &Envir
     crane_kube::apply::delete(&client, &objects, &resolved).await.map_err(apply_err)
 }
 
+/// `DELETE /api/stacks/name/{name}?endpointId=`: removes the stack of that name on the
+/// environment.
+pub async fn delete_by_name(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(name): Path<String>,
+    Query(q): Query<EndpointQuery>,
+) -> ApiResult<StatusCode> {
+    let env = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
+    let s = state
+        .store()
+        .stacks()
+        .await?
+        .into_iter()
+        .find(|s| s.environment_id == env && s.name == name)
+        .ok_or_else(|| ApiError::not_found("No stack of that name on this environment"))?;
+    delete(State(state), auth, Path(s.id)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -855,3 +855,42 @@ mod filter_tests {
         assert!(any.keeps(&e(1, 1, "x", vec![3])));
     }
 }
+
+/// `GET /api/roles`: the built-in roles (`Authorizations` lists our permission names).
+pub async fn roles(_auth: Auth) -> Json<Vec<serde_json::Value>> {
+    use crane_core::rbac::BuiltinRole;
+    Json(
+        BuiltinRole::ALL
+            .iter()
+            .map(|r| {
+                let auths: serde_json::Map<String, serde_json::Value> =
+                    r.permissions().iter().map(|p| (p.as_str().to_owned(), true.into())).collect();
+                serde_json::json!({"Id": r.id(), "Name": r.name(), "Description": r.description(),
+                    "Authorizations": auths, "Priority": r.priority()})
+            })
+            .collect(),
+    )
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+struct BatchDelete {
+    endpoints: Vec<BatchItem>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+struct BatchItem {
+    id: i64,
+}
+
+/// `POST /api/endpoints/delete` and `DELETE /api/endpoints` with
+/// `{"endpoints": [{"id": n}]}` (admin). Stops at the first failure.
+pub async fn delete_batch(State(state): State<AppState>, auth: Auth, body: axum::body::Bytes) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    let p: BatchDelete = super::error::parse_body(&body)?;
+    for item in p.endpoints {
+        delete(State(state.clone()), auth.clone(), Path(item.id)).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}

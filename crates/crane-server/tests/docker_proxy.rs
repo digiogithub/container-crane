@@ -1367,3 +1367,45 @@ async fn mcp_tools_act_as_the_caller() {
     let (_, log) = call(&t.router, Method::GET, "/api/crane/activity", &t.admin, None).await;
     assert!(log.as_array().unwrap().iter().any(|e| e["action"] == "POST (mcp)"), "{log}");
 }
+
+#[tokio::test]
+async fn roles_batch_delete_and_stack_by_name() {
+    let t = setup().await;
+    let (s, roles) = call(&t.router, Method::GET, "/api/roles", &t.admin, None).await;
+    assert_eq!(s, StatusCode::OK);
+    let std = roles.as_array().unwrap().iter().find(|r| r["Name"] == "Standard user").unwrap();
+    assert_eq!(std["Id"], 3);
+    assert_eq!(std["Authorizations"]["stack.deploy"], true, "{std}");
+
+    let mut ids = vec![];
+    for n in ["a", "b", "c"] {
+        let (_, e) = call(
+            &t.router,
+            Method::POST,
+            "/api/crane/environments",
+            &t.admin,
+            Some(json!({"name": n, "kind": "docker", "url": t.url})),
+        )
+        .await;
+        ids.push(e["id"].as_i64().unwrap());
+    }
+    let (s, _) = call(
+        &t.router,
+        Method::POST,
+        "/api/endpoints/delete",
+        &t.admin,
+        Some(json!({"endpoints": [{"id": ids[0]}, {"id": ids[1], "deleteCluster": false}]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) =
+        call(&t.router, Method::DELETE, "/api/endpoints", &t.admin, Some(json!({"Endpoints": [{"Id": ids[2]}]}))).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, list) = call(&t.router, Method::GET, "/api/endpoints", &t.admin, None).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(0), "{list}");
+
+    let (s, _) = call(&t.router, Method::DELETE, "/api/stacks/name/web", &t.admin, None).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST, "endpointId is required");
+    let (s, _) = call(&t.router, Method::DELETE, "/api/stacks/name/web?endpointId=1", &t.admin, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+}

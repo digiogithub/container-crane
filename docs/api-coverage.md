@@ -76,6 +76,9 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT/DELETE | `/api/webhooks/{id}` | ✅ | PUT changes `RegistryID` | `docker_proxy.rs::service_webhooks_and_force_update` |
 | POST | `/api/webhooks/{token}?tag=` | ✅ | unauthenticated; force update with image pull (optionally a new tag) | `docker_proxy.rs::service_webhooks_and_force_update` |
 | PUT | `/api/endpoints/{id}/forceupdateservice` | ✅ | `{serviceID, pullImage}` | `docker_proxy.rs::service_webhooks_and_force_update` |
+| GET | `/api/roles` | ✅ | built-in roles; `Authorizations` uses our permission names | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |
+| POST / DELETE | `/api/endpoints/delete`, `/api/endpoints` | ✅ | batch `{"endpoints":[{"id"}]}`, admin | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |
+| DELETE | `/api/stacks/name/{name}?endpointId=` | ✅ | | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |
 | GET | `/api/docker/{id}/dashboard` | ✅ | container/image/volume/network/service/stack counts, ownership-filtered | `docker_proxy.rs::docker_dashboard_and_recreate` |
 | POST | `/api/docker/{id}/containers/{containerId}/recreate` | ✅ | `PullImage`; same config and networks, old container restored on failure, ownership follows | `docker_proxy.rs::docker_dashboard_and_recreate` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; resource ownership for Standard users (lists filtered, per-resource checks, creations owned; ADR 0007); no hijacked attach | `docker_proxy.rs::*` |

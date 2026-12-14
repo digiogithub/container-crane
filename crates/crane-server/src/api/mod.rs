@@ -73,7 +73,10 @@ fn api_router(state: AppState) -> Router {
         .route("/api/users/{id}", get(users::get).put(users::update).delete(users::delete))
         .route("/api/users/{id}/passwd", put(users::passwd))
         .route("/api/users/me", get(users::me))
-        .route("/api/endpoints", get(environments::compat_list).post(environments::compat_create))
+        .route(
+            "/api/endpoints",
+            get(environments::compat_list).post(environments::compat_create).delete(environments::delete_batch),
+        )
         .route("/api/endpoints/snapshot", post(environments::compat_snapshot_all))
         .route(
             "/api/endpoints/{id}",
@@ -132,6 +135,9 @@ fn api_router(state: AppState) -> Router {
         .route("/api/stacks/webhooks/{webhook}", post(stacks::webhook))
         .route("/api/stacks/{id}", get(stacks::get).put(stacks::update).delete(stacks::delete))
         .route("/api/stacks/{id}/file", get(stacks::file))
+        .route("/api/stacks/name/{name}", delete(stacks::delete_by_name))
+        .route("/api/roles", get(environments::roles))
+        .route("/api/endpoints/delete", post(environments::delete_batch))
         .route("/api/stacks/{id}/start", post(stacks::start))
         .route("/api/stacks/{id}/stop", post(stacks::stop))
         .route("/api/websocket/exec", get(ws::exec))

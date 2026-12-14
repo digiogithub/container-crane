@@ -98,6 +98,41 @@ impl BuiltinRole {
         .find(|r| r.id() == id)
     }
 
+    pub const ALL: [BuiltinRole; 5] = [
+        BuiltinRole::EnvironmentAdministrator,
+        BuiltinRole::Operator,
+        BuiltinRole::Helpdesk,
+        BuiltinRole::StandardUser,
+        BuiltinRole::ReadOnlyUser,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            BuiltinRole::EnvironmentAdministrator => "Environment administrator",
+            BuiltinRole::Helpdesk => "Helpdesk",
+            BuiltinRole::StandardUser => "Standard user",
+            BuiltinRole::ReadOnlyUser => "Read-only user",
+            BuiltinRole::Operator => "Operator",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            BuiltinRole::EnvironmentAdministrator => "Full control of the environment and its resources",
+            BuiltinRole::Helpdesk => "Read-only access to resources, including secrets and logs",
+            BuiltinRole::StandardUser => "Manages the resources they own or that are shared with them",
+            BuiltinRole::ReadOnlyUser => "Read-only access to resources they own or that are shared with them",
+            BuiltinRole::Operator => {
+                "Operates existing resources (start, stop, exec, logs) without creating or deleting"
+            }
+        }
+    }
+
+    /// Order of precedence when a user holds several roles (1 = strongest).
+    pub fn priority(self) -> i64 {
+        Self::ALL.iter().position(|r| *r == self).map(|i| i as i64 + 1).unwrap_or(99)
+    }
+
     /// Whether resource ownership restricts what a holder of this role sees.
     pub fn ownership_applies(self) -> bool {
         matches!(self, BuiltinRole::StandardUser)
