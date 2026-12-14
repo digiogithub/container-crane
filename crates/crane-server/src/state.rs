@@ -67,6 +67,7 @@ struct Inner {
     busy_stacks: Mutex<HashSet<i64>>,
     instance_id: String,
     agent: AgentSigner,
+    tunnels: crate::tunnel::Tunnels,
     started: Instant,
     /// Set when the process should exit to be restarted (a staged restore).
     restart: tokio::sync::watch::Sender<bool>,
@@ -89,6 +90,10 @@ impl AppState {
     pub async fn from_parts(config: Config, store: Store, secrets: SecretBox) -> anyhow::Result<Self> {
         let instance_id = instance_id(&store).await?;
         let agent = agent_signer(&store, &secrets).await?;
+        let tunnels = crate::tunnel::Tunnels::new(
+            tunnel_host_key(&store, &secrets).await?,
+            Duration::from_secs(config.edge_tunnel_idle.max(1)),
+        );
         let jwt = JwtKeys::new(&jwt_key(&store, &secrets).await?, config.session_timeout)?;
         bootstrap_admin(&config, &store).await?;
         let setup_token = if config.no_setup_token || store.count_admins().await? > 0 {
@@ -122,6 +127,7 @@ impl AppState {
                 busy_stacks: Mutex::new(HashSet::new()),
                 instance_id,
                 agent,
+                tunnels,
                 started: Instant::now(),
                 restart: tokio::sync::watch::channel(false).0,
                 templates_cache: tokio::sync::Mutex::new(None),
@@ -283,9 +289,14 @@ impl AppState {
     /// Pooled HTTP client for a Docker environment (re-created when its URL or TLS
     /// settings change).
     pub async fn engine(&self, env: &Environment) -> anyhow::Result<(EngineClient<axum::body::Body>, EngineAddr)> {
-        let addr = EngineAddr::parse(&env.url)?;
         let mut config = self.store().environment_config(env.id).await?;
-        let key = format!("{}|{}", env.url, config);
+        let addr = if env.kind.is_edge() {
+            let port = self.inner.tunnels.local_port(env.id, self.edge_wait(&config)).await?;
+            EngineAddr::Tcp { host: "127.0.0.1".into(), port }
+        } else {
+            EngineAddr::parse(&env.url)?
+        };
+        let key = format!("{}|{:?}|{}", env.url, addr, config);
         if let Some((k, c)) = self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).get(&env.id)
             && *k == key
         {
@@ -293,6 +304,8 @@ impl AppState {
         }
         let c = if env.kind == EnvironmentKind::DockerAgent {
             self.agent_engine(env, &addr, &mut config).await?
+        } else if env.kind == EnvironmentKind::DockerEdgeAgent {
+            self.edge_engine(&addr)?
         } else {
             let tls = match (&addr, self.engine_tls(env).await?) {
                 (EngineAddr::Tcp { host, .. }, Some(m)) => Some(EngineTls::new(&m, host)?),
@@ -300,7 +313,7 @@ impl AppState {
             };
             crane_docker::engine::client(&addr, tls)
         };
-        let key = format!("{}|{}", env.url, config);
+        let key = format!("{}|{:?}|{}", env.url, addr, config);
         self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).insert(env.id, (key, c.clone()));
         Ok((c, addr))
     }
@@ -332,25 +345,58 @@ impl AppState {
                 p
             }
         };
-        let headers = self
-            .inner
+        let headers = self.agent_headers()?;
+        Ok(crane_docker::engine::client(addr, Some(EngineTls::pinned(&pin, host)?)).with_headers(headers))
+    }
+
+    /// Signed client to an edge agent: plain HTTP to the loopback end of its tunnel (the
+    /// tunnel itself is encrypted and pinned by the agent).
+    fn edge_engine<B>(&self, addr: &EngineAddr) -> anyhow::Result<EngineClient<B>>
+    where
+        B: hyper::body::Body + Send + 'static + Unpin,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        Ok(crane_docker::engine::client(addr, None).with_headers(self.agent_headers()?))
+    }
+
+    fn agent_headers(&self) -> anyhow::Result<Vec<(axum::http::HeaderName, axum::http::HeaderValue)>> {
+        self.inner
             .agent
             .headers(self.config().agent_secret.as_deref())?
             .into_iter()
             .map(|(k, v)| {
                 Ok((axum::http::HeaderName::from_bytes(k.as_bytes())?, axum::http::HeaderValue::try_from(v)?))
             })
-            .collect::<anyhow::Result<Vec<_>>>()?;
-        Ok(crane_docker::engine::client(addr, Some(EngineTls::pinned(&pin, host)?)).with_headers(headers))
+            .collect()
+    }
+
+    /// How long a request waits for an edge tunnel to open: a few poll intervals.
+    fn edge_wait(&self, config: &serde_json::Value) -> Duration {
+        let checkin = config["edge_checkin_interval"].as_u64().unwrap_or(self.config().edge_checkin_interval);
+        Duration::from_secs((checkin * 3 + 20).min(120))
+    }
+
+    /// Edge tunnels (ADR 0010).
+    pub fn tunnels(&self) -> &crate::tunnel::Tunnels {
+        &self.inner.tunnels
     }
 
     /// Kubernetes client that reaches the API server through a standard agent: requests
     /// go to `<agent>/kubernetes/...`, signed and over the pinned TLS connection; the
     /// agent authenticates to the API server with its own service account.
     async fn agent_kube_client(&self, env: &Environment) -> anyhow::Result<kube::Client> {
-        let addr = EngineAddr::parse(&agent_url(&env.url))?;
         let mut config = self.store().environment_config(env.id).await?;
-        let engine: EngineClient<kube::client::Body> = self.agent_engine(env, &addr, &mut config).await?;
+        let (addr, engine): (EngineAddr, EngineClient<kube::client::Body>) = if env.kind.is_edge() {
+            let port = self.inner.tunnels.local_port(env.id, self.edge_wait(&config)).await?;
+            let addr = EngineAddr::Tcp { host: "127.0.0.1".into(), port };
+            let engine = self.edge_engine(&addr)?;
+            (addr, engine)
+        } else {
+            let addr = EngineAddr::parse(&agent_url(&env.url))?;
+            let engine = self.agent_engine(env, &addr, &mut config).await?;
+            (addr, engine)
+        };
         let base: axum::http::Uri = format!("{}{}", addr.base(), crane_docker::agent::KUBERNETES_PREFIX).parse()?;
         let service = tower::ServiceBuilder::new()
             .layer(kube::client::middleware::BaseUriLayer::new(base))
@@ -371,7 +417,7 @@ impl AppState {
         if let Some(c) = map.get(&env.id) {
             return Ok(c.clone());
         }
-        let client = if env.kind == EnvironmentKind::KubernetesAgent {
+        let client = if matches!(env.kind, EnvironmentKind::KubernetesAgent | EnvironmentKind::KubernetesEdgeAgent) {
             self.agent_kube_client(env).await?
         } else {
             crane_kube::cluster::client(self.kube_config(env).await?)?
@@ -390,7 +436,7 @@ impl AppState {
                 let yaml = String::from_utf8(self.secrets().decrypt(&self.store().secret(sid).await?)?)?;
                 crane_kube::cluster::kubeconfig_config(&yaml).await?
             }
-            EnvironmentKind::KubernetesAgent => {
+            EnvironmentKind::KubernetesAgent | EnvironmentKind::KubernetesEdgeAgent => {
                 anyhow::bail!("Kubernetes agent environments have no direct API access (Helm needs one)")
             }
             _ => anyhow::bail!("not a Kubernetes environment reachable directly"),
@@ -562,6 +608,24 @@ async fn agent_signer(store: &Store, secrets: &SecretBox) -> anyhow::Result<Agen
 }
 
 pub(crate) const AGENT_KEY_SETTING: &str = "agent_key_secret";
+const TUNNEL_KEY_SETTING: &str = "tunnel_host_key_secret";
+
+/// Host key of the edge tunnel server: generated once, stored encrypted (its
+/// fingerprint is part of every edge key, so it must not change).
+async fn tunnel_host_key(store: &Store, secrets: &SecretBox) -> anyhow::Result<crate::tunnel::ssh::HostKey> {
+    if let Some(sid) = store.setting::<i64>(TUNNEL_KEY_SETTING).await? {
+        let seed: [u8; 32] = secrets
+            .decrypt(&store.secret(sid).await?)?
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("invalid tunnel host key"))?;
+        return Ok(crate::tunnel::ssh::HostKey::from_seed(seed));
+    }
+    let mut seed = [0u8; 32];
+    getrandom::fill(&mut seed).map_err(|e| anyhow::anyhow!("no randomness: {e}"))?;
+    let sid = store.put_secret("tunnel_host_key", &secrets.encrypt(&seed)?).await?;
+    store.set_setting(TUNNEL_KEY_SETTING, &sid).await?;
+    Ok(crate::tunnel::ssh::HostKey::from_seed(seed))
+}
 
 /// Stores (replacing any previous one) the agent private key PEM.
 pub(crate) async fn store_agent_key(store: &Store, secrets: &SecretBox, pem: &str) -> anyhow::Result<()> {

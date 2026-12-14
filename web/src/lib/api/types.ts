@@ -3,17 +3,17 @@
 
 /** `GET /api/status` (compatible API, PascalCase). */
 export interface Status {
-	Version: string;
-	InstanceID: string;
+  Version: string;
+  InstanceID: string;
 }
 
 /** `GET /api/crane/system/info` (native API). */
 export interface SystemInfo {
-	name: string;
-	version: string;
-	compat_version: string;
-	instance_id: string;
-	uptime_secs: number;
+  name: string;
+  version: string;
+  compat_version: string;
+  instance_id: string;
+  uptime_secs: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -23,146 +23,178 @@ export interface SystemInfo {
 export type UserRole = 1 | 2;
 
 export interface User {
-	Id: number;
-	Username: string;
-	Role: UserRole;
+  Id: number;
+  Username: string;
+  Role: UserRole;
 }
 
 export interface AuthProvider {
-	id: 'github' | 'google' | 'oidc' | string;
-	/** Display name (generic OpenID Connect provider). */
-	name?: string | null;
-	login_url: string;
+  id: "github" | "google" | "oidc" | string;
+  /** Display name (generic OpenID Connect provider). */
+  name?: string | null;
+  login_url: string;
 }
 
 export interface ApiKey {
-	id: number;
-	description: string;
-	prefix: string;
-	dateCreated: number;
-	lastUsed: number;
+  id: number;
+  description: string;
+  prefix: string;
+  dateCreated: number;
+  lastUsed: number;
 }
 
 export interface ApiKeyCreated {
-	rawAPIKey: string;
-	apiKey: ApiKey;
+  rawAPIKey: string;
+  apiKey: ApiKey;
 }
 
-export type SsoProvider = 'github' | 'google' | 'oidc';
+export type SsoProvider = "github" | "google" | "oidc";
 
 export interface SsoIdentity {
-	id: number;
-	email: string;
-	provider: SsoProvider | null;
-	user_id: number;
-	pinned: boolean;
+  id: number;
+  email: string;
+  provider: SsoProvider | null;
+  user_id: number;
+  pinned: boolean;
 }
 
 /** Domain or GitHub organisation rule: a matching sign-in creates a pending request. */
 export interface SsoDomainRule {
-	id: number;
-	provider: SsoProvider;
-	domain?: string | null;
-	/** GitHub only. */
-	org?: string | null;
-	team_id?: number | null;
-	enabled: boolean;
+  id: number;
+  provider: SsoProvider;
+  domain?: string | null;
+  /** GitHub only. */
+  org?: string | null;
+  team_id?: number | null;
+  enabled: boolean;
 }
 
 /** A sign-in that matched a rule and waits for an administrator (times are Unix seconds). */
 export interface SsoPendingRequest {
-	id: number;
-	email: string;
-	provider: SsoProvider;
-	rule_id: number;
-	requested_at: number;
-	last_seen: number;
+  id: number;
+  email: string;
+  provider: SsoProvider;
+  rule_id: number;
+  requested_at: number;
+  last_seen: number;
 }
 
 export interface SsoApproval {
-	user_id: number;
-	username: string;
+  user_id: number;
+  username: string;
 }
 
-export type BindingRole = 'environment_administrator' | 'operator' | 'helpdesk' | 'standard_user' | 'read_only_user';
+export type BindingRole =
+  | "environment_administrator"
+  | "operator"
+  | "helpdesk"
+  | "standard_user"
+  | "read_only_user";
 
 export interface RoleBinding {
-	id?: number;
-	subject: { kind: 'user' | 'team'; id: number };
-	scope: { kind: 'environment' | 'environment_group'; id: number };
-	role: BindingRole;
+  id?: number;
+  subject: { kind: "user" | "team"; id: number };
+  scope: { kind: "environment" | "environment_group"; id: number };
+  role: BindingRole;
 }
 
 // ---------------------------------------------------------------------------
 // Environments.
 
-export type EnvironmentKind = 'docker' | 'docker_agent' | 'kubernetes_local' | 'kubernetes_kubeconfig' | (string & {});
+export type EnvironmentKind =
+  | "docker"
+  | "docker_agent"
+  | "docker_edge_agent"
+  | "kubernetes_local"
+  | "kubernetes_kubeconfig"
+  | "kubernetes_edge_agent"
+  | (string & {});
+
+/** Edge state of an edge environment (native API, read-only). */
+export interface EdgeView {
+  edge_key: string;
+  /** Associated agent; null until its first poll. */
+  edge_id: string | null;
+  checkin_interval: number;
+  /** Unix time of the last poll. */
+  last_check_in: number | null;
+  heartbeat: boolean;
+  tunnel: "IDLE" | "REQUIRED" | "ACTIVE";
+  agent_version: string | null;
+  server_url: string;
+  tunnel_addr: string;
+}
 
 /** `GET /api/crane/environments` (native). */
 export interface Environment {
-	id: number;
-	name: string;
-	kind: EnvironmentKind;
-	url: string;
-	public_url?: string | null;
-	group_id?: number | null;
-	tag_ids: number[];
-	tls_enabled?: boolean;
+  id: number;
+  name: string;
+  kind: EnvironmentKind;
+  url: string;
+  public_url?: string | null;
+  group_id?: number | null;
+  tag_ids: number[];
+  tls_enabled?: boolean;
+  edge?: EdgeView;
 }
 
 /** PEM material for a Docker API over TLS (`tcp://` URLs). */
 export interface DockerTls {
-	ca_pem?: string | null;
-	cert_pem?: string | null;
-	key_pem?: string | null;
-	skip_verify: boolean;
+  ca_pem?: string | null;
+  cert_pem?: string | null;
+  key_pem?: string | null;
+  skip_verify: boolean;
 }
 
 export interface EnvironmentCreate {
-	name: string;
-	kind: EnvironmentKind;
-	url: string;
-	kubeconfig?: string;
-	tls?: DockerTls;
+  name: string;
+  kind: EnvironmentKind;
+  url: string;
+  kubeconfig?: string;
+  tls?: DockerTls;
+  /** Edge: `host:port` agents open their tunnel to (default: URL host, tunnel port). */
+  tunnel_addr?: string;
+  /** Edge: seconds between polls. */
+  checkin_interval?: number;
 }
 
 /** `PUT /api/endpoints/{id}` (compatible). */
 export interface EndpointUpdate {
-	Name?: string;
-	URL?: string;
-	PublicURL?: string;
-	GroupID?: number;
-	TagIDs?: number[];
+  Name?: string;
+  URL?: string;
+  PublicURL?: string;
+  GroupID?: number;
+  TagIDs?: number[];
 }
 
 export interface EndpointSnapshot {
-	DockerVersion?: string;
-	RunningContainerCount?: number;
-	StoppedContainerCount?: number;
-	HealthyContainerCount?: number;
-	UnhealthyContainerCount?: number;
-	ImageCount?: number;
-	VolumeCount?: number;
-	TotalCPU?: number;
-	TotalMemory?: number;
-	KubernetesVersion?: string;
-	NodeCount?: number;
-	Time?: number;
+  DockerVersion?: string;
+  RunningContainerCount?: number;
+  StoppedContainerCount?: number;
+  HealthyContainerCount?: number;
+  UnhealthyContainerCount?: number;
+  ImageCount?: number;
+  VolumeCount?: number;
+  TotalCPU?: number;
+  TotalMemory?: number;
+  KubernetesVersion?: string;
+  NodeCount?: number;
+  Time?: number;
 }
 
 /** `GET /api/endpoints` (compatible): status and snapshots. */
 export interface Endpoint {
-	Id: number;
-	Name: string;
-	Type: number;
-	URL: string;
-	PublicURL?: string;
-	GroupId?: number;
-	TagIds?: number[];
-	/** 1 up, 2 down. */
-	Status: number;
-	Snapshots?: EndpointSnapshot[] | null;
-	Kubernetes?: { Snapshots?: EndpointSnapshot[] | null } | null;
+  Id: number;
+  Name: string;
+  Type: number;
+  URL: string;
+  PublicURL?: string;
+  GroupId?: number;
+  TagIds?: number[];
+  /** 1 up, 2 down. */
+  Status: number;
+  Snapshots?: EndpointSnapshot[] | null;
+  Kubernetes?: { Snapshots?: EndpointSnapshot[] | null } | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -174,92 +206,92 @@ export type StackType = 1 | 2 | 3;
 export type StackStatus = 1 | 2 | 3 | 4;
 
 export interface StackEnvVar {
-	name: string;
-	value: string;
+  name: string;
+  value: string;
 }
 
 /** Git settings of a stack deployed from a repository (the password is never returned). */
 export interface StackGitConfig {
-	URL: string;
-	ReferenceName: string;
-	ConfigFilePath: string;
-	/** Commit currently deployed. */
-	ConfigHash: string;
-	TLSSkipVerify: boolean;
-	Authentication: { Username: string; Password: string } | null;
+  URL: string;
+  ReferenceName: string;
+  ConfigFilePath: string;
+  /** Commit currently deployed. */
+  ConfigHash: string;
+  TLSSkipVerify: boolean;
+  Authentication: { Username: string; Password: string } | null;
 }
 
 export interface StackAutoUpdate {
-	/** e.g. `5m`, `1h`; empty when polling is off. */
-	Interval: string;
-	/** Webhook UUID; empty when off. */
-	Webhook: string;
-	ForcePullImage: boolean;
-	ForceUpdate: boolean;
+  /** e.g. `5m`, `1h`; empty when polling is off. */
+  Interval: string;
+  /** Webhook UUID; empty when off. */
+  Webhook: string;
+  ForcePullImage: boolean;
+  ForceUpdate: boolean;
 }
 
 export interface Stack {
-	Id: number;
-	Name: string;
-	Type: StackType;
-	EndpointId: number;
-	Status: StackStatus;
-	Env: StackEnvVar[] | null;
-	Namespace?: string;
-	/** Swarm cluster ID (Swarm stacks). */
-	SwarmId?: string;
-	EntryPoint?: string;
-	CreationDate: number;
-	CreatedBy: string;
-	UpdateDate: number;
-	UpdatedBy: string;
-	GitConfig?: StackGitConfig | null;
-	AutoUpdate?: StackAutoUpdate | null;
-	Webhook?: string;
-	ResourceControl?: ResourceControl | null;
+  Id: number;
+  Name: string;
+  Type: StackType;
+  EndpointId: number;
+  Status: StackStatus;
+  Env: StackEnvVar[] | null;
+  Namespace?: string;
+  /** Swarm cluster ID (Swarm stacks). */
+  SwarmId?: string;
+  EntryPoint?: string;
+  CreationDate: number;
+  CreatedBy: string;
+  UpdateDate: number;
+  UpdatedBy: string;
+  GitConfig?: StackGitConfig | null;
+  AutoUpdate?: StackAutoUpdate | null;
+  Webhook?: string;
+  ResourceControl?: ResourceControl | null;
 }
 
 /** `AutoUpdate` of the repository payloads. */
 export interface AutoUpdatePayload {
-	Interval: string;
-	Webhook: string;
-	ForcePullImage: boolean;
+  Interval: string;
+  Webhook: string;
+  ForcePullImage: boolean;
 }
 
 /** `POST /api/stacks/create/{standalone,kubernetes}/repository` body. */
 export interface StackCreateRepository {
-	/** Compose stacks. */
-	Name?: string;
-	/** Kubernetes stacks. */
-	StackName?: string;
-	Namespace?: string;
-	RepositoryURL: string;
-	RepositoryReferenceName: string;
-	/** Compose stacks. */
-	ComposeFile?: string;
-	/** Kubernetes stacks. */
-	ManifestFile?: string;
-	RepositoryAuthentication: boolean;
-	RepositoryUsername?: string;
-	RepositoryPassword?: string;
-	Env?: StackEnvVar[];
-	AutoUpdate?: AutoUpdatePayload | null;
-	TLSSkipVerify: boolean;
-	/** Swarm stacks: the cluster ID from `GET /info`. */
-	SwarmID?: string;
+  /** Compose stacks. */
+  Name?: string;
+  /** Kubernetes stacks. */
+  StackName?: string;
+  Namespace?: string;
+  RepositoryURL: string;
+  RepositoryReferenceName: string;
+  /** Compose stacks. */
+  ComposeFile?: string;
+  /** Kubernetes stacks. */
+  ManifestFile?: string;
+  RepositoryAuthentication: boolean;
+  RepositoryUsername?: string;
+  RepositoryPassword?: string;
+  Env?: StackEnvVar[];
+  AutoUpdate?: AutoUpdatePayload | null;
+  TLSSkipVerify: boolean;
+  /** Swarm stacks: the cluster ID from `GET /info`. */
+  SwarmID?: string;
 }
 
 /** `POST /api/stacks/{id}/git` and `PUT /api/stacks/{id}/git/redeploy` body (absent = keep). */
 export interface StackGitUpdate {
-	RepositoryReferenceName?: string;
-	RepositoryAuthentication?: boolean;
-	RepositoryUsername?: string;
-	RepositoryPassword?: string;
-	Env?: StackEnvVar[];
-	AutoUpdate?: AutoUpdatePayload;
-	TLSSkipVerify?: boolean;
-	Prune?: boolean;
-	PullImage?: boolean;
+  RepositoryReferenceName?: string;
+  RepositoryAuthentication?: boolean;
+  RepositoryUsername?: string;
+  RepositoryPassword?: string;
+  Env?: StackEnvVar[];
+  AutoUpdate?: AutoUpdatePayload;
+  TLSSkipVerify?: boolean;
+  Prune?: boolean;
+  PullImage?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -269,90 +301,90 @@ export interface StackGitUpdate {
 export type RegistryType = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 export interface Registry {
-	Id: number;
-	Type: RegistryType;
-	Name: string;
-	URL: string;
-	BaseURL: string;
-	Authentication: boolean;
-	Username: string;
+  Id: number;
+  Type: RegistryType;
+  Name: string;
+  URL: string;
+  BaseURL: string;
+  Authentication: boolean;
+  Username: string;
 }
 
 /** `POST /api/registries` / `PUT /api/registries/{id}` body (update: absent keeps, empty password keeps). */
 export interface RegistryPayload {
-	Name: string;
-	Type: RegistryType;
-	URL: string;
-	Authentication: boolean;
-	Username?: string;
-	Password?: string;
+  Name: string;
+  Type: RegistryType;
+  URL: string;
+  Authentication: boolean;
+  Username?: string;
+  Password?: string;
 }
 
 // ---------------------------------------------------------------------------
 // Teams, groups, tags (compatible API).
 
 export interface Team {
-	Id: number;
-	Name: string;
+  Id: number;
+  Name: string;
 }
 
 /** Role 1 leader, 2 member. */
 export interface TeamMembership {
-	Id: number;
-	UserID: number;
-	TeamID: number;
-	Role: 1 | 2;
+  Id: number;
+  UserID: number;
+  TeamID: number;
+  Role: 1 | 2;
 }
 
 export interface EndpointGroup {
-	Id: number;
-	Name: string;
-	Description: string;
-	TagIds: number[];
+  Id: number;
+  Name: string;
+  Description: string;
+  TagIds: number[];
 }
 
 export interface Tag {
-	ID: number;
-	Name: string;
-	Endpoints: Record<string, boolean>;
+  ID: number;
+  Name: string;
+  Endpoints: Record<string, boolean>;
 }
 
 // ---------------------------------------------------------------------------
 // Native extras.
 
 export interface ActivityEntry {
-	id: number;
-	/** Unix seconds. */
-	ts: number;
-	user_id?: number | null;
-	username: string;
-	action: string;
-	target: string;
-	environment_id: number | null;
-	result: string;
+  id: number;
+  /** Unix seconds. */
+  ts: number;
+  user_id?: number | null;
+  username: string;
+  action: string;
+  target: string;
+  environment_id: number | null;
+  result: string;
 }
 
 /** A sign-in attempt (`GET /api/crane/auth-log`). */
 export interface AuthLogEntry {
-	id: number;
-	/** Unix seconds. */
-	ts: number;
-	username: string;
-	origin: string;
-	method: string;
-	result: 'success' | 'failure' | string;
-	reason: string;
+  id: number;
+  /** Unix seconds. */
+  ts: number;
+  username: string;
+  origin: string;
+  method: string;
+  result: "success" | "failure" | string;
+  reason: string;
 }
 
 export interface NamespaceAccess {
-	users: number[];
-	teams: number[];
+  users: number[];
+  teams: number[];
 }
 
 export interface DrainReport {
-	evicted: string[];
-	skipped: string[];
-	failed: string[];
+  evicted: string[];
+  skipped: string[];
+  failed: string[];
 }
 
 // ---------------------------------------------------------------------------
@@ -362,110 +394,113 @@ export interface DrainReport {
 export type ResourceControlType = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
 
 export interface ResourceControl {
-	Id: number;
-	ResourceId: string;
-	SubResourceIds?: string[];
-	Type: ResourceControlType;
-	UserAccesses: { UserId: number; AccessLevel?: number }[];
-	TeamAccesses: { TeamId: number; AccessLevel?: number }[];
-	Public: boolean;
-	AdministratorsOnly: boolean;
-	System?: boolean;
+  Id: number;
+  ResourceId: string;
+  SubResourceIds?: string[];
+  Type: ResourceControlType;
+  UserAccesses: { UserId: number; AccessLevel?: number }[];
+  TeamAccesses: { TeamId: number; AccessLevel?: number }[];
+  Public: boolean;
+  AdministratorsOnly: boolean;
+  System?: boolean;
 }
 
 /** `PUT /api/resource_controls/{id}` body. */
 export interface ResourceControlUpdate {
-	Public: boolean;
-	AdministratorsOnly: boolean;
-	Users: number[];
-	Teams: number[];
+  Public: boolean;
+  AdministratorsOnly: boolean;
+  Users: number[];
+  Teams: number[];
 }
 
 /** `POST /api/resource_controls` body (administrators). */
 export interface ResourceControlCreate extends ResourceControlUpdate {
-	ResourceID: string;
-	Type: ResourceControlType;
+  ResourceID: string;
+  Type: ResourceControlType;
 }
 
 // ---------------------------------------------------------------------------
 // Instance settings (compatible, administrators).
 
 export interface InstanceSettings {
-	LogoURL: string;
-	SnapshotInterval: string;
-	UserSessionTimeout: string;
-	TemplatesURL: string;
-	HelmRepositoryURL: string;
-	/** Serve the MCP endpoint `/mcp` for AI agents. */
-	McpEnabled: boolean;
-	/** Offer MCP tools that change things (start/stop, scale, redeploy…); read-only otherwise. */
-	McpWriteTools: boolean;
-	/** 1 internal, 2 LDAP. */
-	AuthenticationMethod?: number;
-	LDAPSettings?: LdapSettings;
-	[key: string]: unknown;
+  LogoURL: string;
+  SnapshotInterval: string;
+  UserSessionTimeout: string;
+  TemplatesURL: string;
+  HelmRepositoryURL: string;
+  /** Serve the MCP endpoint `/mcp` for AI agents. */
+  McpEnabled: boolean;
+  /** Offer MCP tools that change things (start/stop, scale, redeploy…); read-only otherwise. */
+  McpWriteTools: boolean;
+  /** 1 internal, 2 LDAP. */
+  AuthenticationMethod?: number;
+  LDAPSettings?: LdapSettings;
+  [key: string]: unknown;
 }
 
 /** Subject of an MCP management-tools grant; role 1 = administrators, 2 = standard users. */
-export type McpGrantKind = 'user' | 'team' | 'role';
+export type McpGrantKind = "user" | "team" | "role";
 
 export interface McpWriteGrants {
-	/** Global upper bound (McpWriteTools). */
-	global: boolean;
-	roles: number[];
-	teams: number[];
-	users: number[];
+  /** Global upper bound (McpWriteTools). */
+  global: boolean;
+  roles: number[];
+  teams: number[];
+  users: number[];
 }
 
 export interface McpWriteAccess {
-	user_id: number;
-	allowed: boolean;
-	global: boolean;
-	/** Grants that apply: 'user', 'role:1', 'team:3'. */
-	sources: string[];
+  user_id: number;
+  allowed: boolean;
+  global: boolean;
+  /** Grants that apply: 'user', 'role:1', 'team:3'. */
+  sources: string[];
 }
 
 export interface LdapSearchSettings {
-	BaseDN: string;
-	Filter: string;
-	UserNameAttribute: string;
+  BaseDN: string;
+  Filter: string;
+  UserNameAttribute: string;
 }
 
 export interface LdapGroupSearchSettings {
-	GroupBaseDN: string;
-	GroupFilter: string;
-	GroupAttribute: string;
+  GroupBaseDN: string;
+  GroupFilter: string;
+  GroupAttribute: string;
 }
 
 /** `LDAPSettings` of `GET /api/settings`; the reader password is never returned. */
 export interface LdapSettings {
-	AnonymousMode: boolean;
-	ReaderDN: string;
-	URL: string;
-	URLs: string[];
-	TLSConfig: { TLS: boolean; TLSSkipVerify: boolean; TLSCACert: string };
-	StartTLS: boolean;
-	SearchSettings: LdapSearchSettings[];
-	GroupSearchSettings: LdapGroupSearchSettings[];
-	AutoCreateUsers: boolean;
-	ServerType: number;
-	/** A reader password is stored. */
-	PasswordSet: boolean;
+  AnonymousMode: boolean;
+  ReaderDN: string;
+  URL: string;
+  URLs: string[];
+  TLSConfig: { TLS: boolean; TLSSkipVerify: boolean; TLSCACert: string };
+  StartTLS: boolean;
+  SearchSettings: LdapSearchSettings[];
+  GroupSearchSettings: LdapGroupSearchSettings[];
+  AutoCreateUsers: boolean;
+  ServerType: number;
+  /** A reader password is stored. */
+  PasswordSet: boolean;
 }
 
 /** `LDAPSettings` as written: like {@link LdapSettings}, plus the reader password (empty keeps the stored one). */
-export type LdapSettingsInput = Omit<LdapSettings, 'URL' | 'ServerType' | 'PasswordSet'> & { Password?: string };
+export type LdapSettingsInput = Omit<
+  LdapSettings,
+  "URL" | "ServerType" | "PasswordSet"
+> & { Password?: string };
 
 /** `POST /api/backup/s3/restore` on a fresh instance: connection details and the archive key. */
 export interface S3FreshRestore {
-	key: string;
-	password: string;
-	s3CompatibleHost: string;
-	region: string;
-	bucketName: string;
-	accessKeyID: string;
-	secretAccessKey: string;
-	pathStyle: boolean;
+  key: string;
+  password: string;
+  s3CompatibleHost: string;
+  region: string;
+  bucketName: string;
+  accessKeyID: string;
+  secretAccessKey: string;
+  pathStyle: boolean;
 }
 
 /** `GET /api/crane/registries/{id}/catalog`: one page of repositories. */

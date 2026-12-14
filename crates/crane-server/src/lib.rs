@@ -20,4 +20,5 @@ pub mod s3;
 pub mod sigv4;
 pub mod state;
 pub mod tls;
+pub mod tunnel;
 pub mod ui;

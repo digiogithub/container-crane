@@ -61,6 +61,33 @@ async fn kube_snapshot(state: &AppState, env: &Environment) -> anyhow::Result<Va
 
 /// Takes one snapshot of one environment and stores it.
 pub async fn snapshot_environment(state: &AppState, env: &Environment) -> Snapshot {
+    snapshot_environment_with(state, env, false).await
+}
+
+/// Like [`snapshot_environment`]; edge environments are only reached when their
+/// tunnel is already open or `open_tunnel` asks for it (otherwise their previous
+/// snapshot is kept, with the status their agent's heartbeat gives).
+pub async fn snapshot_environment_with(state: &AppState, env: &Environment, open_tunnel: bool) -> Snapshot {
+    if env.kind.is_edge() && !open_tunnel && !state.tunnels().is_active(env.id) {
+        let config = state.store().environment_config(env.id).await.unwrap_or_default();
+        let checkin = config["edge_checkin_interval"].as_u64().unwrap_or(state.config().edge_checkin_interval);
+        let alive = crate::api::edge_heartbeat(state, env.id, checkin);
+        let previous =
+            state.store().snapshots().await.ok().and_then(|s| s.into_iter().find(|s| s.environment_id == env.id));
+        let snap = Snapshot {
+            environment_id: env.id,
+            status: if alive { 1 } else { 2 },
+            taken_at: previous.as_ref().map(|p| p.taken_at).unwrap_or(now_unix() as i64),
+            data: previous.map(|p| p.data).unwrap_or_else(|| json!({})),
+            error: if alive { String::new() } else { "the edge agent has not polled recently".into() },
+        };
+        match state.store().put_snapshot(&snap).await {
+            Ok(true) => notify_transition(state, env, &snap).await,
+            Ok(false) => {}
+            Err(e) => tracing::warn!(env = env.id, error = %e, "storing snapshot failed"),
+        }
+        return snap;
+    }
     let result = match env.kind {
         k if k.is_docker() => docker_snapshot(state, env).await,
         k if k.is_kubernetes() => kube_snapshot(state, env).await,

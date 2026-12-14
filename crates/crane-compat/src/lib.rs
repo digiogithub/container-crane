@@ -5,6 +5,7 @@
 //! between these DTOs and `crane-core` domain types. Request bodies are parsed
 //! case-insensitively through [`input::parse`]. See ADR 0008.
 
+pub mod edge;
 pub mod endpoints;
 pub mod groups;
 pub mod input;

@@ -104,6 +104,11 @@ environment variable. SSO: `--github-client-id/--github-client-secret`,
 `<public-url>/api/auth/oauth/{github,google,oidc}/callback`. Behind a reverse proxy,
 list its addresses in `--trusted-proxies` (default loopback only): `X-Forwarded-For`
 from any other peer is ignored, so it cannot be spoofed to dodge the login rate limit.
+Edge agents (environments behind NAT or firewalls) poll the API and open a reverse
+tunnel to `--tunnel-addr` (default `0.0.0.0:8000`; `--tunnel-disabled` turns it off);
+`--edge-checkin-interval` sets their poll interval and `--edge-tunnel-idle` closes a
+tunnel unused for that many seconds. Add an edge environment from the Environments page:
+it shows the edge key and the `docker run` command for the agent.
 
 Replacing an existing installation: stop it, then start container-crane with
 `--import-portainer <its data directory>` (plus `--import-key-file` for an encrypted

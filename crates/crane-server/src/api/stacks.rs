@@ -172,8 +172,9 @@ async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: A
         None => super::registries::RegistryUser::Nobody,
     };
     let registries = super::registries::auths_for(state, env, user).await.map_err(|e| e.to_string())?;
-    // Agents need signed, pinned requests the CLI cannot make: relay through us.
-    let (addr, tls, _relay) = if env.kind == EnvironmentKind::DockerAgent {
+    // Agents need signed, pinned requests (edge agents also a tunnel) the CLI cannot
+    // make: relay through us.
+    let (addr, tls, _relay) = if matches!(env.kind, EnvironmentKind::DockerAgent | EnvironmentKind::DockerEdgeAgent) {
         let (client, target) = state.engine(env).await.map_err(|e| e.to_string())?;
         let relay = crate::relay::Relay::start(client, target).await.map_err(|e| format!("engine relay: {e}"))?;
         (relay.addr(), None, Some(relay))
@@ -263,7 +264,7 @@ async fn notify_failure(state: &AppState, stack: &StackRecord, action: Action, e
 
 async fn docker_env(state: &AppState, id: i64) -> ApiResult<Environment> {
     let env = state.store().environment(id).await?;
-    if !matches!(env.kind, EnvironmentKind::Docker | EnvironmentKind::DockerAgent) {
+    if !env.kind.is_docker() {
         return Err(ApiError::bad_request("Compose stacks need a Docker environment"));
     }
     Ok(env)

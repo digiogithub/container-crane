@@ -78,7 +78,7 @@ auth/SSO + Helm chart), **M2** (second milestone), **Later**, **Skip**.
 | Local Docker via socket (`/var/run/docker.sock`, `//./pipe/docker_engine`) | CE | `EndpointType=1`, created with `EndpointCreationType=1` and empty `URL`. | MVP |
 | Docker API over TCP, optional TLS (CA / client cert / key, skip verify) | CE | `EndpointType=1`, `URL=tcp://host:2375`; TLS files uploaded via multipart or `/api/upload/tls/{certificate}`; stored under `/data/tls/{endpointId}/`. | MVP |
 | Portainer Agent on Docker / Swarm | CE | `EndpointType=2`; agent listens on 9001 (HTTPS, self-signed); Portainer signs each request. Enables volume browsing, host file browsing, multi-node Swarm aggregation. | M2 (own agent) |
-| Edge Agent standard (Docker/Swarm, Kubernetes) | CE | `EndpointType=4` (Docker) / `7` (Kubernetes). Agent polls Portainer over HTTPS; reverse tunnel on 8000 opened on demand. | Later |
+| Edge Agent standard (Docker/Swarm, Kubernetes) | CE | `EndpointType=4` (Docker) / `7` (Kubernetes). Agent polls Portainer over HTTPS; reverse tunnel on 8000 opened on demand. | M4 — done (2026-12-14): polling, association, heartbeat, native chisel-compatible tunnel (ADR 0010); edge stacks/jobs not yet |
 | Edge Agent async | CE (basic) / BE (extras) | Agent never opens a tunnel; it pushes snapshots and pulls commands at intervals (`PingInterval`, `SnapshotInterval`, `CommandInterval`). UI is read-only snapshot browsing. | Later |
 | Local Kubernetes (Portainer running in-cluster with ServiceAccount) | CE | `EndpointType=5`, `EndpointCreationType=5`. Uses in-cluster config. | MVP |
 | Kubernetes via Agent | CE | `EndpointType=6`; agent deployed in `portainer` namespace, NodePort 30778 or LoadBalancer 9001. | M2 |
@@ -370,7 +370,7 @@ ingresses unless "admins only ingress" is set). In CE, non-admin users behave li
 | Feature | CE/BE | Notes | Priority |
 |---|---|---|---|
 | Snapshot interval | CE | `SnapshotInterval` default `5m`. | MVP |
-| Edge agent default poll frequency | CE | `EdgeAgentCheckinInterval` default 5 s. | Later |
+| Edge agent default poll frequency | CE | `EdgeAgentCheckinInterval` default 5 s. | Done: `--edge-checkin-interval` (default 5), per environment `checkin_interval` |
 | Custom logo | CE | `LogoURL`. | Later |
 | App templates URL | CE | `TemplatesURL`. | M2 |
 | Automatic patch updates of Portainer | BE (2.4x) | | Skip |

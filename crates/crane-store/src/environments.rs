@@ -89,6 +89,19 @@ impl Store {
         self.environments().await?.into_iter().find(|e| e.id == id).ok_or(StoreError::NotFound)
     }
 
+    /// Changes an environment's kind (an edge agent tells its platform on first poll).
+    pub async fn set_environment_kind(&self, id: EnvironmentId, kind: EnvironmentKind) -> Result<()> {
+        let r = sqlx::query("UPDATE environments SET kind = ? WHERE id = ?")
+            .bind(kind_to_str(kind)?)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
     pub async fn delete_environment(&self, id: EnvironmentId) -> Result<()> {
         let r = sqlx::query("DELETE FROM environments WHERE id = ?").bind(id).execute(&self.pool).await?;
         if r.rows_affected() == 0 {

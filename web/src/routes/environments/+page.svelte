@@ -13,9 +13,9 @@
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { validateYaml, type YamlReport } from '#lib/workers/yaml-client.ts';
 	import { bytes, dateTime } from '#lib/format.ts';
-	import { AGENT_PORT, agentRunSnippet, agentUrl, randomSecret } from '#lib/agent.ts';
+	import { AGENT_PORT, agentRunSnippet, agentUrl, edgeAgentRunSnippet, randomEdgeId, randomSecret } from '#lib/agent.ts';
 
-	type Mode = 'docker_socket' | 'docker_tcp' | 'agent' | 'kubeconfig' | 'kubernetes_local';
+	type Mode = 'docker_socket' | 'docker_tcp' | 'agent' | 'edge' | 'kubeconfig' | 'kubernetes_local';
 
 	let createOpen = $state(false);
 	let mode = $state<Mode>('docker_socket');
@@ -38,6 +38,40 @@
 	let agentSecretOn = $state(false);
 	let agentSecret = $state('');
 	const snippet = $derived(agentRunSnippet({ secret: agentSecretOn ? agentSecret : undefined }));
+
+	// Edge agent.
+	let tunnelAddr = $state('');
+	let edgeEnv = $state<Environment | null>(null);
+	let edgeOpen = $state(false);
+	let edgeId = $state('');
+	let edgeInsecure = $state(false);
+	const edgeSnippet = $derived(
+		edgeEnv?.edge ? edgeAgentRunSnippet({ edgeId, edgeKey: edgeEnv.edge.edge_key, insecurePoll: edgeInsecure }) : ''
+	);
+
+	function showEdge(env: Environment) {
+		edgeEnv = env;
+		edgeId = env.edge?.edge_id ?? randomEdgeId();
+		// This server's default certificate is self-signed.
+		edgeInsecure = true;
+		edgeOpen = true;
+	}
+
+	function heartbeatText(env: Environment): string {
+		const e = env.edge;
+		if (!e?.edge_id) return 'waiting for the agent';
+		if (!e.last_check_in) return 'no poll yet';
+		return `${e.heartbeat ? 'last poll' : 'no heartbeat since'} ${dateTime(e.last_check_in)}`;
+	}
+
+	async function copyText(text: string) {
+		try {
+			await navigator.clipboard.writeText(text);
+			toasts.success('Copied to the clipboard.');
+		} catch {
+			toasts.warn('Copy failed: select the text and copy it manually.');
+		}
+	}
 
 	async function copySnippet() {
 		try {
@@ -112,6 +146,7 @@
 		mode = m;
 		if (m === 'docker_socket') url = 'unix:///var/run/docker.sock';
 		else if (m === 'docker_tcp') url = 'tcp://';
+		else if (m === 'edge') url = typeof window === 'undefined' ? '' : window.location.origin;
 		else url = '';
 		if (m === 'agent' && !agentSecret) agentSecret = randomSecret();
 	}
@@ -126,6 +161,7 @@
 		tlsSkip = false;
 		agentSecretOn = false;
 		agentSecret = '';
+		tunnelAddr = '';
 		setMode('docker_socket');
 		createOpen = true;
 	}
@@ -180,6 +216,10 @@
 			if (!normalized) return void (formError = `Use the agent's host and port, e.g. 10.0.0.5:${AGENT_PORT}.`);
 			kind = 'docker_agent';
 			url = normalized;
+		} else if (mode === 'edge') {
+			if (!/^https?:\/\/[^/\s]+\/?$/.test(url.trim())) return void (formError = 'Use the http(s) address agents reach this server at, e.g. https://crane.example.com.');
+			if (tunnelAddr.trim() && !/^[^\s/|]+:\d{1,5}$/.test(tunnelAddr.trim())) return void (formError = 'The tunnel address is host:port.');
+			kind = 'docker_edge_agent';
 		} else {
 			const problem = urlProblem();
 			if (problem) return void (formError = problem);
@@ -190,13 +230,23 @@
 			tls = { ca_pem: tlsCa.trim() || null, cert_pem: tlsCert.trim() || null, key_pem: tlsKey.trim() || null, skip_verify: tlsSkip };
 		}
 		saving = true;
-		const r = await envApi.create({ name: name.trim(), kind, url: url.trim(), ...(config ? { kubeconfig: config } : {}), ...(tls ? { tls } : {}) });
+		const r = await envApi.create({
+			name: name.trim(),
+			kind,
+			url: url.trim(),
+			...(config ? { kubeconfig: config } : {}),
+			...(tls ? { tls } : {}),
+			...(mode === 'edge' && tunnelAddr.trim() ? { tunnel_addr: tunnelAddr.trim() } : {})
+		});
 		saving = false;
 		if (!r.ok) return void (formError = r.error.text);
 		createOpen = false;
 		toasts.success(`Environment “${name.trim()}” added.`);
 		await envs.refresh();
-		if (r.data?.id != null) {
+		if (r.data?.edge) {
+			// The agent is not running yet: show how to start it.
+			showEdge(r.data);
+		} else if (r.data?.id != null) {
 			envs.select(r.data.id);
 			void snapshot(r.data);
 		}
@@ -277,6 +327,13 @@
 			<p class="muted kind">
 				{kindLabel(env.kind)}{env.url ? ` · ${env.url}` : ''}{env.tls_enabled ? ' · TLS' : ''}{groupName(env.group_id) && env.group_id !== 1 ? ` · group ${groupName(env.group_id)}` : ''}
 			</p>
+			{#if env.edge}
+				<p class="edge-state">
+					<Badge tone={env.edge.heartbeat ? 'ok' : 'muted'}>{env.edge.heartbeat ? 'heartbeat' : 'no heartbeat'}</Badge>
+					<Badge tone={env.edge.tunnel === 'ACTIVE' ? 'ok' : 'muted'}>tunnel {env.edge.tunnel.toLowerCase()}</Badge>
+					<span class="muted">{heartbeatText(env)}{env.edge.agent_version ? ` · agent ${env.edge.agent_version}` : ''}</span>
+				</p>
+			{/if}
 			{#if env.tag_ids?.length}
 				<p class="tags">{#each env.tag_ids as t (t)}<span class="tag">{tagName(t)}</span>{/each}</p>
 			{/if}
@@ -302,6 +359,9 @@
 				<button class="btn" type="button" onclick={() => open(env)}>Open</button>
 				<button class="btn" type="button" onclick={() => snapshot(env)} disabled={refreshing[env.id]}>{refreshing[env.id] ? 'Refreshing…' : 'Refresh snapshot'}</button>
 				{#if session.isAdmin}
+					{#if env.edge}
+						<button class="btn" type="button" onclick={() => showEdge(env)}>Agent command</button>
+					{/if}
 					<button class="btn" type="button" onclick={() => openEdit(env)}>Edit</button>
 					<button class="btn" type="button" onclick={() => remove(env)}>Remove</button>
 				{/if}
@@ -310,7 +370,7 @@
 	{/each}
 </div>
 
-<Modal bind:open={createOpen} title="Add environment" wide={mode === 'kubeconfig' || mode === 'agent'}>
+<Modal bind:open={createOpen} title="Add environment" wide={mode === 'kubeconfig' || mode === 'agent' || mode === 'edge'}>
 	<form id="env-create" class="form" onsubmit={create}>
 		<label>Name <input class="input" required bind:value={name} placeholder="local" /></label>
 		<fieldset class="modes">
@@ -318,6 +378,7 @@
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'docker_socket'} onchange={() => setMode('docker_socket')} /> Docker (local socket)</label>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'docker_tcp'} onchange={() => setMode('docker_tcp')} /> Docker (TCP API)</label>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'agent'} onchange={() => setMode('agent')} /> Docker (agent)</label>
+			<label class="inline"><input type="radio" name="mode" checked={mode === 'edge'} onchange={() => setMode('edge')} /> Docker or Kubernetes (edge agent)</label>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'kubeconfig'} onchange={() => setMode('kubeconfig')} /> Kubernetes (kubeconfig)</label>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'kubernetes_local'} onchange={() => setMode('kubernetes_local')} /> Kubernetes (in-cluster)</label>
 		</fieldset>
@@ -371,6 +432,18 @@
 				>2. Agent address <span class="hint">Host or IP of the Docker host and the agent port, e.g. 10.0.0.5:{AGENT_PORT}.</span>
 				<input class="input mono" required bind:value={url} placeholder="10.0.0.5:{AGENT_PORT}" />
 			</label>
+		{:else if mode === 'edge'}
+			<p class="muted">
+				The edge agent (compatible with existing Portainer edge agents) polls this server and opens an encrypted tunnel to it only when needed, so the host needs no inbound port. After adding the environment you get its edge key and the command that starts the agent.
+			</p>
+			<label
+				>Server URL <span class="hint">Address the agent uses to reach this server's API.</span>
+				<input class="input mono" required bind:value={url} placeholder="https://crane.example.com" />
+			</label>
+			<label
+				>Tunnel address <span class="hint">host:port of this server's tunnel listener as seen by the agent. Leave empty for the URL's host and the tunnel port (8000 by default).</span>
+				<input class="input mono" bind:value={tunnelAddr} placeholder="crane.example.com:8000" />
+			</label>
 		{:else if mode === 'kubeconfig'}
 			<label
 				>Kubeconfig <span class="hint">Stored encrypted on the server. The current context is used.</span>
@@ -388,6 +461,33 @@
 	{#snippet actions()}
 		<button class="btn" type="button" onclick={() => (createOpen = false)}>Cancel</button>
 		<button class="btn primary" type="submit" form="env-create" disabled={saving}>{saving ? 'Adding…' : 'Add'}</button>
+	{/snippet}
+</Modal>
+
+<Modal bind:open={edgeOpen} title="Edge agent for {edgeEnv?.name ?? ''}" wide>
+	{#if edgeEnv?.edge}
+		<div class="form">
+			{#if edgeEnv.edge.edge_id}
+				<p class="muted">Associated with the agent <code>{edgeEnv.edge.edge_id}</code>. Another edge ID is refused; remove and add the environment again to move it to another agent.</p>
+			{:else}
+				<p class="muted">The first agent that polls with this edge ID is bound to the environment. Treat the edge ID as a secret.</p>
+			{/if}
+			<div>
+				<p class="step">Edge key</p>
+				<pre class="snippet mono">{edgeEnv.edge.edge_key}</pre>
+				<div class="btn-row"><button class="btn small" type="button" onclick={() => copyText(edgeEnv?.edge?.edge_key ?? '')}>Copy key</button></div>
+			</div>
+			<label class="inline"><input type="checkbox" bind:checked={edgeInsecure} /> Accept a self-signed server certificate (<code>EDGE_INSECURE_POLL</code>)</label>
+			<div>
+				<p class="step">Start the agent on the Docker host</p>
+				<pre class="snippet mono">{edgeSnippet}</pre>
+				<div class="btn-row"><button class="btn small" type="button" onclick={() => copyText(edgeSnippet)}>Copy command</button></div>
+			</div>
+			<p class="hint">Server {edgeEnv.edge.server_url} · tunnel {edgeEnv.edge.tunnel_addr} · polls every {edgeEnv.edge.checkin_interval} s.</p>
+		</div>
+	{/if}
+	{#snippet actions()}
+		<button class="btn primary" type="button" onclick={() => { edgeOpen = false; void envs.refresh(); }}>Done</button>
 	{/snippet}
 </Modal>
 
@@ -423,6 +523,14 @@
 </Modal>
 
 <style>
+	.edge-state {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		margin: 0;
+		font-size: 12.5px;
+	}
 	.tags {
 		display: flex;
 		flex-wrap: wrap;

@@ -169,6 +169,28 @@ pub struct Config {
     #[arg(long, env = "CRANE_ECR_ENDPOINT", hide = true)]
     pub ecr_endpoint: Option<String>,
 
+    /// Edge tunnel listener (edge agents open their reverse tunnel here).
+    #[arg(long, env = "CRANE_TUNNEL_ADDR", default_value = "0.0.0.0:8000")]
+    pub tunnel_addr: SocketAddr,
+
+    /// Port of the edge tunnel listener, overriding the port of `--tunnel-addr` (the
+    /// reference product's flag name).
+    #[arg(long, env = "CRANE_TUNNEL_PORT")]
+    pub tunnel_port: Option<u16>,
+
+    /// Do not start the edge tunnel listener (edge agents then poll but cannot be
+    /// reached).
+    #[arg(long, env = "CRANE_TUNNEL_DISABLED", default_value_t = false)]
+    pub tunnel_disabled: bool,
+
+    /// Seconds between edge agent polls (told to the agents in every poll answer).
+    #[arg(long, env = "CRANE_EDGE_CHECKIN_INTERVAL", default_value_t = 5)]
+    pub edge_checkin_interval: u64,
+
+    /// Seconds without traffic after which an edge tunnel is closed.
+    #[arg(long, env = "CRANE_EDGE_TUNNEL_IDLE", default_value_t = 300)]
+    pub edge_tunnel_idle: u64,
+
     /// Seconds between environment snapshots (0 disables the job).
     #[arg(long, env = "CRANE_SNAPSHOT_INTERVAL", default_value_t = 300)]
     pub snapshot_interval: u64,
@@ -214,6 +236,17 @@ pub struct Config {
     pub log_level: String,
 }
 
+impl Config {
+    /// Effective edge tunnel listen address.
+    pub fn tunnel_listen(&self) -> SocketAddr {
+        let mut a = self.tunnel_addr;
+        if let Some(p) = self.tunnel_port {
+            a.set_port(p);
+        }
+        a
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +257,9 @@ mod tests {
         assert_eq!(c.bind.port(), 9000);
         assert_eq!(c.bind_https.port(), 9443);
         assert_eq!(c.data, PathBuf::from("/data"));
+        assert_eq!(c.tunnel_listen().to_string(), "0.0.0.0:8000");
+        let c = Config::parse_from(["container-crane", "--tunnel-port", "8100"]);
+        assert_eq!(c.tunnel_listen().port(), 8100);
     }
 
     #[test]

@@ -10,6 +10,7 @@
 
 pub mod agent;
 pub mod compose;
+pub mod edge;
 pub mod engine;
 pub mod permissions;
 pub mod proxy;

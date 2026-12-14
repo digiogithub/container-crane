@@ -15,7 +15,19 @@ async fn main() -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     crane_server::jobs::spawn_snapshots(state.clone(), shutdown_rx.clone());
     crane_server::backup_s3::spawn_scheduler(state.clone(), shutdown_rx.clone());
-    crane_server::jobs::spawn_git_auto_update(state.clone(), shutdown_rx);
+    crane_server::jobs::spawn_git_auto_update(state.clone(), shutdown_rx.clone());
+    if !config.tunnel_disabled {
+        let addr = config.tunnel_listen();
+        let listener =
+            tokio::net::TcpListener::bind(addr).await.with_context(|| format!("binding the edge tunnel on {addr}"))?;
+        tracing::info!(%addr, fingerprint = %state.tunnels().fingerprint(), "edge tunnel listening");
+        let tunnels = state.tunnels().clone();
+        tokio::spawn(async move {
+            if let Err(e) = crane_server::tunnel::serve(tunnels, listener, shutdown_rx).await {
+                tracing::error!(error = %e, "edge tunnel listener stopped");
+            }
+        });
+    }
     let app = crane_server::api::router(state.clone());
 
     if config.http_disabled && config.https_disabled {

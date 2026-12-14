@@ -41,6 +41,25 @@ pub struct Endpoint {
     #[serde(rename = "EnableGPUManagement")]
     pub enable_gpu_management: bool,
     pub gpus: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    pub edge: EdgeFields,
+}
+
+/// Edge fields of an environment (empty for other kinds).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "PascalCase", default)]
+pub struct EdgeFields {
+    /// Identifier of the agent associated on its first poll.
+    #[serde(rename = "EdgeID")]
+    pub edge_id: String,
+    /// Key the agent is started with.
+    pub edge_key: String,
+    /// Seconds between polls.
+    pub edge_checkin_interval: i64,
+    /// Unix time of the last poll (0: never).
+    pub last_check_in_date: i64,
+    /// Whether the agent polled recently (within twice its interval plus 20 seconds).
+    pub heartbeat: bool,
 }
 
 /// What users who are not administrators of the environment may do with containers
@@ -134,8 +153,12 @@ mod tests {
             security_settings: SecuritySettings::default(),
             enable_gpu_management: false,
             gpus: vec![],
+            edge: EdgeFields::default(),
         };
         let v = serde_json::to_value(&e).unwrap();
+        for k in ["EdgeID", "EdgeKey", "EdgeCheckinInterval", "LastCheckInDate", "Heartbeat"] {
+            assert!(v.get(k).is_some(), "missing {k}");
+        }
         for k in ["Id", "Name", "Type", "URL", "PublicURL", "GroupId", "TagIds", "Status", "UserAccessPolicies"] {
             assert!(v.get(k).is_some(), "missing {k}");
         }

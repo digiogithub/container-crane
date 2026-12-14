@@ -715,6 +715,7 @@ dependencies = [
 name = "crane-docker"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "base64 0.23.1",
  "bytes",
  "crane-core",
@@ -776,6 +777,7 @@ dependencies = [
 name = "crane-server"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "anyhow",
  "axum",
  "axum-server",
@@ -788,8 +790,10 @@ dependencies = [
  "crane-kube",
  "crane-migrate",
  "crane-store",
+ "ed25519-dalek",
  "flate2",
  "futures-util",
+ "getrandom 0.4.4",
  "hex",
  "hmac",
  "http-body-util",
@@ -818,6 +822,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]
@@ -4675,6 +4680,17 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek",
+ "rand_core 0.10.1",
+ "zeroize",
+]
 
 [[package]]
 name = "x509-parser"

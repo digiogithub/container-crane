@@ -10,6 +10,7 @@ mod auth;
 mod backup;
 mod backup_s3;
 mod docker_extra;
+mod edge;
 mod environments;
 pub mod error;
 mod groups;
@@ -38,6 +39,11 @@ use axum::routing::{any, delete, get, post, put};
 use tower_http::trace::TraceLayer;
 
 use crate::state::AppState;
+
+/// Whether an edge environment's agent polled recently (for background jobs).
+pub fn edge_heartbeat(state: &AppState, env: i64, checkin: u64) -> bool {
+    edge::heartbeat(state, env, checkin)
+}
 
 /// Builds the complete router.
 /// The HTTP API plus `/mcp`, whose tools call the API in process (ADR 0014).
@@ -110,6 +116,15 @@ fn api_router(state: AppState) -> Router {
             get(environments::compat_get).put(groups::update_endpoint).delete(environments::delete),
         )
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
+        // Edge agents (authenticated by their edge ID).
+        .route("/api/endpoints/{id}/edge/status", get(edge::status))
+        .route("/api/endpoints/{id}/edge/stacks/{stack}", get(edge::nothing_here))
+        .route("/api/endpoints/{id}/edge/jobs/{job}/logs", post(edge::nothing_here))
+        .route("/api/edge_stacks/{stack}/status", put(edge::nothing_here))
+        .route("/api/edge_configurations/{config}/files", get(edge::nothing_here))
+        .route("/api/edge_configurations/{config}/{state}", put(edge::nothing_here))
+        .route("/api/endpoints/global-key", post(edge::unsupported_mode))
+        .route("/api/endpoints/edge/async", post(edge::unsupported_mode))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/docker/{id}/dashboard", get(docker_extra::dashboard))
         .route("/api/docker/{id}/images", get(docker_extra::images))

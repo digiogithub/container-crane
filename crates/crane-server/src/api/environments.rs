@@ -46,6 +46,7 @@ fn to_compat(e: &Environment, snaps: &[crane_store::Snapshot]) -> Endpoint {
         security_settings: Default::default(),
         enable_gpu_management: false,
         gpus: vec![],
+        edge: Default::default(),
     }
 }
 
@@ -167,7 +168,8 @@ pub async fn compat_list(
     let policies = access_policies(&state, &auth).await?;
     let mut all: Vec<Endpoint> = Vec::new();
     for e in visible(&state, &auth).await? {
-        all.push(super::security::with_settings(&state, with_policies(to_compat(&e, &snaps), &policies)).await?);
+        let dto = with_edge(&state, &e, with_policies(to_compat(&e, &snaps), &policies)).await?;
+        all.push(super::security::with_settings(&state, dto).await?);
     }
     let available = all.len();
     let matched: Vec<Endpoint> = all.into_iter().filter(|e| f.keeps(e)).collect();
@@ -189,7 +191,7 @@ pub async fn summary(State(state): State<AppState>, auth: Auth) -> ApiResult<Jso
     let mut by_group: std::collections::BTreeMap<String, usize> = Default::default();
     let mut up = 0;
     for e in &envs {
-        if to_compat(e, &snaps).status == endpoint_status::UP {
+        if with_edge(&state, e, to_compat(e, &snaps)).await?.status == endpoint_status::UP {
             up += 1;
         }
         let t = match e.kind {
@@ -275,9 +277,20 @@ pub async fn user_effective_access(
     Ok(Json(out))
 }
 
+/// Adds the edge fields (and heartbeat-based status) of edge environments.
+async fn with_edge(state: &AppState, env: &Environment, mut e: Endpoint) -> ApiResult<Endpoint> {
+    if env.kind.is_edge() {
+        let config = state.store().environment_config(env.id).await?;
+        e.edge = super::edge::compat_fields(state, env, &config);
+        e.status = if e.edge.heartbeat { endpoint_status::UP } else { endpoint_status::DOWN };
+    }
+    Ok(e)
+}
+
 /// Compatible view of one environment with its latest snapshot.
 pub async fn endpoint_dto(state: &AppState, env: Environment) -> ApiResult<Endpoint> {
-    super::security::with_settings(state, to_compat(&env, &state.store().snapshots().await?)).await
+    let e = with_edge(state, &env, to_compat(&env, &state.store().snapshots().await?)).await?;
+    super::security::with_settings(state, e).await
 }
 
 /// `GET /api/endpoints/{id}` (compatible).
@@ -288,6 +301,7 @@ pub async fn compat_get(State(state): State<AppState>, auth: Auth, Path(id): Pat
     }
     let policies = access_policies(&state, &auth).await?;
     let e = with_policies(to_compat(&env, &state.store().snapshots().await?), &policies);
+    let e = with_edge(&state, &env, e).await?;
     Ok(Json(super::security::with_settings(&state, e).await?))
 }
 
@@ -314,6 +328,17 @@ pub struct EnvironmentDto {
     /// Whether the environment uses TLS (read-only).
     #[serde(default, skip_deserializing)]
     pub tls_enabled: bool,
+    /// Edge environments: `host:port` of the tunnel written into the edge key
+    /// (write-only; default: the URL's host with the tunnel listener's port).
+    #[serde(default, skip_serializing)]
+    pub tunnel_addr: Option<String>,
+    /// Edge environments: seconds between polls (write-only; default
+    /// `--edge-checkin-interval`).
+    #[serde(default, skip_serializing)]
+    pub checkin_interval: Option<u64>,
+    /// Edge environments: key, association and tunnel state (read-only).
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub edge: Option<super::edge::EdgeView>,
 }
 
 impl From<Environment> for EnvironmentDto {
@@ -329,6 +354,9 @@ impl From<Environment> for EnvironmentDto {
             kubeconfig: None,
             tls: None,
             tls_enabled: false,
+            tunnel_addr: None,
+            checkin_interval: None,
+            edge: None,
         }
     }
 }
@@ -339,7 +367,8 @@ pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<V
     for e in visible(&state, &auth).await? {
         let config = state.store().environment_config(e.id).await?;
         let tls = config.get("tls_secret").is_some() || config.get("agent_cert_sha256").is_some();
-        out.push(EnvironmentDto { tls_enabled: tls, ..e.into() });
+        let edge = super::edge::view(&state, &e, &config);
+        out.push(EnvironmentDto { tls_enabled: tls, edge, ..e.into() });
     }
     Ok(Json(out))
 }
@@ -400,6 +429,11 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
                 config.insert("agent_version".into(), v.into());
             }
         }
+        EnvironmentKind::DockerEdgeAgent | EnvironmentKind::KubernetesEdgeAgent => {
+            let (server, edge) = super::edge::edge_config(state, &p.url, p.tunnel_addr.as_deref(), p.checkin_interval)?;
+            url = server;
+            config.extend(edge);
+        }
         EnvironmentKind::KubernetesLocal => url = "https://kubernetes.default.svc".into(),
         EnvironmentKind::KubernetesKubeconfig => {
             let kc = p.kubeconfig.as_deref().ok_or_else(|| ApiError::bad_request("kubeconfig is required"))?;
@@ -407,7 +441,6 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
             let ct = state.secrets().encrypt(kc.as_bytes()).map_err(ApiError::internal)?;
             config.insert("kubeconfig_secret".into(), state.store().put_secret("kubeconfig", &ct).await?.into());
         }
-        _ => return Err(ApiError::bad_request("This environment type is not supported yet")),
     }
     let env = state
         .store()
@@ -422,10 +455,12 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
         })
         .await?;
     let tls_enabled = config.contains_key("tls_secret") || config.contains_key("agent_cert_sha256");
-    if !config.is_empty() {
-        state.store().set_environment_config(env.id, &serde_json::Value::Object(config)).await?;
+    let config = serde_json::Value::Object(config);
+    if config.as_object().is_some_and(|c| !c.is_empty()) {
+        state.store().set_environment_config(env.id, &config).await?;
     }
-    Ok(EnvironmentDto { tls_enabled, ..EnvironmentDto::from(env) })
+    let edge = super::edge::view(state, &env, &config);
+    Ok(EnvironmentDto { tls_enabled, edge, ..EnvironmentDto::from(env) })
 }
 
 /// Environment kind of an agent from the platform it reports.
@@ -438,7 +473,9 @@ fn agent_kind(platform: Option<crane_docker::agent::AgentPlatform>, requested: E
 }
 
 /// `POST /api/endpoints` (admin): compatible creation from multipart/form-data
-/// (`EndpointCreationType` 1 Docker API, 2 agent on Docker or Kubernetes, 5 local Kubernetes).
+/// (`EndpointCreationType` 1 Docker API, 2 agent on Docker or Kubernetes, 4 edge agent
+/// (`URL` is the address the agent polls; optional `EdgeTunnelServerAddress`,
+/// `EdgeCheckinInterval`), 5 local Kubernetes).
 pub async fn compat_create(
     State(state): State<AppState>,
     auth: Auth,
@@ -467,6 +504,8 @@ pub async fn compat_create(
         1 => (EnvironmentKind::Docker, with_scheme(&raw_url)),
         // Docker or Kubernetes: decided by the agent's ping.
         2 if !raw_url.is_empty() => (EnvironmentKind::DockerAgent, with_scheme(&raw_url)),
+        // Docker or Kubernetes: decided by the agent's first poll.
+        4 => (EnvironmentKind::DockerEdgeAgent, raw_url.clone()),
         5 => (EnvironmentKind::KubernetesLocal, String::new()),
         2 => return Err(ApiError::bad_request("URL is required for agent environments")),
         _ => return Err(ApiError::bad_request("This environment creation type is not supported yet")),
@@ -501,11 +540,14 @@ pub async fn compat_create(
             kubeconfig: None,
             tls,
             tls_enabled: false,
+            tunnel_addr: get("edgetunnelserveraddress"),
+            checkin_interval: get("edgecheckininterval").and_then(|v| v.parse().ok()),
+            edge: None,
         },
     )
     .await?;
     let env = state.store().environment(created.id).await?;
-    Ok(Json(to_compat(&env, &[])))
+    Ok(Json(with_edge(&state, &env, to_compat(&env, &[])).await?))
 }
 
 /// `DELETE /api/crane/environments/{id}` (admin).
@@ -519,6 +561,7 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     }
     state.store().delete_environment(id).await?;
     state.forget_engine(id);
+    state.tunnels().forget(id);
     let _ = std::fs::remove_dir_all(super::groups::tls_upload_dir(&state, id));
     Ok(StatusCode::NO_CONTENT)
 }
@@ -906,7 +949,8 @@ pub async fn kubernetes_proxy(
 pub async fn compat_snapshot(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     auth.require_admin()?;
     let env = state.store().environment(id).await?;
-    crate::jobs::snapshot_environment(&state, &env).await;
+    // Asked explicitly: edge environments open their tunnel for it.
+    crate::jobs::snapshot_environment_with(&state, &env, true).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1017,6 +1061,7 @@ mod filter_tests {
             security_settings: Default::default(),
             enable_gpu_management: false,
             gpus: vec![],
+            edge: Default::default(),
         };
         assert!(f.keeps(&e(1, 1, "prod-a", vec![3, 4])));
         assert!(!f.keeps(&e(9, 1, "prod-b", vec![3])), "excluded");

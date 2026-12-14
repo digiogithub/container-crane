@@ -23,7 +23,8 @@ repository (zlib, `develop`, 2.45.0):
   `server_url|tunnel_addr|tunnel_fingerprint|endpoint_id`; polls
   `GET /api/endpoints/{id}/edge/status` (header `X-PortainerAgent-EdgeID`, ETag), reads
   stacks/jobs endpoints, and opens a **chisel** (SSH over websocket) reverse tunnel to
-  port 8000 with credentials AES-GCM-encrypted with SHA-256(EdgeID). Async mode posts
+  port 8000 with credentials AES-GCM-encrypted with a key derived from the EdgeID
+  (corrected 2026-12-14: the key is the lowercase hex MD5 of the EdgeID, see below). Async mode posts
   gzip snapshots to `/api/endpoints/edge/async` instead.
 - The protocol is internal and changes between releases.
 
@@ -42,6 +43,8 @@ repository (zlib, `develop`, 2.45.0):
    tunnel server. Start with the upstream `chisel` server as a sidecar process managed by
    us (MIT-licensed Go binary, shipped in the image); replace with a native Rust
    implementation (russh + tokio-tungstenite) later if worth it. Async mode after that.
+   Superseded 2026-12-14: the tunnel server is native Rust from the start (see the
+   amendment at the end); no chisel binary is shipped.
 3. **Own agent (`crane-agent`) — later, conditional.** Build it only when we need
    features the reference agent cannot provide (e.g. native metrics streaming, a richer
    file browser, mTLS with rotation, a documented protocol). It would speak a documented
@@ -86,3 +89,69 @@ repository (zlib, `develop`, 2.45.0):
   `X-PortainerAgent-Target` routing. The agent pins the first public key it sees, so an
   agent already used by another server must be restarted (or share `AGENT_SECRET`, or
   the imported key) before we can use it.
+- Edge agents (amended 2026-12-14, CRANE-US-0056, verified against edge agent 2.27.9 in
+  local Docker):
+  - **Native tunnel instead of the chisel sidecar.** Shipping the upstream binary was
+    not approved, and a sidecar means a second process to supervise, configure and
+    secure. russh (0.66) was evaluated first and does not fit: its server cannot open
+    channels of a custom type (chisel uses type `chisel`, not `direct-tcpip`) and does
+    not hand unknown global requests (chisel's `config`, `ping`) to the handler. So
+    `crane-server/src/tunnel/` holds a minimal SSH-2 server (curve25519-sha256 with
+    strict key exchange, ssh-ed25519 host key, aes128/256-gcm@openssh.com, password
+    authentication only, rekeying, per-channel window flow control) behind an axum
+    websocket on `--tunnel-addr` (default `0.0.0.0:8000`, `--tunnel-port` overrides the
+    port, `--tunnel-disabled`). About 1,700 lines; no new C dependency.
+  - **Wire protocol (chisel v1.10, MIT, studied in prose):** websocket subprotocol
+    `chisel-v3`, binary frames carry the raw SSH stream; client identification
+    `SSH-chisel-v3-client`. After authentication the client sends the global request
+    `config` whose payload is raw JSON `{Version, Remotes: [{LocalHost, LocalPort,
+    RemoteHost, RemotePort, Reverse, …}]}`; the reply carries an error text on failure.
+    For each connection to a reverse remote the server opens a channel of type `chisel`
+    whose extra data is the raw `host:port` target (not an SSH string). `ping` → `pong`.
+    The edge key's fingerprint is padded standard base64 of SHA-256 of the host key's
+    wire blob (older agents compared an MD5 hex fingerprint; we only emit the new form).
+    The host key (Ed25519 seed) is generated once and stored encrypted with the other
+    secrets, so edge keys survive restarts.
+  - **Poll protocol:** the agent sends `X-PortainerAgent-EdgeID`, `Portainer-Agent`
+    (version), `Portainer-Agent-Platform` (1 Docker, 2 Kubernetes, 3 Podman) and
+    `If-None-Match` (all cached ETags, comma-joined); on 304 it reuses the cached answer.
+    Any non-success answer makes it drop its environment id and stacks, so unknown
+    edge IDs get 403 without other side effects. The answer is `{status, port,
+    checkin, credentials, schedules, stacks, edge_configurations}`; `credentials` is
+    `user:password` sealed with AES-256-GCM (12-byte nonce prefixed, base64 without
+    padding) under a key that is the 32 ASCII bytes of the lowercase hex MD5 of the
+    EdgeID — not SHA-256 as stated above. The reverse remote is
+    `R:<port>:<agent API address>`; the agent API behind the tunnel is plain HTTP but
+    still requires the usual signature headers.
+  - **Tunnel lifecycle:** per edge environment the server binds a loopback listener
+    (`127.0.0.1:<random port>`, also the `port` sent to the agent) and points the
+    environment's engine client at it. A connection there marks the tunnel wanted: the
+    next poll answers `REQUIRED` with fresh credentials, the agent connects, and the
+    pending connection is bridged over a `chisel` channel (wait up to
+    min(3 × check-in + 20 s, 120 s)). While a session is up the poll says `ACTIVE`;
+    after `--edge-tunnel-idle` seconds (default 300) without traffic the server closes
+    it. The agent's chisel client does not reconnect and the agent believes its tunnel
+    is open until it sees `IDLE`, so after a session ends (and after a server restart)
+    the next poll that wants a tunnel answers `IDLE` once before `REQUIRED`, and a
+    `REQUIRED` older than two check-ins plus 5 s is reset the same way.
+  - **Association and status:** the first poll binds the EdgeID to the environment
+    (no waiting room: whoever holds the edge key and polls first wins, like the
+    reference with trust on first connect); a Kubernetes platform header turns the kind
+    into `kubernetes_edge_agent`. Heartbeat = a poll within two check-in intervals plus
+    20 s; it drives `Status` and `Heartbeat` in the compatible API. Scheduled snapshots
+    do not open tunnels (they keep the last data and refresh the status from the
+    heartbeat); an explicit snapshot does. Compose stacks use the existing relay over
+    the tunnel client.
+  - **Security:** the EdgeID acts as a bearer secret (whoever has it can poll and
+    decrypt the tunnel credentials), as in the reference; the UI says so and generates
+    random UUIDs. Credentials are per environment, regenerated for every tunnel
+    request, compared in constant time and never logged; a session can only register
+    the single reverse remote matching its environment's port; requests through the
+    tunnel are still signed; the loopback listeners never leave 127.0.0.1.
+  - **Not supported yet:** edge stacks, edge jobs, edge configurations (their agent
+    endpoints answer 404 after the edge-ID check; we never announce any), automatic
+    onboarding with a global key (`POST /api/endpoints/global-key` → 400), async mode
+    (`/api/endpoints/edge/async` → 400), edge groups and the waiting room. Docker
+    upgrades (attach/exec hijack) through agents get the 101 but no data, for standard
+    and edge agents alike (pre-existing: the reference uses the agent's websocket
+    endpoints); follow-up.
