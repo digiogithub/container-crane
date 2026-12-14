@@ -7,6 +7,7 @@
 pub mod activity;
 mod auth;
 mod backup;
+mod docker_extra;
 mod environments;
 pub mod error;
 mod groups;
@@ -73,6 +74,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
+        .route("/api/docker/{id}/dashboard", get(docker_extra::dashboard))
+        .route("/api/docker/{id}/containers/{container}/recreate", post(docker_extra::recreate))
         .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
         .route("/api/endpoints/{id}/kubernetes/helm", get(helm::releases).post(helm::install))
         .route("/api/endpoints/{id}/kubernetes/helm/{release}", get(helm::release).delete(helm::uninstall))

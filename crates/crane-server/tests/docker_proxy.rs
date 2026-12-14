@@ -51,6 +51,10 @@ async fn mock_engine(dir: &std::path::Path) -> String {
             }),
         )
         .route("/containers/{id}", axum::routing::delete(|| async { StatusCode::NO_CONTENT }))
+        .route("/containers/{id}/stop", post(|| async { StatusCode::NO_CONTENT }))
+        .route("/containers/{id}/rename", post(|| async { StatusCode::NO_CONTENT }))
+        .route("/containers/{id}/start", post(|| async { StatusCode::NO_CONTENT }))
+        .route("/networks", get(|| async { axum::Json(json!([{"Id": "n1", "Name": "bridge"}])) }))
         .route(
             "/v1.45/build",
             post(|headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
@@ -1106,4 +1110,60 @@ async fn security_settings_restrict_regular_users() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "compose files are checked too");
+}
+
+#[tokio::test]
+async fn docker_dashboard_and_recreate() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "local", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (s, d) = call(&t.router, Method::GET, &format!("/api/docker/{id}/dashboard"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{d}");
+    assert_eq!(
+        d,
+        json!({
+            "containers": {"total": 2, "running": 1, "stopped": 1, "healthy": 1, "unhealthy": 0},
+            "images": {"total": 3, "size": 0},
+            "volumes": 1, "networks": 1, "services": 0, "stacks": 0
+        })
+    );
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    let dash = format!("/api/docker/{id}/dashboard");
+    assert_eq!(call(&t.router, Method::GET, &dash, &dev, None).await.0, StatusCode::FORBIDDEN);
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/endpoints/{id}"),
+        &t.admin,
+        Some(json!({"UserAccessPolicies": {u["Id"].to_string(): {"RoleId": 0}}})),
+    )
+    .await;
+    let (_, d) = call(&t.router, Method::GET, &dash, &dev, None).await;
+    assert_eq!((d["containers"]["total"].as_i64(), d["volumes"].as_i64()), (Some(1), Some(0)), "{d}");
+
+    let (s, c) =
+        call(&t.router, Method::POST, &format!("/api/docker/{id}/containers/a/recreate"), &t.admin, Some(json!({})))
+            .await;
+    assert_eq!((s, c["Id"].as_str()), (StatusCode::OK, Some("new")), "{c}");
+    let (s, _) =
+        call(&t.router, Method::POST, &format!("/api/docker/{id}/containers/a/recreate"), &dev, Some(json!({}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "not dev's container");
+    let (s, _) =
+        call(&t.router, Method::POST, &format!("/api/docker/{id}/containers/zzz/recreate"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
 }
