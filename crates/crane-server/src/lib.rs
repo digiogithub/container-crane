@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod config;
+pub mod git;
 pub mod import;
 pub mod jobs;
 pub mod state;

@@ -26,6 +26,8 @@ pub enum AuthMethod {
     Bearer,
     ApiKey,
     Cookie,
+    /// Background work acting with a stored user's permissions (stack webhooks, auto-update).
+    OnBehalf,
 }
 
 /// An authenticated caller.
@@ -37,6 +39,18 @@ pub struct Auth {
 }
 
 impl Auth {
+    /// Acts with `username`'s current permissions (for work no request carries a user for).
+    pub(crate) async fn on_behalf_of(state: &AppState, username: &str) -> ApiResult<Auth> {
+        let rec = state
+            .store()
+            .user_by_username(username)
+            .await
+            .map_err(|_| ApiError::forbidden(format!("User {username} no longer exists")))?;
+        let teams = state.store().teams_of(rec.user.id).await?;
+        let principal = Principal { user_id: rec.user.id, role: rec.user.role, teams };
+        Ok(Auth { user: rec.user, principal, method: AuthMethod::OnBehalf })
+    }
+
     pub fn require_admin(&self) -> ApiResult<()> {
         if self.principal.is_admin() { Ok(()) } else { Err(ApiError::forbidden("Administrator access required")) }
     }

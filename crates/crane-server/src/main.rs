@@ -17,9 +17,10 @@ async fn main() -> anyhow::Result<()> {
         crane_server::jobs::spawn_snapshots(
             state.clone(),
             std::time::Duration::from_secs(config.snapshot_interval),
-            shutdown_rx,
+            shutdown_rx.clone(),
         );
     }
+    crane_server::jobs::spawn_git_auto_update(state.clone(), shutdown_rx);
     let app = crane_server::api::router(state);
 
     if config.http_disabled && config.https_disabled {

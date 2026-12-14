@@ -11,7 +11,7 @@ pub mod error;
 mod groups;
 mod registries;
 mod sso;
-mod stacks;
+pub mod stacks;
 mod system;
 mod teams;
 mod users;
@@ -80,6 +80,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stacks", get(stacks::list).post(stacks::create_legacy))
         .route("/api/stacks/create/standalone/string", post(stacks::create_standalone_string))
         .route("/api/stacks/create/kubernetes/string", post(stacks::create_kubernetes_string))
+        .route("/api/stacks/create/standalone/repository", post(stacks::create_repository_standalone))
+        .route("/api/stacks/create/kubernetes/repository", post(stacks::create_repository_kubernetes))
+        .route("/api/stacks/{id}/git", post(stacks::git_update))
+        .route("/api/stacks/{id}/git/redeploy", put(stacks::git_redeploy))
+        .route("/api/stacks/webhooks/{webhook}", post(stacks::webhook))
         .route("/api/stacks/{id}", get(stacks::get).put(stacks::update).delete(stacks::delete))
         .route("/api/stacks/{id}/file", get(stacks::file))
         .route("/api/stacks/{id}/start", post(stacks::start))

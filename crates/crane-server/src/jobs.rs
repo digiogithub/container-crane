@@ -100,6 +100,21 @@ pub async fn snapshot_all(state: &AppState) {
     while set.join_next().await.is_some() {}
 }
 
+/// Checks git stacks with auto-update every minute until `shutdown` fires.
+pub fn spawn_git_auto_update(state: AppState, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(60));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = tick.tick() => crate::api::stacks::auto_update_tick(&state).await,
+                _ = shutdown.changed() => break,
+            }
+        }
+        tracing::debug!("git auto-update job stopped");
+    });
+}
+
 /// Runs [`snapshot_all`] every `interval` until `shutdown` fires.
 pub fn spawn_snapshots(state: AppState, interval: Duration, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     tokio::spawn(async move {

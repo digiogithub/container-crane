@@ -46,7 +46,7 @@ fn dto(state: &AppState, s: &StackRecord) -> Stack {
         kind: s.stack_type,
         endpoint_id: s.environment_id,
         swarm_id: s.swarm_id.clone().unwrap_or_default(),
-        entry_point: s.entry_point.clone(),
+        entry_point: s.entry_point.strip_prefix(git::REPO_PREFIX).unwrap_or(&s.entry_point).to_owned(),
         env: s.env.iter().map(|e| Pair { name: e.name.clone(), value: e.value.clone() }).collect(),
         status: s.status,
         project_path: dir(state, s.id).display().to_string(),
@@ -56,9 +56,9 @@ fn dto(state: &AppState, s: &StackRecord) -> Stack {
         updated_by: s.updated_by.clone(),
         namespace: s.namespace.clone().unwrap_or_default(),
         resource_control: None,
-        git_config: None,
-        auto_update: None,
-        webhook: String::new(),
+        git_config: s.git.as_ref().map(git::config_json),
+        auto_update: s.git.as_ref().map(|g| git::auto_update_json(g, s.webhook.as_deref())),
+        webhook: s.webhook.clone().unwrap_or_default(),
     }
 }
 
@@ -112,6 +112,12 @@ async fn write_files(state: &AppState, id: i64, content: &str, env: &[EnvVar]) -
     let d = dir(state, id);
     tokio::fs::create_dir_all(&d).await.map_err(ApiError::internal)?;
     tokio::fs::write(d.join(ENTRY), content).await.map_err(ApiError::internal)?;
+    write_env_file(state, id, env).await
+}
+
+async fn write_env_file(state: &AppState, id: i64, env: &[EnvVar]) -> ApiResult<()> {
+    let d = dir(state, id);
+    tokio::fs::create_dir_all(&d).await.map_err(ApiError::internal)?;
     let env_text: String = env.iter().map(|e| format!("{}={}\n", e.name, e.value)).collect();
     tokio::fs::write(d.join("stack.env"), env_text).await.map_err(ApiError::internal)?;
     Ok(())
@@ -132,7 +138,7 @@ async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: A
     let creds = crane_docker::compose::Credentials { tls: tls.as_ref(), registries: &registries };
     let d = dir(state, stack.id);
     compose(state)
-        .run(&addr, &creds, &d, &project, &d.join(ENTRY), Some(&d.join("stack.env")), action)
+        .run(&addr, &creds, &d, &project, &d.join(&stack.entry_point), Some(&d.join("stack.env")), action)
         .await
         .map_err(|e| e.to_string())
 }
@@ -228,8 +234,11 @@ pub async fn create_legacy(
     match (q.kind, q.method.as_str()) {
         (COMPOSE, "string") => create_compose(state, auth, q.endpoint_id, parse_body(&body)?).await,
         (KUBERNETES, "string") => create_kubernetes(state, auth, q.endpoint_id, parse_body(&body)?).await,
+        (COMPOSE | KUBERNETES, "repository") => {
+            git::create_legacy_repository(state, auth, q.endpoint_id, q.kind, &body).await
+        }
         _ => Err(ApiError::bad_request(
-            "Only method=string with type=2 (compose) or type=3 (kubernetes) is supported yet",
+            "Only method=string or method=repository with type=2 (compose) or type=3 (kubernetes) is supported yet",
         )),
     }
 }
@@ -284,6 +293,10 @@ pub async fn update(
     if !state.try_lock_stack(id) {
         return Err(busy());
     }
+    if s.git.is_some() && p.stackfilecontent.as_deref().is_some_and(|c| !c.trim().is_empty()) {
+        state.unlock_stack(id);
+        return Err(ApiError::bad_request("This stack is deployed from git: change the repository and redeploy"));
+    }
     if s.stack_type == KUBERNETES {
         let r = kube_update(&state, &auth, &s, &env, &p).await;
         state.unlock_stack(id);
@@ -295,11 +308,17 @@ pub async fn update(
             Some(e) => env_vars(e)?,
             None => s.env.clone(),
         };
-        let content = match &p.stackfilecontent {
-            Some(c) if !c.trim().is_empty() => c.clone(),
-            _ => tokio::fs::read_to_string(dir(&state, id).join(&s.entry_point)).await.map_err(ApiError::internal)?,
-        };
-        write_files(&state, id, &content, &vars).await?;
+        if s.git.is_some() {
+            write_env_file(&state, id, &vars).await?;
+        } else {
+            let content = match &p.stackfilecontent {
+                Some(c) if !c.trim().is_empty() => c.clone(),
+                _ => {
+                    tokio::fs::read_to_string(dir(&state, id).join(&s.entry_point)).await.map_err(ApiError::internal)?
+                }
+            };
+            write_files(&state, id, &content, &vars).await?;
+        }
         state.store().update_stack_env(id, &vars, &auth.user.username).await?;
         state.store().set_stack_status(id, status::DEPLOYING, "").await?;
         Ok::<_, ApiError>(())
@@ -361,8 +380,17 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     }
     let _ = tokio::fs::remove_dir_all(dir(&state, id)).await;
     state.store().delete_stack(id).await?;
+    if let Some(sid) = s.git.as_ref().and_then(|g| g.password_secret) {
+        let _ = state.store().delete_secret(sid).await;
+    }
     Ok(StatusCode::NO_CONTENT)
 }
+
+#[path = "stacks_git.rs"]
+mod git;
+pub use git::{
+    auto_update_tick, create_repository_kubernetes, create_repository_standalone, git_redeploy, git_update, webhook,
+};
 
 // ---------------------------------------------------------------------------------
 // Kubernetes manifest stacks (server-side apply, synchronous like the reference).
@@ -496,15 +524,34 @@ async fn kube_update(
     env: &Environment,
     p: &StackUpdate,
 ) -> ApiResult<()> {
-    let namespace = s.namespace.clone().unwrap_or_else(|| "default".into());
-    let client = kube_client(state, env).await?;
     let old_yaml = stored_manifest(state, s).await?;
     let new_yaml = p.stackfilecontent.clone().filter(|c| !c.trim().is_empty()).unwrap_or_else(|| old_yaml.clone());
-    let (objects, resolved) = kube_plan(state, auth, env, &client, &new_yaml, &namespace).await?;
+    kube_apply(state, auth, s, env, &old_yaml, &new_yaml, p.prune).await?;
+    if s.git.is_none() {
+        tokio::fs::write(dir(state, s.id).join(&s.entry_point), &new_yaml).await.map_err(ApiError::internal)?;
+    }
+    state.store().update_stack_env(s.id, &[], &auth.user.username).await?;
+    state.store().set_stack_status(s.id, status::ACTIVE, "").await?;
+    Ok(())
+}
+
+/// Applies `new_yaml`; with `prune`, deletes objects only `old_yaml` had.
+async fn kube_apply(
+    state: &AppState,
+    auth: &Auth,
+    s: &StackRecord,
+    env: &Environment,
+    old_yaml: &str,
+    new_yaml: &str,
+    prune: bool,
+) -> ApiResult<()> {
+    let namespace = s.namespace.clone().unwrap_or_else(|| "default".into());
+    let client = kube_client(state, env).await?;
+    let (objects, resolved) = kube_plan(state, auth, env, &client, new_yaml, &namespace).await?;
     crane_kube::apply::apply(&client, &objects, &resolved, &s.name).await.map_err(apply_err)?;
-    if p.prune {
+    if prune {
         // Delete objects the previous manifest had and the new one does not.
-        if let Ok(old) = crane_kube::apply::parse(&old_yaml) {
+        if let Ok(old) = crane_kube::apply::parse(old_yaml) {
             let gone: Vec<ManifestObject> = old
                 .into_iter()
                 .filter(|o| {
@@ -521,9 +568,6 @@ async fn kube_update(
             }
         }
     }
-    tokio::fs::write(dir(state, s.id).join(&s.entry_point), &new_yaml).await.map_err(ApiError::internal)?;
-    state.store().update_stack_env(s.id, &[], &auth.user.username).await?;
-    state.store().set_stack_status(s.id, status::ACTIVE, "").await?;
     Ok(())
 }
 

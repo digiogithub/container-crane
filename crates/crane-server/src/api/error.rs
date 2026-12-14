@@ -12,6 +12,16 @@ pub struct ApiError {
     pub details: String,
 }
 
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.details.is_empty() {
+            f.write_str(self.message)
+        } else {
+            write!(f, "{}: {}", self.message, self.details)
+        }
+    }
+}
+
 impl ApiError {
     pub fn new(status: StatusCode, message: &'static str, details: impl Into<String>) -> Self {
         Self { status, message, details: details.into() }

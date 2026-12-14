@@ -32,7 +32,7 @@ pub use namespaces::NamespaceAccess;
 pub use registries::{NewRegistry, RegistryRecord};
 pub use snapshots::Snapshot;
 pub use sso::SsoIdentity;
-pub use stacks::{EnvVar, NewStack, StackRecord};
+pub use stacks::{EnvVar, GitConfig, NewStack, StackRecord};
 pub use teams::{Membership, TeamRecord};
 pub use users::{NewUser, UserRecord};
 

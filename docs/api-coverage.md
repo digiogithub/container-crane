@@ -71,9 +71,14 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT | `/api/stacks/{id}` | ✅ | file, env, `PullImage`/`RepullImageAndRedeploy` | `stacks.rs::compose_lifecycle_against_local_docker` |
 | POST | `/api/stacks/{id}/start`, `/stop` | ✅ | | `stacks.rs::compose_lifecycle_against_local_docker` |
 | DELETE | `/api/stacks/{id}` | ✅ | `compose down`, then files and record | `stacks.rs::compose_lifecycle_against_local_docker` |
-| POST | `/api/stacks/create/standalone/file`, `/repository` | ⬜ M2 | | |
+| POST | `/api/stacks/create/standalone/repository`, `/kubernetes/repository`, legacy `method=repository` | ✅ | https/http remotes only; credentials via askpass (never in URLs or logs); entry file must stay inside the clone (symlinks refused); `AdditionalFiles` refused for now | `git_stacks.rs::*` |
+| PUT | `/api/stacks/{id}/git/redeploy` | ✅ | new reference, credentials, env; `Prune` for manifests | `git_stacks.rs::*` |
+| POST | `/api/stacks/{id}/git` | ✅ | settings and `AutoUpdate` (interval ≥ 1m, webhook UUID) without redeploy | `git_stacks.rs::*` |
+| POST | `/api/stacks/webhooks/{uuid}` | ✅ | unauthenticated; redeploys with the permissions of the user who last deployed | `git_stacks.rs::git_stack_create_webhook_redeploy_and_auto_update` |
+| — | auto-update polling | ✅ | `git ls-remote` every interval, redeploy on change | `git_stacks.rs::git_stack_create_webhook_redeploy_and_auto_update` |
+| POST | `/api/stacks/create/standalone/file` | ⬜ M2 | | |
 | POST | `/api/stacks/create/kubernetes/string`, `/api/stacks?type=3&method=string` | ✅ | server-side apply, prune on update | `kube_stacks.rs` (ignored, needs k3s) |
-| * | swarm stacks, git redeploy, webhooks, migrate | ⬜ M2/M3 | | |
+| * | swarm stacks, migrate, stack file webhooks for non-git stacks | ⬜ M2/M3 | | |
 
 ## Native API (`/api/crane/*`, not part of the compatible surface)
 

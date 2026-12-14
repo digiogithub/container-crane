@@ -70,6 +70,85 @@ pub struct StackUpdate {
     pub repullimageandredeploy: bool,
 }
 
+/// `AutoUpdate` settings of git stacks.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct AutoUpdatePayload {
+    #[serde(default)]
+    pub interval: String,
+    #[serde(default)]
+    pub webhook: String,
+    #[serde(default)]
+    pub forcepullimage: bool,
+    #[serde(default)]
+    pub forceupdate: bool,
+}
+
+/// `POST /api/stacks/create/{standalone,kubernetes}/repository` body.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct StackCreateRepository {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub stackname: String,
+    #[serde(default)]
+    pub namespace: Option<String>,
+    #[serde(default)]
+    pub repositoryurl: String,
+    #[serde(default)]
+    pub repositoryreferencename: String,
+    /// Compose file path (standalone).
+    #[serde(default)]
+    pub composefile: String,
+    /// Manifest path (kubernetes).
+    #[serde(default)]
+    pub manifestfile: String,
+    /// Older clients' name for the file path.
+    #[serde(default)]
+    pub repositoryfilepath: String,
+    #[serde(default)]
+    pub additionalfiles: Vec<String>,
+    #[serde(default)]
+    pub repositoryauthentication: bool,
+    #[serde(default)]
+    pub repositoryusername: String,
+    #[serde(default)]
+    pub repositorypassword: String,
+    #[serde(default)]
+    pub env: Vec<Pair>,
+    #[serde(default)]
+    pub autoupdate: Option<AutoUpdatePayload>,
+    #[serde(default)]
+    pub tlsskipverify: bool,
+}
+
+/// `PUT /api/stacks/{id}/git/redeploy` and `POST /api/stacks/{id}/git` body.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct StackGitUpdate {
+    #[serde(default)]
+    pub repositoryreferencename: Option<String>,
+    #[serde(default)]
+    pub repositoryauthentication: Option<bool>,
+    #[serde(default)]
+    pub repositoryusername: Option<String>,
+    #[serde(default)]
+    pub repositorypassword: Option<String>,
+    #[serde(default)]
+    pub env: Option<Vec<Pair>>,
+    #[serde(default)]
+    pub autoupdate: Option<AutoUpdatePayload>,
+    #[serde(default)]
+    pub tlsskipverify: Option<bool>,
+    #[serde(default)]
+    pub prune: bool,
+    #[serde(default)]
+    pub pullimage: bool,
+    #[serde(default)]
+    pub repullimageandredeploy: bool,
+}
+
 /// `GET /api/stacks/{id}/file` response.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "PascalCase")]
@@ -89,6 +168,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!((p.name.as_str(), p.swarmid.as_deref(), p.env.len()), ("web", Some("s"), 1));
+    }
+
+    #[test]
+    fn repository_payload_parses() {
+        let p: StackCreateRepository = crate::input::parse(
+            br#"{"Name":"web","RepositoryURL":"https://g/r.git","RepositoryReferenceName":"refs/heads/main","ComposeFile":"c.yml","AutoUpdate":{"Interval":"5m","Webhook":"u","ForcePullImage":true}}"#,
+        )
+        .unwrap();
+        let au = p.autoupdate.unwrap();
+        assert_eq!((p.composefile.as_str(), au.interval.as_str(), au.forcepullimage), ("c.yml", "5m", true));
     }
 
     #[test]
