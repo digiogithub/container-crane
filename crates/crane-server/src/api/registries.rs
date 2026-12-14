@@ -126,6 +126,143 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Debug, serde::Deserialize)]
+struct PingPayload {
+    #[serde(default)]
+    id: Option<i64>,
+    #[serde(default, rename = "type")]
+    kind: Option<i64>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    authentication: Option<bool>,
+    #[serde(default)]
+    username: Option<String>,
+    #[serde(default)]
+    password: Option<String>,
+    #[serde(default)]
+    tlsskipverify: bool,
+}
+
+/// The registry API base for a registry host (`docker.io` lives elsewhere).
+fn api_base(url: &str) -> String {
+    let url = url.trim().trim_end_matches('/');
+    let (scheme, host) = match url.split_once("://") {
+        Some((s, h)) => (s, h),
+        None => ("https", url),
+    };
+    let host = host.split('/').next().unwrap_or_default();
+    let host = if matches!(host, "docker.io" | "index.docker.io") { "registry-1.docker.io" } else { host };
+    format!("{scheme}://{host}")
+}
+
+/// `key="value"` parameters of a `WWW-Authenticate` challenge.
+fn challenge_params(h: &str) -> std::collections::BTreeMap<String, String> {
+    let mut out = std::collections::BTreeMap::new();
+    let rest = h.split_once(' ').map(|(_, r)| r).unwrap_or_default();
+    let mut s = rest;
+    while let Some((k, v)) = s.split_once('=') {
+        let k = k.trim().trim_start_matches(',').trim().to_ascii_lowercase();
+        let v = v.trim_start();
+        let (val, next) = if let Some(q) = v.strip_prefix('"') {
+            match q.split_once('"') {
+                Some((val, next)) => (val, next),
+                None => (q, ""),
+            }
+        } else {
+            v.split_once(',').unwrap_or((v, ""))
+        };
+        out.insert(k, val.to_owned());
+        s = next.trim_start_matches(',');
+    }
+    out
+}
+
+/// Checks the registry answers its API (`/v2/`) with the given credentials, following
+/// Basic or Bearer token challenges.
+async fn ping_registry(http: &reqwest::Client, url: &str, creds: Option<(&str, &str)>) -> ApiResult<()> {
+    let unreachable =
+        |e: reqwest::Error| ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the registry", e.to_string());
+    let denied = || ApiError::bad_request("The registry refused the credentials");
+    let v2 = format!("{}/v2/", api_base(url));
+    let res = http.get(&v2).send().await.map_err(unreachable)?;
+    if res.status().is_success() {
+        return Ok(());
+    }
+    if res.status() != StatusCode::UNAUTHORIZED {
+        return Err(ApiError::bad_request(format!("Not a registry API (HTTP {} on /v2/)", res.status().as_u16())));
+    }
+    let challenge = res.headers().get("www-authenticate").and_then(|h| h.to_str().ok()).unwrap_or_default().to_owned();
+    let Some((user, pass)) = creds else {
+        return Err(ApiError::bad_request("The registry needs authentication"));
+    };
+    let authed = if challenge.to_ascii_lowercase().starts_with("bearer") {
+        let p = challenge_params(&challenge);
+        let realm = p.get("realm").ok_or_else(|| ApiError::bad_request("Invalid authentication challenge"))?;
+        if !realm.starts_with("https://") && !realm.starts_with("http://") {
+            return Err(ApiError::bad_request("Invalid authentication challenge"));
+        }
+        let mut q = vec![("account", user.to_owned())];
+        if let Some(s) = p.get("service") {
+            q.push(("service", s.clone()));
+        }
+        let res = http.get(realm).query(&q).basic_auth(user, Some(pass)).send().await.map_err(unreachable)?;
+        if !res.status().is_success() {
+            return Err(denied());
+        }
+        let body: serde_json::Value = res.json().await.map_err(unreachable)?;
+        let token = body.get("token").or_else(|| body.get("access_token")).and_then(|t| t.as_str()).unwrap_or_default();
+        http.get(&v2).bearer_auth(token).send().await.map_err(unreachable)?
+    } else {
+        http.get(&v2).basic_auth(user, Some(pass)).send().await.map_err(unreachable)?
+    };
+    if authed.status().is_success() { Ok(()) } else { Err(denied()) }
+}
+
+/// `POST /api/registries/ping` (admin): checks a registry's address and credentials.
+/// `Id` reuses a stored registry's password when none is given. 204 when it answers.
+pub async fn ping(State(state): State<AppState>, auth: Auth, body: Bytes) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    let p: PingPayload = parse_body(&body)?;
+    let current = match p.id {
+        Some(id) => Some(state.store().registry(id).await?),
+        None => None,
+    };
+    let mut url = p.url.or(current.as_ref().map(|c| c.url.clone())).unwrap_or_default();
+    if url.trim().is_empty() {
+        url = match p.kind.or(current.as_ref().map(|c| c.kind)) {
+            Some(registry_type::DOCKER_HUB) => "docker.io".into(),
+            Some(registry_type::GITHUB) => "ghcr.io".into(),
+            Some(registry_type::QUAY) => "quay.io".into(),
+            _ => return Err(ApiError::bad_request("URL is required")),
+        };
+    }
+    if url.chars().any(char::is_whitespace) {
+        return Err(ApiError::bad_request("Invalid URL"));
+    }
+    let use_auth = p.authentication.unwrap_or_else(|| {
+        p.password.as_deref().is_some_and(|s| !s.is_empty())
+            || current.as_ref().is_some_and(|c| c.password_secret.is_some())
+    });
+    let username = p.username.or(current.as_ref().map(|c| c.username.clone())).unwrap_or_default();
+    let password = match (p.password.filter(|s| !s.is_empty()), current.as_ref().and_then(|c| c.password_secret)) {
+        (Some(pw), _) => pw,
+        (None, Some(sid)) if use_auth => {
+            let ct = state.store().secret(sid).await?;
+            String::from_utf8(state.secrets().decrypt(&ct).map_err(ApiError::internal)?).map_err(ApiError::internal)?
+        }
+        _ => String::new(),
+    };
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .danger_accept_invalid_certs(p.tlsskipverify)
+        .build()
+        .map_err(ApiError::internal)?;
+    let creds = use_auth.then_some((username.as_str(), password.as_str()));
+    ping_registry(&http, &url, creds).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// On whose behalf registry credentials are used.
 pub enum RegistryUser<'a> {
     /// The server itself (service webhooks): every registry.

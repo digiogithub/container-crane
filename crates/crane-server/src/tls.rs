@@ -48,6 +48,32 @@ fn write_private(p: &Path, data: &[u8]) -> Result<(), TlsError> {
     f.write_all(data).map_err(|e| TlsError::Write(p.to_owned(), e))
 }
 
+/// Marker file: the certificate under `<data>/certs/` was uploaded (`PUT /api/ssl`).
+const UPLOADED: &str = "uploaded";
+
+/// Paths of the managed certificate and key.
+pub fn managed_paths(data: &Path) -> (PathBuf, PathBuf) {
+    let dir = data.join("certs");
+    (dir.join("cert.pem"), dir.join("key.pem"))
+}
+
+/// Whether the managed certificate was uploaded rather than generated.
+pub fn managed_uploaded(data: &Path) -> bool {
+    data.join("certs").join(UPLOADED).exists()
+}
+
+/// Stores an uploaded certificate and key as the managed pair (replacing the
+/// self-signed one).
+pub fn store_uploaded(data: &Path, cert_pem: &[u8], key_pem: &[u8]) -> Result<(), TlsError> {
+    let dir = data.join("certs");
+    std::fs::create_dir_all(&dir).map_err(|e| TlsError::Write(dir.clone(), e))?;
+    let (cp, kp) = managed_paths(data);
+    write_private(&kp, key_pem)?;
+    std::fs::write(&cp, cert_pem).map_err(|e| TlsError::Write(cp.clone(), e))?;
+    let m = dir.join(UPLOADED);
+    std::fs::write(&m, b"").map_err(|e| TlsError::Write(m.clone(), e))
+}
+
 /// Uses `cert`/`key` when given, otherwise loads or creates `<data>/certs/{cert,key}.pem`.
 pub fn load_or_create(data: &Path, cert: Option<&Path>, key: Option<&Path>) -> Result<Material, TlsError> {
     match (cert, key) {
@@ -58,7 +84,8 @@ pub fn load_or_create(data: &Path, cert: Option<&Path>, key: Option<&Path>) -> R
     let dir = data.join("certs");
     let (cp, kp) = (dir.join("cert.pem"), dir.join("key.pem"));
     if cp.exists() && kp.exists() {
-        return Ok(Material { cert_pem: read(&cp)?, key_pem: read(&kp)?, self_signed: true });
+        let self_signed = !dir.join(UPLOADED).exists();
+        return Ok(Material { cert_pem: read(&cp)?, key_pem: read(&kp)?, self_signed });
     }
     std::fs::create_dir_all(&dir).map_err(|e| TlsError::Write(dir.clone(), e))?;
     let mut names = vec!["localhost".to_owned(), "127.0.0.1".to_owned(), "::1".to_owned()];

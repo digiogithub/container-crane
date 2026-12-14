@@ -36,6 +36,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/DELETE | `/api/endpoints/{id}/kubernetes/helm/{release}` | 🟡 | status + `values` + `manifest` (`revision`); uninstall | `helm.rs::releases_with_the_users_rights` (k3s) |
 | GET | `/api/endpoints/{id}/kubernetes/helm/{release}/history` | 🟡 | | `helm.rs::releases_with_the_users_rights` (k3s) |
 | POST | `/api/endpoints/{id}/kubernetes/helm/{release}/rollback` | 🟡 | `revision` optional (previous) | `helm.rs::releases_with_the_users_rights` (k3s) |
+| GET/PUT | `/api/ssl` | ✅ | administrators; PEM `cert`+`key` checked to match, stored under `<data>/certs/` and hot-reloaded into the HTTPS listener (409 when set by `--tls-cert`); `httpEnabled` applies on the next start (refused when HTTPS is off) | `ssl.rs::ssl_settings_store_an_uploaded_certificate` |
 | GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h), `TemplatesURL`, `HelmRepositoryURL`; telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
 | GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
@@ -178,7 +179,9 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 
 | Method | Path | Status | Notes | Test |
 |---|---|---|---|---|
-| GET/POST | `/api/registries` | 🟡 | password write-only, stored encrypted; no per-environment registry access yet (any user who may pull uses them) | `docker_proxy.rs::registries_crud_and_pull_credentials` |
+| GET/POST | `/api/registries` | ✅ | password write-only, stored encrypted; per-environment access via `/api/endpoints/{id}/registries/{registry}` | `docker_proxy.rs::registries_crud_and_pull_credentials` |
+| POST | `/api/registries/ping` | ✅ | administrators; `GET /v2/` following Basic or Bearer token challenges; `Id` reuses the stored password; 204, 400 (refused/needs auth), 502 (unreachable); `TLSSkipVerify` | `docker_proxy.rs::registry_ping_follows_token_challenges` |
+| POST | `/api/registries/{id}/configure` | ⛔ | registry browsing is not implemented | |
 | GET/PUT/DELETE | `/api/registries/{id}` | ✅ | empty password on update keeps the stored one | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | — | pull credentials | ✅ | `images/create` gets `X-Registry-Auth` by image host, or from an upstream `{"registryId": N}` reference; compose gets a temporary `config.json` | `stacks.rs::private_registry_pulls_and_compose_deploys` (ignored, local registry) |
 | — | build credentials | ✅ | `POST /build` through the Docker proxy streams the context and gets `X-Registry-Config` with the stored credentials (unless the client sent one) | `docker_proxy.rs::registries_crud_and_pull_credentials` |

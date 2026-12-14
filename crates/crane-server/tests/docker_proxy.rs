@@ -1516,3 +1516,71 @@ async fn registry_access_per_environment() {
     let (_, list) = call(&t.router, Method::GET, "/api/registries", &t.admin, None).await;
     assert_eq!(list[0]["RegistryAccesses"], json!({}));
 }
+
+/// A registry API that hands out tokens for `me:pw` (Bearer challenge).
+async fn fake_registry() -> String {
+    use axum::http::{HeaderMap, StatusCode as S};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let realm = format!("Bearer realm=\"{base}/token\",service=\"reg\"");
+    let app = axum::Router::new()
+        .route(
+            "/v2/",
+            axum::routing::get(move |h: HeaderMap| {
+                let realm = realm.clone();
+                async move {
+                    if h.get("authorization").is_some_and(|v| v == "Bearer good-token") {
+                        (S::OK, [("www-authenticate", String::new())])
+                    } else {
+                        (S::UNAUTHORIZED, [("www-authenticate", realm)])
+                    }
+                }
+            }),
+        )
+        .route(
+            "/token",
+            axum::routing::get(|h: HeaderMap| async move {
+                // base64("me:pw")
+                if h.get("authorization").is_some_and(|v| v == "Basic bWU6cHc=") {
+                    (S::OK, axum::Json(json!({"token": "good-token"})))
+                } else {
+                    (S::UNAUTHORIZED, axum::Json(json!({})))
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    base
+}
+
+#[tokio::test]
+async fn registry_ping_follows_token_challenges() {
+    let t = setup().await;
+    let url = fake_registry().await;
+    let ping = |body: Value| call(&t.router, Method::POST, "/api/registries/ping", &t.admin, Some(body));
+    assert_eq!(ping(json!({"URL": url, "Authentication": true, "Username": "me", "Password": "pw"})).await.0, 204);
+    let (st, v) = ping(json!({"URL": url, "Authentication": true, "Username": "me", "Password": "no"})).await;
+    assert_eq!(st, 400, "{v}");
+    assert_eq!(ping(json!({"URL": url})).await.0, 400, "anonymous");
+    assert_eq!(ping(json!({"URL": "http://127.0.0.1:1"})).await.0, 502);
+    // A stored registry's password is reused when none is given.
+    let (_, r) = call(
+        &t.router,
+        Method::POST,
+        "/api/registries",
+        &t.admin,
+        Some(json!({"Name": "r", "Type": 3, "URL": url, "Authentication": true, "Username": "me", "Password": "pw"})),
+    )
+    .await;
+    assert_eq!(ping(json!({"Id": r["Id"]})).await.0, 204);
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    assert!(u["Id"].is_i64());
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    assert_eq!(call(&t.router, Method::POST, "/api/registries/ping", &dev, Some(json!({"Id": r["Id"]}))).await.0, 403);
+}

@@ -30,6 +30,7 @@ async fn main() -> anyhow::Result<()> {
         let tls = axum_server::tls_rustls::RustlsConfig::from_pem(m.cert_pem, m.key_pem)
             .await
             .context("loading the HTTPS certificate")?;
+        state.set_https(tls.clone());
         let handle = axum_server::Handle::new();
         let mut stop = stop_tx.subscribe();
         let h = handle.clone();
@@ -48,7 +49,11 @@ async fn main() -> anyhow::Result<()> {
                 .with_context(|| format!("HTTPS listener on {addr}"))
         });
     }
-    if !config.http_disabled {
+    let http_off = state.runtime_settings().await.http_enabled == Some(false) && !config.https_disabled;
+    if http_off {
+        tracing::warn!("plain HTTP is disabled in the settings: only HTTPS is served");
+    }
+    if !config.http_disabled && !http_off {
         let listener =
             tokio::net::TcpListener::bind(config.bind).await.with_context(|| format!("binding {}", config.bind))?;
         tracing::info!(addr = %config.bind, "HTTP listening");

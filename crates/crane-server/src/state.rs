@@ -37,6 +37,9 @@ pub struct RuntimeSettings {
     /// MCP management tools offered; default true.
     #[serde(default)]
     pub mcp_write_tools: Option<bool>,
+    /// Plain HTTP listener started (`/api/ssl`); default true. Applied on the next start.
+    #[serde(default)]
+    pub http_enabled: Option<bool>,
 }
 
 const RUNTIME_SETTINGS: &str = "runtime_settings";
@@ -65,6 +68,8 @@ struct Inner {
     /// Set when the process should exit to be restarted (a staged restore).
     restart: tokio::sync::watch::Sender<bool>,
     templates_cache: tokio::sync::Mutex<Option<(Instant, String, Arc<serde_json::Value>)>>,
+    /// The running HTTPS listener's configuration, reloaded when a certificate is uploaded.
+    https: Mutex<Option<axum_server::tls_rustls::RustlsConfig>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -114,6 +119,7 @@ impl AppState {
                 started: Instant::now(),
                 restart: tokio::sync::watch::channel(false).0,
                 templates_cache: tokio::sync::Mutex::new(None),
+                https: Mutex::new(None),
             }),
         })
     }
@@ -330,6 +336,16 @@ impl AppState {
     }
 
     /// Outbound HTTP client (identity providers).
+    /// Registers the HTTPS listener's configuration (main).
+    pub fn set_https(&self, c: axum_server::tls_rustls::RustlsConfig) {
+        *self.inner.https.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(c);
+    }
+
+    /// The HTTPS listener's configuration, when one runs.
+    pub fn https(&self) -> Option<axum_server::tls_rustls::RustlsConfig> {
+        self.inner.https.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
     pub fn http(&self) -> &reqwest::Client {
         &self.inner.http
     }
