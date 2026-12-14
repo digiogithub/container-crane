@@ -504,6 +504,72 @@ pub async fn for_environment(
     ))
 }
 
+/// `GET /api/endpoints/{id}/dockerhub/{registryId}`: Docker Hub pull limits
+/// `{limit, remaining}` for a Docker Hub registry usable on the environment (`0`:
+/// anonymous pulls), read from the rate-limit headers Docker Hub returns. Both are 0
+/// when Docker Hub sends none (accounts without a limit). Asked from this server, so
+/// for edge and agent environments the limit is the server's, not the remote host's.
+pub async fn dockerhub_limits(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, registry)): Path<(i64, i64)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let env = state.store().environment(id).await?;
+    if !super::environments::access(&state, &auth, &env).await?.has_any() {
+        return Err(ApiError::forbidden("No access to this environment"));
+    }
+    let creds = if registry == 0 {
+        None
+    } else {
+        let r = usable(&state, &env, RegistryUser::User(&auth))
+            .await?
+            .into_iter()
+            .find(|r| r.id == registry)
+            .ok_or_else(|| ApiError::not_found("Registry not found"))?;
+        if r.kind != crane_compat::registries::registry_type::DOCKER_HUB {
+            return Err(ApiError::bad_request("Not a Docker Hub registry"));
+        }
+        state.registry_auth(&r).await.map_err(ApiError::internal)?.map(|a| (a.username, a.password))
+    };
+    let custom = state.config().dockerhub_endpoint.clone();
+    let auth_base = custom.clone().unwrap_or_else(|| "https://auth.docker.io".into());
+    let registry_base = custom.unwrap_or_else(|| "https://registry-1.docker.io".into());
+    let http =
+        reqwest::Client::builder().timeout(std::time::Duration::from_secs(15)).build().map_err(ApiError::internal)?;
+    let unreachable = |e: reqwest::Error| {
+        ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach Docker Hub", e.without_url().to_string())
+    };
+    // The probe image Docker Hub documents for reading the limits; a HEAD does not count.
+    const PROBE: &str = "ratelimitpreview/test";
+    let mut req = http
+        .get(format!("{auth_base}/token"))
+        .query(&[("service", "registry.docker.io"), ("scope", &format!("repository:{PROBE}:pull"))]);
+    if let Some((user, pass)) = &creds {
+        req = req.basic_auth(user, Some(pass));
+    }
+    let res = req.send().await.map_err(unreachable)?;
+    if !res.status().is_success() {
+        return Err(ApiError::bad_request("Docker Hub refused the registry credentials"));
+    }
+    let token: serde_json::Value = res.json().await.map_err(unreachable)?;
+    let token = token["token"].as_str().or(token["access_token"].as_str()).unwrap_or_default().to_owned();
+    let res = http
+        .head(format!("{registry_base}/v2/{PROBE}/manifests/latest"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .map_err(unreachable)?;
+    let header = |name: &str| -> i64 {
+        res.headers()
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split(';').next())
+            .and_then(|n| n.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    Ok(Json(serde_json::json!({"limit": header("ratelimit-limit"), "remaining": header("ratelimit-remaining")})))
+}
+
 /// `PUT /api/endpoints/{id}/registries/{registryId}` (admin): who may use the registry
 /// on that environment (empty policies: administrators only, as the reference does);
 /// `{"Unrestricted": true}` makes it usable by everyone allowed to use registries.

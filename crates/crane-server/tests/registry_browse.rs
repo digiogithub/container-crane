@@ -305,3 +305,88 @@ async fn management_configuration_drives_browsing() {
     let del = format!("/api/registries/{id}");
     assert_eq!(call(&app, "DELETE", &del, Some(&admin), None).await.0, StatusCode::NO_CONTENT);
 }
+
+/// Docker Hub as far as the pull-limit probe goes: a token endpoint (anonymous, or
+/// `USER`/`PASS`) and the probe manifest with the rate-limit headers.
+async fn start_hub() -> String {
+    async fn hub(req: Request<Body>) -> Response {
+        let path = req.uri().path().to_owned();
+        let auth = req.headers().get("authorization").and_then(|h| h.to_str().ok()).unwrap_or_default().to_owned();
+        if path == "/token" {
+            let token = if auth.is_empty() {
+                "anon"
+            } else if auth == format!("Basic {}", base64_of(&format!("{USER}:{PASS}"))) {
+                "user"
+            } else {
+                return StatusCode::UNAUTHORIZED.into_response();
+            };
+            return json_response(StatusCode::OK, json!({"token": token}), &[]);
+        }
+        if path == "/v2/ratelimitpreview/test/manifests/latest" && req.method() == Method::HEAD {
+            let (limit, left) =
+                if auth == "Bearer user" { ("200;w=21600", "199;w=21600") } else { ("100;w=21600", "42;w=21600") };
+            let mut r = StatusCode::OK.into_response();
+            r.headers_mut().insert("ratelimit-limit", limit.parse().unwrap());
+            r.headers_mut().insert("ratelimit-remaining", left.parse().unwrap());
+            return r;
+        }
+        StatusCode::NOT_FOUND.into_response()
+    }
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(l, axum::Router::new().fallback(hub)).await.unwrap() });
+    base
+}
+
+#[tokio::test]
+async fn docker_hub_pull_limits() {
+    let hub = start_hub().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config::parse_from([
+        "container-crane",
+        "--data",
+        tmp.path().to_str().unwrap(),
+        "--no-setup-token",
+        "--dockerhub-endpoint",
+        &hub,
+    ]);
+    let state = AppState::open(cfg).await.unwrap();
+    let app = crane_server::api::router(state.clone());
+    let creds = json!({"Username": "root", "Password": "a-very-long-password"});
+    assert!(call(&app, "POST", "/api/users/admin/init", None, Some(creds)).await.0.is_success());
+    let admin = login(&app, "root", "a-very-long-password").await;
+    let env = state
+        .store()
+        .create_environment(crane_store::NewEnvironment {
+            id: None,
+            name: "e".into(),
+            kind: crane_core::model::EnvironmentKind::Docker,
+            url: "unix:///nowhere.sock".into(),
+            public_url: None,
+            group_id: 1,
+            tag_ids: vec![],
+        })
+        .await
+        .unwrap();
+    let limits = |r: i64| format!("/api/endpoints/{}/dockerhub/{r}", env.id);
+    let (s, v) = call(&app, "GET", &limits(0), Some(&admin), None).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"limit": 100, "remaining": 42})));
+
+    let hub_reg = json!({"Name": "hub", "Type": 6, "URL": "docker.io", "Authentication": true, "Username": USER, "Password": PASS});
+    let (s, r) = call(&app, "POST", "/api/registries", Some(&admin), Some(hub_reg)).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    let (s, v) = call(&app, "GET", &limits(r["Id"].as_i64().unwrap()), Some(&admin), None).await;
+    assert_eq!((s, v), (StatusCode::OK, json!({"limit": 200, "remaining": 199})));
+
+    let other = json!({"Name": "q", "Type": 3, "URL": "registry.example.com"});
+    let (_, q) = call(&app, "POST", "/api/registries", Some(&admin), Some(other)).await;
+    assert_eq!(
+        call(&app, "GET", &limits(q["Id"].as_i64().unwrap()), Some(&admin), None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(call(&app, "GET", &limits(999), Some(&admin), None).await.0, StatusCode::NOT_FOUND);
+    let user = json!({"Username": "dev", "Password": "dev-password-123", "Role": 2});
+    assert!(call(&app, "POST", "/api/users", Some(&admin), Some(user)).await.0.is_success());
+    let dev = login(&app, "dev", "dev-password-123").await;
+    assert_eq!(call(&app, "GET", &limits(0), Some(&dev), None).await.0, StatusCode::FORBIDDEN, "no access to e");
+}

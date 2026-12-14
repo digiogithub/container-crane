@@ -165,6 +165,11 @@ pub struct Config {
     #[arg(long, env = "AGENT_SECRET", hide_env_values = true)]
     pub agent_secret: Option<String>,
 
+    /// Docker Hub token and registry address instead of `https://auth.docker.io` and
+    /// `https://registry-1.docker.io` (tests; one server answering both).
+    #[arg(long, env = "CRANE_DOCKERHUB_ENDPOINT", hide = true)]
+    pub dockerhub_endpoint: Option<String>,
+
     /// ECR API address instead of `https://api.ecr.<region>.amazonaws.com` (tests).
     #[arg(long, env = "CRANE_ECR_ENDPOINT", hide = true)]
     pub ecr_endpoint: Option<String>,

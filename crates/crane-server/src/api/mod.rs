@@ -207,6 +207,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/stacks/name/{name}", delete(stacks::delete_by_name))
         .route("/api/roles", get(environments::roles))
         .route("/api/endpoints/{id}/registries", get(registries::for_environment))
+        .route("/api/endpoints/{id}/dockerhub/{registry}", get(registries::dockerhub_limits))
         .route("/api/endpoints/{id}/registries/{registry}", put(registries::set_access))
         .route("/api/endpoints/delete", post(environments::delete_batch))
         .route("/api/stacks/{id}/start", post(stacks::start))
