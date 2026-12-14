@@ -1,7 +1,8 @@
 //! Docker environment behind a real **edge agent** (contract test, local Docker only):
 //! edge key and the edge ID pinned at creation, heartbeat, the tunnel opened on demand
 //! (`REQUIRED` → `ACTIVE`), Docker API calls and a snapshot through it, the idle close
-//! and a second opening, and an exec console through the tunnel.
+//! and a second opening, an exec console through the tunnel, and that the agent refuses
+//! unsigned requests arriving through it.
 //!
 //! The test starts the agent itself, because its edge key only exists once the
 //! environment is created: `CRANE_TEST_EDGE_AGENT` names the agent image, run with the
@@ -197,4 +198,21 @@ async fn real_edge_agent() {
     .unwrap_or(false);
     let _ = ws.send(Message::Text("exit\n".into())).await;
     assert!(ok, "exec output through the edge tunnel was: {out:?}");
+
+    // A local process can reach the loopback port that carries the tunnel; the agent
+    // still checks the signature on what comes through it (ADR 0010).
+    let local = state.tunnels().local_port(id, Duration::from_secs(30)).await.unwrap();
+    let raw = async |req: &str| -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", local)).await.unwrap();
+        tcp.write_all(req.as_bytes()).await.unwrap();
+        let mut out = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(30), tcp.read_to_end(&mut out)).await;
+        String::from_utf8_lossy(&out).lines().next().unwrap_or_default().to_owned()
+    };
+    let unsigned = raw("GET /info HTTP/1.1\r\nHost: agent\r\nConnection: close\r\n\r\n").await;
+    assert!(unsigned.starts_with("HTTP/1.1 403"), "unsigned request through the tunnel: {unsigned}");
+    let ping = raw("GET /ping HTTP/1.1\r\nHost: agent\r\nConnection: close\r\n\r\n").await;
+    // Only the agent's unauthenticated ping answers without a signature.
+    assert!(ping.starts_with("HTTP/1.1 204"), "{ping}");
 }

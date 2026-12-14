@@ -109,6 +109,27 @@ impl Default for EnvTunnel {
 }
 
 impl EnvTunnel {
+    /// Whether a session is up (one whose task ended, even by a panic, does not count).
+    fn has_session(&self) -> bool {
+        self.session.as_ref().is_some_and(|(h, _)| !h.is_closed())
+    }
+
+    /// Forgets the session (it ended): fresh credentials next time, and one `IDLE`
+    /// so the agent drops the tunnel it may still believe open.
+    fn end_session(&mut self) {
+        self.session = None;
+        self.credentials = None;
+        self.reset_pending = true;
+        self.ready_tx().send_replace(None);
+    }
+
+    /// Forgets a session whose task is gone without having said so.
+    fn prune(&mut self) {
+        if self.session.is_some() && !self.has_session() {
+            self.end_session();
+        }
+    }
+
     fn ready_tx(&mut self) -> &watch::Sender<Option<SessionHandle>> {
         self.ready.get_or_insert_with(|| watch::channel(None).0)
     }
@@ -167,6 +188,7 @@ impl Tunnels {
         if agent_version.is_some() {
             t.agent_version = agent_version;
         }
+        t.prune();
         let status = if t.session.is_some() {
             ssh_status::ACTIVE
         } else if let Some(since) = t.wanted_since {
@@ -207,13 +229,13 @@ impl Tunnels {
 
     /// Whether the tunnel is up.
     pub fn is_active(&self, env: i64) -> bool {
-        self.envs().get(&env).is_some_and(|t| t.session.is_some())
+        self.envs().get(&env).is_some_and(EnvTunnel::has_session)
     }
 
     /// Status as the poll would report it (without changing anything).
     pub fn status(&self, env: i64) -> &'static str {
         match self.envs().get(&env) {
-            Some(t) if t.session.is_some() => ssh_status::ACTIVE,
+            Some(t) if t.has_session() => ssh_status::ACTIVE,
             Some(t) if t.wanted_since.is_some() => ssh_status::REQUIRED,
             _ => ssh_status::IDLE,
         }
@@ -258,6 +280,7 @@ impl Tunnels {
             let mut envs = self.envs();
             let t = envs.entry(env).or_default();
             t.last_activity = Some(Instant::now());
+            t.prune();
             if t.session.is_none() && t.wanted_since.is_none() {
                 t.wanted_since = Some(Instant::now());
             }
@@ -327,6 +350,7 @@ impl ssh::Hooks for Tunnels {
         let env: i64 = user.strip_prefix(USER_PREFIX)?.parse().ok()?;
         let mut envs = self.envs();
         let t = envs.get_mut(&env)?;
+        t.prune();
         if t.session.is_some() {
             return None;
         }
@@ -357,7 +381,7 @@ impl ssh::Hooks for Tunnels {
     fn ready(&self, env: i64, handle: SessionHandle) -> bool {
         let mut envs = self.envs();
         let Some(t) = envs.get_mut(&env) else { return false };
-        if t.session.as_ref().is_some_and(|(h, _)| !h.is_closed()) {
+        if t.has_session() {
             tracing::warn!(environment = env, "edge tunnel refused: one is already open");
             return false;
         }
@@ -375,12 +399,35 @@ impl ssh::Hooks for Tunnels {
         let mut envs = self.envs();
         let Some(t) = envs.get_mut(&env) else { return };
         if t.session.as_ref().is_some_and(|s| s.0.id == session) {
-            t.session = None;
-            t.credentials = None;
-            t.reset_pending = true;
-            t.ready_tx().send_replace(None);
+            t.end_session();
             tracing::info!(environment = env, "edge tunnel closed");
         }
+    }
+}
+
+/// One session's hooks: the registry's, plus giving back the connection's per-address
+/// slot once the tunnel is open.
+struct SessionHooks {
+    tunnels: Tunnels,
+    slot: Option<listener::SlotHandle>,
+}
+
+impl ssh::Hooks for SessionHooks {
+    fn authenticate(&self, user: &str, password: &str) -> Option<i64> {
+        self.tunnels.authenticate(user, password)
+    }
+    fn configure(&self, env: i64, remotes: &[Remote]) -> Result<String, String> {
+        self.tunnels.configure(env, remotes)
+    }
+    fn ready(&self, env: i64, handle: SessionHandle) -> bool {
+        let ok = self.tunnels.ready(env, handle);
+        if ok && let Some(s) = &self.slot {
+            s.release();
+        }
+        ok
+    }
+    fn closed(&self, env: i64, session: u64) {
+        self.tunnels.closed(env, session);
     }
 }
 
@@ -443,9 +490,11 @@ async fn bridge(
 
 async fn upgrade(
     State(t): State<Tunnels>,
+    slot: Option<axum::Extension<axum::extract::ConnectInfo<listener::SlotHandle>>>,
     headers: HeaderMap,
     ws: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
+    let slot = slot.map(|s| s.0.0);
     let protocol_ok = headers
         .get("sec-websocket-protocol")
         .and_then(|v| v.to_str().ok())
@@ -457,7 +506,7 @@ async fn upgrade(
             .max_message_size(ssh::MAX_PACKET + 1024)
             .max_frame_size(ssh::MAX_PACKET + 1024)
             .on_upgrade(move |socket| async move {
-                if let Err(e) = run_session(t, socket).await {
+                if let Err(e) = run_session(t, slot, socket).await {
                     tracing::debug!(error = %e, "edge tunnel session ended");
                 }
             })
@@ -467,7 +516,7 @@ async fn upgrade(
 }
 
 /// Byte stream over websocket binary messages, then one SSH session on it.
-async fn run_session(t: Tunnels, socket: WebSocket) -> Result<(), ssh::SshError> {
+async fn run_session(t: Tunnels, slot: Option<listener::SlotHandle>, socket: WebSocket) -> Result<(), ssh::SshError> {
     use futures_util::{SinkExt, StreamExt};
     let (ours, theirs) = tokio::io::duplex(256 * 1024);
     let (mut sink, mut stream) = socket.split();
@@ -511,7 +560,7 @@ async fn run_session(t: Tunnels, socket: WebSocket) -> Result<(), ssh::SshError>
     let (r, w) = tokio::io::split(ours);
     let host = t.host_key();
     let handshake = t.0.limits.handshake;
-    let res = ssh::serve(r, w, host, Arc::new(t), handshake).await;
+    let res = ssh::serve(r, w, host, Arc::new(SessionHooks { tunnels: t, slot }), handshake).await;
     // The session's end closes our side of the pipe: let the last bytes (a refusal,
     // a disconnect) reach the client and the websocket close, then give up.
     let abort = pump.abort_handle();
@@ -542,7 +591,8 @@ pub async fn serve(
     });
     let limits = t.0.limits;
     let listener = LimitedListener::new(listener, limits);
-    let res = axum::serve(listener, router(t))
+    let app = router(t).into_make_service_with_connect_info::<listener::SlotHandle>();
+    let res = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             let _ = shutdown.wait_for(|v| *v).await;
         })

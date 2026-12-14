@@ -682,6 +682,20 @@ enum Phase {
     Open,
 }
 
+/// Tells the owner an open tunnel is gone when the session ends, however it ends
+/// (an error, the peer, or a panic unwinding through the session).
+struct OpenGuard {
+    hooks: Arc<dyn Hooks>,
+    env: i64,
+    id: u64,
+}
+
+impl Drop for OpenGuard {
+    fn drop(&mut self) {
+        self.hooks.closed(self.env, self.id);
+    }
+}
+
 struct Session<W> {
     out: PacketWriter<W>,
     keys_in_tx: mpsc::Sender<Keys>,
@@ -704,6 +718,8 @@ struct Session<W> {
     handle: Option<SessionHandle>,
     chans: HashMap<u32, Chan>,
     next_chan: u32,
+    id: u64,
+    open_guard: Option<OpenGuard>,
 }
 
 /// Runs one session over an established byte stream until it ends. Everything before
@@ -781,6 +797,8 @@ where
         handle: Some(SessionHandle { id, tx: cmd_tx }),
         chans: HashMap::new(),
         next_chan: 0,
+        id,
+        open_guard: None,
     };
     let result = loop {
         let ready = s.phase == Phase::Open;
@@ -797,7 +815,9 @@ where
                 Some(Err(e)) => break Err(e),
                 None => break Err(SshError::Closed),
             },
-            c = cmd_rx.recv(), if ready => match c {
+            // No commands while a key exchange runs: their senders wait (backpressure)
+            // instead of filling the held queue.
+            c = cmd_rx.recv(), if ready && !s.kex_running => match c {
                 Some(Cmd::Disconnect) | None => {
                     let _ = s.disconnect(11, "idle").await;
                     break Ok(());
@@ -808,9 +828,8 @@ where
         }
     };
     reader.abort();
-    if let (Some(env), Phase::Open) = (s.env, &s.phase) {
-        s.hooks.closed(env, id);
-    }
+    // Dropping the session's open guard reports the tunnel closed.
+    drop(s);
     match result {
         Err(SshError::Closed) => Ok(()),
         r => r,
@@ -972,6 +991,10 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 let mut r = Rd(&p[1..]);
                 let (ours, n) = (r.u32()?, r.u32()?);
                 if let Some(c) = self.chans.get(&ours) {
+                    // RFC 4254 5.2: a window never exceeds 2^32 - 1 bytes.
+                    if c.window.available_permits() as u64 + u64::from(n) > u64::from(u32::MAX) {
+                        return Err(proto("channel window overflow"));
+                    }
                     c.window.add_permits(n as usize);
                 }
                 Ok(())
@@ -1109,6 +1132,9 @@ impl<W: AsyncWrite + Unpin> Session<W> {
                 return Err(proto("a tunnel is already open for this environment"));
             }
             self.phase = Phase::Open;
+            if let Some(env) = self.env {
+                self.open_guard = Some(OpenGuard { hooks: self.hooks.clone(), env, id: self.id });
+            }
         }
         Ok(())
     }

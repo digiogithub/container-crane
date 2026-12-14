@@ -162,19 +162,33 @@ repository (zlib, `develop`, 2.45.0):
     open one is never replaced. A session can only register the single reverse remote
     matching its environment's port; requests through the tunnel are still signed; the
     loopback listeners never leave 127.0.0.1.
-  - **Limits:** at most 256 simultaneous tunnel connections and 8 per source address
-    (excess connections are closed at accept); a connection must be answered (HTTP
-    upgrade) within the handshake time (30 s) and must then complete the SSH handshake,
+  - **Limits:** at most 256 simultaneous tunnel connections, and 8 per source address
+    (IPv6 counted per /64) until the tunnel is open: an open tunnel gives its
+    per-address slot back, so many agents behind one NAT still connect. Excess
+    connections are closed at accept. A connection must be upgraded (`101`) within the
+    handshake time (30 s), whatever it was answered before (a keep-alive `/health`
+    does not lift the deadline), and must then complete the SSH handshake,
     authentication and configuration within another 30 s; writes time out after 30 s;
     websocket messages and SSH packets are capped at 64 KiB (plus framing); at most 4
     packets are read ahead; output held back during a re-key is capped (4096 messages,
-    4 MiB), and the client's data on a channel may not exceed the window we granted
-    (2 MiB), or the session is dropped. The key exchange is a strict state machine
+    4 MiB; while a re-key runs, channel writers wait instead of queueing), the client's
+    data on a channel may not exceed the window we granted (2 MiB), and the window it
+    grants us may not exceed 2^32 - 1 (RFC 4254 5.2), or the session is dropped. A
+    session that ends in any way, a panic included, reports its tunnel closed (a drop
+    guard), and a session whose task is gone never counts as open. The key exchange is a strict state machine
     (KEXINIT → ECDH init → NEWKEYS, one at a time); connection-layer messages are
     refused before authentication. Attacker-supplied strings (user names, refusal
     texts) are truncated and escaped before they reach a log line. The limits are
     hidden flags (`--tunnel-handshake-timeout`, `--tunnel-max-connections`,
     `--tunnel-max-per-ip`).
+  - **Local host trust:** the loopback port that carries an environment's tunnel is
+    reachable by any process on the server host, and its bytes go to the agent API
+    unchanged. Checked against agent 2.27.9 (real agent test): the agent verifies the
+    signature on requests that arrive through the tunnel (an unsigned request gets
+    403); only its unauthenticated `/ping` answers. The signature is the constant
+    token described above, so a local process able to observe loopback traffic (root)
+    could replay it; that is already full control of the server host. The ports are
+    bound to 127.0.0.1 only.
   - **Not supported yet:** edge stacks, edge jobs, edge configurations (their agent
     endpoints answer 404 after the edge-ID check; we never announce any), automatic
     onboarding with a global key (`POST /api/endpoints/global-key` → 400), async mode

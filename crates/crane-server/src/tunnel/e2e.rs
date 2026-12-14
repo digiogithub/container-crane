@@ -68,6 +68,15 @@ async fn fake_agent_api(key: String) -> u16 {
     port
 }
 
+/// Ways a test client breaks the protocol once a channel is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Misbehave {
+    /// Sends more data than the window the server granted.
+    Flood,
+    /// Grows the server's window past 2^32 - 1.
+    WindowOverflow,
+}
+
 /// Minimal tunnel client: websocket, SSH handshake (client side), password login,
 /// `config`, then serves the channels the server opens by dialling their address.
 async fn tunnel_client(
@@ -76,11 +85,22 @@ async fn tunnel_client(
     credentials: &str,
     local_port: u16,
     agent_port: u16,
-    flood: bool,
+    misbehave: Option<Misbehave>,
 ) -> Result<(), String> {
     let mut req = url.into_client_request().unwrap();
     req.headers_mut().insert("sec-websocket-protocol", super::PROTOCOL.parse().unwrap());
-    let (ws, _) = tokio_tungstenite::connect_async(req).await.map_err(|e| e.to_string())?;
+    // The previous test connection may still hold the per-address slot for a moment.
+    let mut tries = 0;
+    let ws = loop {
+        match tokio_tungstenite::connect_async(req.clone()).await {
+            Ok((ws, _)) => break ws,
+            Err(e) if tries >= 20 => return Err(format!("connect: {e}")),
+            Err(_) => {
+                tries += 1;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        }
+    };
     let (mut sink, mut stream) = ws.split();
     let (ours, theirs) = tokio::io::duplex(1 << 20);
     let (mut from_ssh, mut to_ssh) = tokio::io::split(theirs);
@@ -101,6 +121,8 @@ async fn tunnel_client(
                 break;
             }
         }
+        // The client gave up: hang up instead of leaving the server waiting.
+        let _ = sink.close().await;
     });
     let (r, w) = tokio::io::split(ours);
     let mut rd = PacketReader::new(r);
@@ -215,7 +237,15 @@ async fn tunnel_client(
                     put_u32(&mut c, v);
                 }
                 out_tx.send(c).map_err(|_| "closed")?;
-                if flood {
+                if misbehave == Some(Misbehave::WindowOverflow) {
+                    for _ in 0..2 {
+                        let mut d = vec![93];
+                        put_u32(&mut d, theirs);
+                        put_u32(&mut d, u32::MAX);
+                        let _ = out_tx.send(d);
+                    }
+                }
+                if misbehave == Some(Misbehave::Flood) {
                     // Ignore the window the server granted (2 MiB): it must hang up.
                     for _ in 0..70 {
                         let mut d = vec![94];
@@ -280,6 +310,10 @@ async fn edge_environment_through_the_tunnel() {
         "--tunnel-addr",
         &format!("127.0.0.1:{tunnel_port}"),
         "--edge-checkin-interval",
+        "1",
+        // One connection per address until its tunnel is open: the open tunnel must
+        // give its slot back for the later attempts below to get through.
+        "--tunnel-max-per-ip",
         "1",
     ]);
     let state = AppState::open(config).await.unwrap();
@@ -414,19 +448,19 @@ async fn edge_environment_through_the_tunnel() {
     let fp = key.fingerprint.as_str();
     // Wrong password: refused.
     let wrong = format!("crane-edge-{id}:wrong");
-    assert!(within("wrong password", tunnel_client(&url, fp, &wrong, port, agent_port, false)).await.is_err());
+    assert!(within("wrong password", tunnel_client(&url, fp, &wrong, port, agent_port, None)).await.is_err());
     // Wrong remote port: configuration refused.
-    let err = within("wrong remote", tunnel_client(&url, fp, &creds, port.wrapping_add(1), agent_port, false))
+    let err = within("wrong remote", tunnel_client(&url, fp, &creds, port.wrapping_add(1), agent_port, None))
         .await
         .unwrap_err();
     assert!(err.contains("config refused"), "{err}");
     // That session used the credentials up.
-    let err = within("used credentials", tunnel_client(&url, fp, &creds, port, agent_port, false)).await.unwrap_err();
+    let err = within("used credentials", tunnel_client(&url, fp, &creds, port, agent_port, None)).await.unwrap_err();
     assert!(err.contains("authentication failed"), "{err}");
     let creds = required().await;
     let client = tokio::spawn({
         let (url, fp, creds) = (url.clone(), fp.to_owned(), creds.clone());
-        async move { tunnel_client(&url, &fp, &creds, port, agent_port, false).await }
+        async move { tunnel_client(&url, &fp, &creds, port, agent_port, None).await }
     });
     let (s, _, info) = tokio::time::timeout(Duration::from_secs(20), pending).await.unwrap().unwrap();
     assert_eq!(s, StatusCode::OK, "{info}");
@@ -457,7 +491,7 @@ async fn edge_environment_through_the_tunnel() {
     assert_eq!((e["edge"]["tunnel"].as_str(), e["edge"]["agent_version"].as_str()), (Some("ACTIVE"), Some("2.27.9")));
 
     // Neither the used credentials nor fresh ones open a second tunnel.
-    let err = within("reused credentials", tunnel_client(&url, fp, &creds, port, agent_port, false)).await.unwrap_err();
+    let err = within("reused credentials", tunnel_client(&url, fp, &creds, port, agent_port, None)).await.unwrap_err();
     assert!(err.contains("authentication failed"), "{err}");
     let forged = format!("crane-edge-{id}:forged");
     state.tunnels().envs().get_mut(&id).unwrap().credentials = Some(super::Credentials {
@@ -465,7 +499,7 @@ async fn edge_environment_through_the_tunnel() {
         password: "forged".into(),
         expires: std::time::Instant::now() + Duration::from_secs(60),
     });
-    let err = within("second session", tunnel_client(&url, fp, &forged, port, agent_port, false)).await.unwrap_err();
+    let err = within("second session", tunnel_client(&url, fp, &forged, port, agent_port, None)).await.unwrap_err();
     assert!(err.contains("authentication failed"), "{err}");
     assert!(state.tunnels().is_active(id));
 
@@ -482,11 +516,30 @@ async fn edge_environment_through_the_tunnel() {
         }
     });
     let creds = required().await;
-    let flood = within("flooding client", tunnel_client(&url, fp, &creds, port, agent_port, true)).await;
+    let flood =
+        within("flooding client", tunnel_client(&url, fp, &creds, port, agent_port, Some(Misbehave::Flood))).await;
     assert!(flood.is_ok(), "{flood:?}");
     let (s, _, _) = within("call over the dropped tunnel", pending).await.unwrap();
     assert_ne!(s, StatusCode::OK);
     assert!(!state.tunnels().is_active(id));
+
+    // So is one that grows the window past 2^32 - 1.
+    let pending = tokio::spawn({
+        let (app, bearer) = (app.clone(), bearer.clone());
+        async move {
+            call(&app, "GET", &format!("/api/endpoints/{id}/docker/info"), &[("Authorization", bearer.as_str())], None)
+                .await
+        }
+    });
+    let creds = required().await;
+    let bad =
+        within("window overflow", tunnel_client(&url, fp, &creds, port, agent_port, Some(Misbehave::WindowOverflow)))
+            .await;
+    assert!(bad.is_ok(), "{bad:?}");
+    let (s, _, _) = within("call over the dropped tunnel", pending).await.unwrap();
+    assert_ne!(s, StatusCode::OK);
+    assert!(!state.tunnels().is_active(id));
+    assert_eq!(state.tunnels().status(id), "IDLE");
 
     // A good client again, for the deletion below.
     let pending = tokio::spawn({
@@ -499,7 +552,7 @@ async fn edge_environment_through_the_tunnel() {
     let creds = required().await;
     let client = tokio::spawn({
         let (url, fp) = (url.clone(), fp.to_owned());
-        async move { tunnel_client(&url, &fp, &creds, port, agent_port, false).await }
+        async move { tunnel_client(&url, &fp, &creds, port, agent_port, None).await }
     });
     let (s, _, _) = within("call through the new tunnel", pending).await.unwrap();
     assert_eq!(s, StatusCode::OK);
@@ -544,6 +597,15 @@ async fn stalled_and_excess_tunnel_connections_are_dropped() {
     // Silent connections go after the handshake time.
     assert!(closed_within(&mut a, Duration::from_secs(3)).await);
     assert!(closed_within(&mut b, Duration::from_secs(1)).await);
+    // A plain answer does not lift the deadline: a keep-alive connection that goes
+    // quiet after `/health` is dropped too.
+    let mut h = tokio::net::TcpStream::connect(addr).await.unwrap();
+    h.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+    let mut buf = [0u8; 256];
+    let n = h.read(&mut buf).await.unwrap();
+    assert!(buf[..n].starts_with(b"HTTP/1.1 200"), "{:?}", String::from_utf8_lossy(&buf[..n]));
+    assert!(!closed_within(&mut h, Duration::from_millis(300)).await, "kept alive at first");
+    assert!(closed_within(&mut h, Duration::from_secs(2)).await, "dropped at the handshake deadline");
     // Upgraded, then silent: the SSH handshake time runs out.
     let mut req = format!("ws://{addr}/").into_client_request().unwrap();
     req.headers_mut().insert("sec-websocket-protocol", super::PROTOCOL.parse().unwrap());
