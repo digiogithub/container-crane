@@ -165,6 +165,7 @@ pub async fn set_default_storage_class(
 /// Sums the container requests and limits of `pods`.
 pub fn sum_resources(pods: &[Pod]) -> ApplicationResource {
     let mut r = ApplicationResource::default();
+    let (mut cpu_request, mut cpu_limit) = (0i64, 0i64);
     for c in pods.iter().filter_map(|p| p.spec.as_ref()).flat_map(|s| s.containers.iter()) {
         let res = c.resources.as_ref();
         let get = |m: Option<&BTreeMap<String, k8s_openapi::apimachinery::pkg::api::resource::Quantity>>, k: &str| {
@@ -172,11 +173,14 @@ pub fn sum_resources(pods: &[Pod]) -> ApplicationResource {
         };
         let req = res.and_then(|r| r.requests.as_ref());
         let lim = res.and_then(|r| r.limits.as_ref());
-        r.cpu_request += get(req, "cpu").map(|q| millicores(&q)).unwrap_or(0);
-        r.cpu_limit += get(lim, "cpu").map(|q| millicores(&q)).unwrap_or(0);
+        cpu_request += get(req, "cpu").map(|q| millicores(&q)).unwrap_or(0);
+        cpu_limit += get(lim, "cpu").map(|q| millicores(&q)).unwrap_or(0);
         r.memory_request += get(req, "memory").map(|q| bytes(&q)).unwrap_or(0);
         r.memory_limit += get(lim, "memory").map(|q| bytes(&q)).unwrap_or(0);
     }
+    // Summed in millicores (exact), reported in cores.
+    r.cpu_request = cpu_request as f64 / 1000.0;
+    r.cpu_limit = cpu_limit as f64 / 1000.0;
     r
 }
 
@@ -230,10 +234,10 @@ mod tests {
         let r = sum_resources(&pods);
         assert_eq!(
             r,
-            ApplicationResource { cpu_request: 750, cpu_limit: 1000, memory_request: 64 << 20, memory_limit: 1 << 30 }
+            ApplicationResource { cpu_request: 0.75, cpu_limit: 1.0, memory_request: 64 << 20, memory_limit: 1 << 30 }
         );
         let v = serde_json::to_value(r).unwrap();
-        assert_eq!(v["CpuRequest"], 750);
+        assert_eq!(v["CpuRequest"], 0.75);
         assert_eq!(v["MemoryLimit"], 1 << 30);
     }
 

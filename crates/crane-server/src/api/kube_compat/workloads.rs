@@ -699,7 +699,7 @@ mod tests {
         assert_eq!(apps[0].dto.pods[0].node_name, "n1");
         assert_eq!(
             (apps[0].dto.resource.cpu_request, apps[0].dto.resource.memory_limit),
-            (250, 64 << 20),
+            (0.25, 64 << 20),
             "running pods only"
         );
 

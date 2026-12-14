@@ -205,16 +205,16 @@ pub async fn delete_service_accounts(
 // --- service account image pull secrets ------------------------------------------------
 
 /// Secret names of an image pull secrets body: a list of names or of `{"name"}`
-/// references, bare or under `imagePullSecrets`.
+/// references, bare or under `secretNames` (the reference payload) or `imagePullSecrets`.
 pub fn pull_secret_names(body: &[u8]) -> ApiResult<Vec<String>> {
     let v: Value = serde_json::from_slice(body).map_err(|e| ApiError::bad_request(e.to_string()))?;
     let list = match &v {
         Value::Array(a) => a.clone(),
         Value::Object(o) => o
             .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case("imagePullSecrets"))
+            .find(|(k, _)| k.eq_ignore_ascii_case("secretNames") || k.eq_ignore_ascii_case("imagePullSecrets"))
             .and_then(|(_, v)| v.as_array().cloned())
-            .ok_or_else(|| ApiError::bad_request("imagePullSecrets must be a list"))?,
+            .ok_or_else(|| ApiError::bad_request("secretNames must be a list"))?,
         _ => return Err(ApiError::bad_request("Expected a list of secret names")),
     };
     let mut out: Vec<String> = Vec::new();
@@ -267,7 +267,8 @@ pub async fn image_pull_secrets(
 }
 
 /// `PUT /api/kubernetes/{id}/namespaces/{ns}/service_accounts/{name}/image_pull_secrets`:
-/// replaces the list (`["name"]` or `{"imagePullSecrets": [...]}`); returns the account.
+/// replaces the list (`{"secretNames": [...]}`, `["name"]` or `{"imagePullSecrets": [...]}`);
+/// returns the account.
 pub async fn set_image_pull_secrets(
     State(state): State<AppState>,
     auth: Auth,
@@ -311,6 +312,7 @@ mod tests {
     fn pull_secret_bodies() {
         assert_eq!(pull_secret_names(br#"["a","b","a"]"#).unwrap(), ["a", "b"]);
         assert_eq!(pull_secret_names(br#"{"ImagePullSecrets":[{"Name":"x"},"y"]}"#).unwrap(), ["x", "y"]);
+        assert_eq!(pull_secret_names(br#"{"secretNames":["r1","r2"]}"#).unwrap(), ["r1", "r2"]);
         assert!(pull_secret_names(br#"[]"#).unwrap().is_empty());
         assert!(pull_secret_names(br#"["Bad_Name"]"#).is_err());
         assert!(pull_secret_names(br#"{"other":[]}"#).is_err());

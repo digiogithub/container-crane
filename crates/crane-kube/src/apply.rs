@@ -36,34 +36,57 @@ pub struct ManifestObject {
     pub object: serde_json::Value,
 }
 
-/// Splits and validates multi-document YAML. Empty documents are skipped; `List`
-/// objects are expanded.
-pub fn parse(yaml: &str) -> Result<Vec<ManifestObject>, ApplyError> {
+/// Objects of one manifest document, or why the document was rejected.
+pub type Document = Result<Vec<ManifestObject>, String>;
+
+/// Splits multi-document YAML into its non-empty documents (numbered from 0, empty
+/// documents not counted) and validates each on its own; `List` objects are expanded.
+/// A YAML syntax error ends the stream: it is the last document returned.
+pub fn parse_documents(yaml: &str) -> Vec<Document> {
     let mut out = Vec::new();
-    for (index, doc) in serde_yaml_ng::Deserializer::from_str(yaml).enumerate() {
-        let value =
-            serde_json::Value::deserialize(doc).map_err(|e| ApplyError::Invalid { index, message: e.to_string() })?;
+    for doc in serde_yaml_ng::Deserializer::from_str(yaml) {
+        let value = match serde_json::Value::deserialize(doc) {
+            Ok(v) => v,
+            Err(e) => {
+                out.push(Err(e.to_string()));
+                break;
+            }
+        };
         if value.is_null() {
             continue;
         }
-        let items = if value.get("kind").and_then(|k| k.as_str()).is_some_and(|k| k.ends_with("List")) {
-            value.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default()
-        } else {
-            vec![value]
+        out.push(objects_of(value));
+    }
+    out
+}
+
+fn objects_of(value: serde_json::Value) -> Document {
+    let items = if value.get("kind").and_then(|k| k.as_str()).is_some_and(|k| k.ends_with("List")) {
+        value.get("items").and_then(|i| i.as_array()).cloned().unwrap_or_default()
+    } else {
+        vec![value]
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for object in items {
+        let s = |k: &str| object.get(k).and_then(|v| v.as_str()).map(str::to_owned);
+        let meta = |k: &str| object.get("metadata").and_then(|m| m.get(k)).and_then(|v| v.as_str()).map(str::to_owned);
+        let target = Target {
+            api_version: s("apiVersion").ok_or("apiVersion is required")?,
+            kind: s("kind").ok_or("kind is required")?,
+            name: meta("name").ok_or("metadata.name is required")?,
+            namespace: meta("namespace"),
         };
-        for object in items {
-            let s = |k: &str| object.get(k).and_then(|v| v.as_str()).map(str::to_owned);
-            let meta =
-                |k: &str| object.get("metadata").and_then(|m| m.get(k)).and_then(|v| v.as_str()).map(str::to_owned);
-            let invalid = |m: &str| ApplyError::Invalid { index, message: m.to_owned() };
-            let target = Target {
-                api_version: s("apiVersion").ok_or_else(|| invalid("apiVersion is required"))?,
-                kind: s("kind").ok_or_else(|| invalid("kind is required"))?,
-                name: meta("name").ok_or_else(|| invalid("metadata.name is required"))?,
-                namespace: meta("namespace"),
-            };
-            out.push(ManifestObject { target, object });
-        }
+        out.push(ManifestObject { target, object });
+    }
+    Ok(out)
+}
+
+/// Splits and validates multi-document YAML. Empty documents are skipped; `List`
+/// objects are expanded. The first rejected document fails the whole manifest.
+pub fn parse(yaml: &str) -> Result<Vec<ManifestObject>, ApplyError> {
+    let mut out = Vec::new();
+    for (index, doc) in parse_documents(yaml).into_iter().enumerate() {
+        out.extend(doc.map_err(|message| ApplyError::Invalid { index, message })?);
     }
     if out.is_empty() {
         return Err(ApplyError::Invalid { index: 0, message: "the manifest holds no object".into() });
@@ -214,6 +237,13 @@ mod tests {
         assert!(matches!(parse("apiVersion: v1\nkind: ConfigMap\n"), Err(ApplyError::Invalid { .. })));
         assert!(matches!(parse("a: [unclosed"), Err(ApplyError::Invalid { .. })));
         assert!(parse("---\n").is_err());
+        let docs = parse_documents(
+            "---\napiVersion: v1\nkind: ConfigMap\nmetadata: {name: a}\n---\n---\nkind: X\n---\na: [x\n---\napiVersion: v1\n",
+        );
+        assert_eq!(docs.len(), 3, "empty documents are not counted and a syntax error ends the stream");
+        assert_eq!(docs[0].as_ref().unwrap()[0].target.name, "a");
+        assert!(docs[1].as_ref().unwrap_err().contains("apiVersion"));
+        assert!(docs[2].is_err());
     }
 
     #[test]

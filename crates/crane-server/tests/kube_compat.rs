@@ -271,7 +271,7 @@ async fn kubernetes_helpers() {
     assert_eq!(web["Configurations"], json!([{"Kind": "ConfigMap", "Name": "settings"}]));
     assert!(web["PublishedPorts"].as_array().is_some_and(|p| !p.is_empty()), "{web}");
     if web["Pods"][0]["Status"] == "Running" {
-        assert_eq!(web["Resource"]["CpuLimit"], 100);
+        assert_eq!(web["Resource"]["CpuLimit"], 0.1);
     }
     assert_eq!(s.req(&admin, M::GET, &k(&format!("/applications/count?namespace={a}")), None).await.1, 1);
     let (_, svcs) = s.req(&admin, M::GET, &k("/services?withApplications=true"), None).await;
@@ -587,12 +587,12 @@ async fn kubernetes_helpers_storage_and_policies() {
     let (st, r) = s.req(&ops, M::GET, &k("/metrics/applications_resources"), None).await;
     assert_eq!(st, 200, "{r}");
     assert_eq!(
-        (r["CpuRequest"].as_i64(), r["CpuLimit"].as_i64(), r["MemoryRequest"].as_i64(), r["MemoryLimit"].as_i64()),
-        (Some(100), Some(200), Some(32 << 20), Some(64 << 20)),
+        (r["CpuRequest"].as_f64(), r["CpuLimit"].as_f64(), r["MemoryRequest"].as_i64(), r["MemoryLimit"].as_i64()),
+        (Some(0.1), Some(0.2), Some(32 << 20), Some(64 << 20)),
         "the restricted user only counts its namespaces"
     );
     let (_, all) = s.req(&admin, M::GET, &k("/metrics/applications_resources"), None).await;
-    assert!(all["CpuRequest"].as_i64().unwrap() >= 100, "{all}");
+    assert!(all["CpuRequest"].as_f64().unwrap() >= 0.1, "{all}");
     let (_, nodes) = s.req(&admin, M::GET, &k("/nodes"), None).await;
     let node = nodes[0]["metadata"]["name"].as_str().unwrap().to_owned();
     // One node: the node's sum equals the total once pods evicted by the drain test
@@ -604,7 +604,7 @@ async fn kubernetes_helpers_storage_and_policies() {
     };
     assert!(eventually(same).await, "the node's sum matches the total");
     let (_, none) = s.req(&admin, M::GET, &k("/metrics/applications_resources?node=crane-kc-none"), None).await;
-    assert_eq!(none["CpuRequest"], 0);
+    assert_eq!(none["CpuRequest"].as_f64(), Some(0.0), "{none}");
 
     // Describe.
     let d = |q: &str| k(&format!("/describe?{q}"));
@@ -648,7 +648,24 @@ async fn kubernetes_helpers_storage_and_policies() {
     assert!(v["results"][0]["error"].as_str().unwrap().contains("cluster-scoped"), "{v}");
     let (_, v) = s.req(&admin, M::POST, &k("/manifests/dry_run"), Some(json!({"manifest": ns_obj}))).await;
     assert_eq!(v["valid"], true, "{v}");
-    assert_eq!(s.req(&admin, M::POST, &k("/manifests/dry_run"), Some(json!({"manifest": "a: [x"}))).await.0, 400);
+    assert_eq!(s.req(&admin, M::POST, &k("/manifests/dry_run"), Some(json!({"manifest": ""}))).await.0, 400);
+    // The reference payload: several manifests, documents numbered across them, a
+    // malformed document reported on its own, a foreign namespace rejected.
+    let cm = |name: &str, ns: &str| {
+        format!("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: {name}\n  namespace: {ns}\n")
+    };
+    let manifests =
+        json!([format!("---\n{}---\n{}", cm("dry-a", c), cm("dry-b", "crane-kc-elsewhere")), "kind: [broken",]);
+    let (st, v) =
+        s.req(&ops, M::POST, &k("/manifests/dry_run"), Some(json!({"manifests": manifests, "namespace": c}))).await;
+    assert_eq!(st, 200, "{v}");
+    let r = v["results"].as_array().unwrap();
+    let row = |i: usize| (r[i]["documentIndex"].as_u64(), r[i]["name"].as_str(), r[i]["status"].as_str());
+    assert_eq!(row(0), (Some(0), Some("dry-a"), Some("pass")), "{v}");
+    assert_eq!(row(1), (Some(1), Some("dry-b"), Some("fail")), "{v}");
+    assert!(r[1]["message"].as_str().unwrap().contains("declares namespace"), "{v}");
+    assert_eq!(row(2), (Some(2), Some(""), Some("fail")), "{v}");
+    assert_eq!((r[0]["message"].as_str(), v["valid"].as_bool()), (Some(""), Some(false)));
 
     // Storage: an expandable class with a statically bound volume, and a fixed class.
     let sc = |name: &str, expand: bool| {
@@ -734,6 +751,10 @@ async fn kubernetes_helpers_storage_and_policies() {
         .await;
     assert_eq!(st, 200);
     assert_eq!(s.req(&ops, M::GET, &sa, None).await.1["imagePullSecrets"], json!([{"name": "regcred"}]));
+    let (st, _) =
+        s.req(&ops, M::PUT, &format!("{sa}/image_pull_secrets"), Some(json!({"secretNames": ["other"]}))).await;
+    assert_eq!(st, 200, "the reference payload");
+    assert_eq!(s.req(&ops, M::GET, &format!("{sa}/image_pull_secrets"), None).await.1, json!(["other"]));
     let other_ns = k("/namespaces/kube-system/service_accounts/default/image_pull_secrets");
     assert_eq!(s.req(&ops, M::PUT, &other_ns, Some(json!([]))).await.0, 403);
 

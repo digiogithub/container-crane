@@ -577,12 +577,12 @@ pub struct IngressControllerWrite {
 }
 
 /// `GET /api/kubernetes/{id}/metrics/applications_resources`: sums of the requests and
-/// limits of the running pods (CPU in millicores, memory in bytes).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// limits of the running pods (CPU in cores, as a number; memory in bytes).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ApplicationResource {
-    pub cpu_request: i64,
-    pub cpu_limit: i64,
+    pub cpu_request: f64,
+    pub cpu_limit: f64,
     pub memory_request: i64,
     pub memory_limit: i64,
 }
@@ -603,10 +603,13 @@ pub struct ReclaimPolicyWrite {
     pub reclaimpolicy: String,
 }
 
-/// Body of `POST /api/kubernetes/{id}/manifests/dry_run`.
+/// Body of `POST /api/kubernetes/{id}/manifests/dry_run`: the reference's `manifests`
+/// (each entry may hold several documents), or one `manifest`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub struct ManifestDryRun {
+    #[serde(default)]
+    pub manifests: Vec<String>,
     #[serde(default, alias = "stackfilecontent", alias = "content")]
     pub manifest: String,
     #[serde(default)]
@@ -617,13 +620,29 @@ pub struct ManifestDryRun {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DryRunObject {
+    /// Position of the document among the non-empty documents of all manifests.
+    pub document_index: usize,
     pub api_version: String,
     pub kind: String,
     pub name: String,
     pub namespace: String,
+    /// `pass` or `fail` (the reference's field; `valid` says the same).
+    pub status: String,
+    /// Why the object was rejected; empty when it passed.
+    pub message: String,
     pub valid: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+impl DryRunObject {
+    /// Records the outcome in both the reference's fields and ours.
+    pub fn outcome(&mut self, error: Option<String>) {
+        self.valid = error.is_none();
+        self.status = if self.valid { "pass" } else { "fail" }.to_owned();
+        self.message = error.clone().unwrap_or_default();
+        self.error = error;
+    }
 }
 
 /// Response of `POST /api/kubernetes/{id}/manifests/dry_run`.
