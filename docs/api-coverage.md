@@ -34,7 +34,11 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT | `/api/users/{id}/passwd` | ⬜ M2 | | |
 | GET/POST | `/api/users/{id}/tokens` | ✅ | create only for oneself, not with an API key, password re-check | `http.rs::api_key_lifecycle` |
 | DELETE | `/api/users/{id}/tokens/{keyID}` | ✅ | | `http.rs::api_key_lifecycle` |
-| * | `/api/teams`, `/api/team_memberships` | ⬜ M2 | native `/api/crane/teams` exists | |
+| GET/POST | `/api/teams` | ✅ | non-admins see their own teams; `TeamLeaders` on create | `docker_proxy.rs::teams_and_leader_managed_memberships` |
+| GET/PUT/DELETE | `/api/teams/{id}` | ✅ | delete also removes the team's role bindings and namespace grants | `docker_proxy.rs::teams_and_leader_managed_memberships` |
+| GET | `/api/teams/{id}/memberships`, `/api/users/{id}/memberships` | ✅ | | `docker_proxy.rs::teams_and_leader_managed_memberships` |
+| GET/POST | `/api/team_memberships` | ✅ | leaders add members (not leaders); 409 duplicate | `docker_proxy.rs::teams_and_leader_managed_memberships` |
+| PUT/DELETE | `/api/team_memberships/{id}` | ✅ | role change admin-only; leaders remove members | `docker_proxy.rs::teams_and_leader_managed_memberships` |
 
 ## Environments
 
@@ -43,11 +47,16 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/endpoints` | 🟡 | filtered by access; no paging/filters yet; access policies empty | `docker_proxy.rs::*` |
 | GET | `/api/endpoints/{id}` | ✅ | | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | POST | `/api/endpoints` (multipart) | ⬜ M2 | native `/api/crane/environments` exists | |
-| PUT/DELETE | `/api/endpoints/{id}` | ⬜ M2 | | |
+| PUT | `/api/endpoints/{id}` | 🟡 | Name, URL (Docker), PublicURL, GroupID, TagIDs; TLS/credentials via the native API | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
+| DELETE | `/api/endpoints/{id}` | ⬜ M2 | native delete exists | |
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; no resource-control filtering, no hijacked attach | `docker_proxy.rs::*` |
 | ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
-| * | `/api/endpoint_groups`, `/api/tags` | ⬜ M2 | | |
+| GET/POST | `/api/endpoint_groups` | ✅ | `AssociatedEndpoints` moves environments; access policies via role bindings | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
+| GET/PUT/DELETE | `/api/endpoint_groups/{id}` | ✅ | Unassigned (1) cannot be deleted; members go back to it | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
+| PUT/DELETE | `/api/endpoint_groups/{id}/endpoints/{endpointId}` | ✅ | | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
+| GET/POST | `/api/tags` | ✅ | `Endpoints`/`EndpointGroups` maps | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
+| DELETE | `/api/tags/{id}` | ✅ | | |
 
 ## Stacks
 

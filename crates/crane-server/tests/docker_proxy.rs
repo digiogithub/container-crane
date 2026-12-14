@@ -419,3 +419,152 @@ async fn kubernetes_namespace_access_for_standard_users() {
         StatusCode::BAD_REQUEST
     );
 }
+
+#[tokio::test]
+async fn teams_and_leader_managed_memberships() {
+    let t = setup().await;
+    let mut ids = Vec::new();
+    for name in ["lead", "member"] {
+        let (_, u) = call(
+            &t.router,
+            Method::POST,
+            "/api/users",
+            &t.admin,
+            Some(json!({"Username": name, "Password": format!("{name}-password-123"), "Role": 2})),
+        )
+        .await;
+        ids.push(u["Id"].as_i64().unwrap());
+    }
+    let (s, team) =
+        call(&t.router, Method::POST, "/api/teams", &t.admin, Some(json!({"Name": "ops", "TeamLeaders": [ids[0]]})))
+            .await;
+    assert_eq!(s, StatusCode::OK, "{team}");
+    let tid = team["Id"].as_i64().unwrap();
+    assert_eq!(
+        call(&t.router, Method::POST, "/api/teams", &t.admin, Some(json!({"Name": "OPS"}))).await.0,
+        StatusCode::CONFLICT
+    );
+
+    let lead = login(&t.router, "lead", "lead-password-123").await;
+    let member = login(&t.router, "member", "member-password-123").await;
+    // Leaders add members but cannot appoint leaders.
+    let body = |role: i64| Some(json!({"UserID": ids[1], "TeamID": tid, "Role": role}));
+    assert_eq!(call(&t.router, Method::POST, "/api/team_memberships", &lead, body(1)).await.0, StatusCode::FORBIDDEN);
+    let (s, m) = call(&t.router, Method::POST, "/api/team_memberships", &lead, body(2)).await;
+    assert_eq!(s, StatusCode::OK, "{m}");
+    assert_eq!(call(&t.router, Method::POST, "/api/team_memberships", &lead, body(2)).await.0, StatusCode::CONFLICT);
+    let (_, ms) = call(&t.router, Method::GET, &format!("/api/teams/{tid}/memberships"), &lead, None).await;
+    assert_eq!(ms.as_array().unwrap().len(), 2);
+    // Plain members see their team but cannot manage it.
+    let (_, teams) = call(&t.router, Method::GET, "/api/teams", &member, None).await;
+    assert_eq!(teams[0]["Name"], "ops");
+    let mid = m["Id"].as_i64().unwrap();
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/team_memberships/{mid}"), &member, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (s, up) = call(&t.router, Method::PUT, &format!("/api/team_memberships/{mid}"), &t.admin, body(1)).await;
+    assert_eq!((s, up["Role"].as_i64()), (StatusCode::OK, Some(1)));
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/team_memberships/{mid}"), &lead, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/teams/{tid}"), &t.admin, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, ms) = call(&t.router, Method::GET, &format!("/api/users/{}/memberships", ids[1]), &member, None).await;
+    assert!(ms.as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn groups_tags_and_endpoint_updates() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "d", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (s, tag) = call(&t.router, Method::POST, "/api/tags", &t.admin, Some(json!({"Name": "prod"}))).await;
+    assert_eq!(s, StatusCode::OK, "{tag}");
+    let tag_id = tag["ID"].as_i64().unwrap();
+    let (s, g) = call(
+        &t.router,
+        Method::POST,
+        "/api/endpoint_groups",
+        &t.admin,
+        Some(json!({"Name": "edge", "Description": "sites", "TagIDs": [tag_id], "AssociatedEndpoints": [id]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{g}");
+    let gid = g["Id"].as_i64().unwrap();
+    let (_, e) = call(&t.router, Method::GET, &format!("/api/endpoints/{id}"), &t.admin, None).await;
+    assert_eq!(e["GroupId"], gid);
+
+    // A binding on the group grants access to its environments.
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "ops", "Password": "ops-password-123", "Role": 2})),
+    )
+    .await;
+    let uid = u["Id"].as_i64().unwrap();
+    call(
+        &t.router,
+        Method::POST,
+        "/api/crane/role-bindings",
+        &t.admin,
+        Some(json!({"subject": {"kind": "user", "id": uid}, "scope": {"kind": "environment_group", "id": gid}, "role": "operator"})),
+    )
+    .await;
+    let ops = login(&t.router, "ops", "ops-password-123").await;
+    let (_, list) = call(&t.router, Method::GET, "/api/endpoints", &ops, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(
+        call(&t.router, Method::PUT, &format!("/api/endpoints/{id}"), &ops, Some(json!({"Name": "x"}))).await.0,
+        StatusCode::FORBIDDEN
+    );
+
+    let (s, e) = call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/endpoints/{id}"),
+        &t.admin,
+        Some(json!({"Name": "renamed", "PublicURL": "docker.example", "TagIDs": [tag_id]})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert_eq!(
+        (e["Name"].as_str(), e["PublicURL"].as_str(), e["TagIds"][0].as_i64()),
+        (Some("renamed"), Some("docker.example"), Some(tag_id))
+    );
+    assert_eq!(
+        call(&t.router, Method::PUT, &format!("/api/endpoints/{id}"), &t.admin, Some(json!({"URL": "ftp://x"})))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    let (_, tags) = call(&t.router, Method::GET, "/api/tags", &ops, None).await;
+    assert_eq!(tags[0]["Endpoints"][id.to_string()], true);
+
+    // Removing the environment from the group removes the inherited access.
+    let (s, _) =
+        call(&t.router, Method::DELETE, &format!("/api/endpoint_groups/{gid}/endpoints/{id}"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (_, list) = call(&t.router, Method::GET, "/api/endpoints", &ops, None).await;
+    assert!(list.as_array().unwrap().is_empty());
+    assert_eq!(
+        call(&t.router, Method::DELETE, "/api/endpoint_groups/1", &t.admin, None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/endpoint_groups/{gid}"), &t.admin, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+}

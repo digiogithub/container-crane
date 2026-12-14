@@ -8,9 +8,11 @@ pub mod activity;
 mod auth;
 mod environments;
 pub mod error;
+mod groups;
 mod sso;
 mod stacks;
 mod system;
+mod teams;
 mod users;
 mod ws;
 
@@ -36,10 +38,30 @@ pub fn router(state: AppState) -> Router {
         .route("/api/users/me", get(users::me))
         .route("/api/endpoints", get(environments::compat_list))
         .route("/api/endpoints/snapshot", post(environments::compat_snapshot_all))
-        .route("/api/endpoints/{id}", get(environments::compat_get))
+        .route("/api/endpoints/{id}", get(environments::compat_get).put(groups::update_endpoint))
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
+        .route("/api/teams", get(teams::list).post(teams::create))
+        .route("/api/teams/{id}", get(teams::get).put(teams::update).delete(teams::delete))
+        .route("/api/teams/{id}/memberships", get(teams::team_memberships))
+        .route("/api/users/{id}/memberships", get(teams::user_memberships))
+        .route("/api/team_memberships", get(teams::list_memberships).post(teams::create_membership))
+        .route(
+            "/api/team_memberships/{id}",
+            axum::routing::put(teams::update_membership).delete(teams::delete_membership),
+        )
+        .route("/api/tags", get(groups::list_tags).post(groups::create_tag))
+        .route("/api/tags/{id}", delete(groups::delete_tag))
+        .route("/api/endpoint_groups", get(groups::list_groups).post(groups::create_group))
+        .route(
+            "/api/endpoint_groups/{id}",
+            get(groups::get_group).put(groups::update_group).delete(groups::delete_group),
+        )
+        .route(
+            "/api/endpoint_groups/{id}/endpoints/{endpoint_id}",
+            axum::routing::put(groups::add_to_group).delete(groups::remove_from_group),
+        )
         .route("/api/crane/activity", get(activity::list))
         .route(
             "/api/crane/environments/{id}/namespaces/{ns}/access",

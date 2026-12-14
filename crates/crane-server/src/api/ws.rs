@@ -65,7 +65,7 @@ pub async fn exec(
 
     // Start the exec with a hijacked connection before accepting the websocket, so
     // engine errors surface as HTTP errors.
-    let (client, addr) = state.engine(&env).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
     let req = Request::post(format!("{}/exec/{}/start", addr.base(), q.id))
         .header(header::HOST, "docker")
         .header(header::CONTENT_TYPE, "application/json")
@@ -102,7 +102,7 @@ struct Control {
 }
 
 async fn resize(state: &AppState, env: &Environment, exec_id: &str, cols: u16, rows: u16) {
-    let Ok((client, addr)) = state.engine(env) else { return };
+    let Ok((client, addr)) = state.engine(env).await else { return };
     let Ok(req) = Request::post(format!("{}/exec/{exec_id}/resize?h={rows}&w={cols}", addr.base()))
         .header(header::HOST, "docker")
         .body(Body::empty())

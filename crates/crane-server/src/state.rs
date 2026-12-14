@@ -10,7 +10,7 @@ use crane_auth::jwt::JwtKeys;
 use crane_auth::oauth::{Endpoints, Provider, ProviderKind};
 use crane_auth::ratelimit::RateLimiter;
 use crane_core::model::{Environment, EnvironmentKind, GlobalRole};
-use crane_docker::engine::{EngineAddr, EngineClient, EngineError};
+use crane_docker::engine::{EngineAddr, EngineClient, EngineTls, TlsMaterial};
 use crane_store::crypto::SecretBox;
 use crane_store::{NewUser, Store};
 
@@ -134,17 +134,31 @@ impl AppState {
         self.inner.providers.iter().find(|p| p.kind == kind)
     }
 
-    /// Pooled HTTP client for a Docker environment (re-created when its URL changes).
-    pub fn engine(&self, env: &Environment) -> Result<(EngineClient<axum::body::Body>, EngineAddr), EngineError> {
+    /// TLS material of a Docker environment, if it has any (decrypted).
+    pub async fn engine_tls(&self, env: &Environment) -> anyhow::Result<Option<TlsMaterial>> {
+        let Some(sid) = self.store().environment_config(env.id).await?["tls_secret"].as_i64() else {
+            return Ok(None);
+        };
+        let plain = self.secrets().decrypt(&self.store().secret(sid).await?)?;
+        Ok(Some(serde_json::from_slice(&plain)?))
+    }
+
+    /// Pooled HTTP client for a Docker environment (re-created when its URL or TLS
+    /// settings change).
+    pub async fn engine(&self, env: &Environment) -> anyhow::Result<(EngineClient<axum::body::Body>, EngineAddr)> {
         let addr = EngineAddr::parse(&env.url)?;
-        let mut map = self.inner.engines.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((url, c)) = map.get(&env.id)
-            && *url == env.url
+        let key = format!("{}|{}", env.url, self.store().environment_config(env.id).await?);
+        if let Some((k, c)) = self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).get(&env.id)
+            && *k == key
         {
             return Ok((c.clone(), addr));
         }
-        let c = crane_docker::engine::client(&addr);
-        map.insert(env.id, (env.url.clone(), c.clone()));
+        let tls = match (&addr, self.engine_tls(env).await?) {
+            (EngineAddr::Tcp { host, .. }, Some(m)) => Some(EngineTls::new(&m, host)?),
+            _ => None,
+        };
+        let c = crane_docker::engine::client(&addr, tls);
+        self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).insert(env.id, (key, c.clone()));
         Ok((c, addr))
     }
 

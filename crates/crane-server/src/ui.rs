@@ -9,7 +9,8 @@ use axum::response::{Html, IntoResponse, Response};
 use rust_embed::RustEmbed;
 
 #[derive(RustEmbed)]
-#[folder = "$CARGO_MANIFEST_DIR/../../web/build"]
+// Relative to the crate root (rust-embed resolves it from CARGO_MANIFEST_DIR).
+#[folder = "../../web/build"]
 #[allow_missing = true]
 struct Assets;
 
@@ -55,5 +56,13 @@ mod tests {
         assert_eq!(serve("/_app/immutable/definitely-missing.js").status(), StatusCode::NOT_FOUND);
         let r = serve("/docker/containers");
         assert_eq!(r.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn built_ui_is_embedded() {
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/build/index.html");
+        if built.exists() {
+            assert!(Assets::get("index.html").is_some(), "web/build exists but was not embedded");
+        }
     }
 }

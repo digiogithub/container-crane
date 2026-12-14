@@ -6,7 +6,9 @@
 //! case-insensitively through [`input::parse`]. See ADR 0008.
 
 pub mod endpoints;
+pub mod groups;
 pub mod input;
 pub mod stacks;
 pub mod system;
+pub mod teams;
 pub mod users;

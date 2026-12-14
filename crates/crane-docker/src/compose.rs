@@ -7,7 +7,7 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
-use crate::engine::EngineAddr;
+use crate::engine::{EngineAddr, TlsMaterial};
 
 /// Maximum captured output per command.
 const MAX_OUTPUT: usize = 256 * 1024;
@@ -75,9 +75,36 @@ impl Compose {
     }
 
     /// Runs compose in `workdir` against `engine`. Returns combined output on success.
+    /// TLS material is written to `<workdir>/.docker-tls` (0600) for the duration of the
+    /// command and removed afterwards.
+    #[allow(clippy::too_many_arguments)]
     pub async fn run(
         &self,
         engine: &EngineAddr,
+        tls: Option<&TlsMaterial>,
+        workdir: &Path,
+        project: &str,
+        file: &Path,
+        env_file: Option<&Path>,
+        action: Action,
+    ) -> Result<String, ComposeError> {
+        let tls_dir = workdir.join(".docker-tls");
+        if let Some(m) = tls {
+            write_tls(&tls_dir, m).map_err(|e| ComposeError::Spawn("TLS material".into(), e))?;
+        }
+        let r = self.run_inner(engine, tls, &tls_dir, workdir, project, file, env_file, action).await;
+        if tls.is_some() {
+            let _ = std::fs::remove_dir_all(&tls_dir);
+        }
+        r
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_inner(
+        &self,
+        engine: &EngineAddr,
+        tls: Option<&TlsMaterial>,
+        tls_dir: &Path,
         workdir: &Path,
         project: &str,
         file: &Path,
@@ -95,14 +122,20 @@ impl Compose {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", workdir)
             .env("DOCKER_HOST", host)
-            .env("DOCKER_CONFIG", workdir.join(".docker"))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
+            .env("DOCKER_CONFIG", workdir.join(".docker"));
+        if let Some(m) = tls {
+            cmd.env("DOCKER_CERT_PATH", tls_dir);
+            if m.skip_verify {
+                cmd.env("DOCKER_TLS", "1");
+            } else {
+                cmd.env("DOCKER_TLS_VERIFY", "1");
+            }
+        }
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let mut child = cmd.spawn().map_err(|e| ComposeError::Spawn(self.docker_bin.display().to_string(), e))?;
-        let mut out = child.stdout.take().expect("piped");
-        let mut err = child.stderr.take().expect("piped");
+        let missing = || ComposeError::Spawn("compose output".into(), std::io::Error::other("pipe not captured"));
+        let mut out = child.stdout.take().ok_or_else(missing)?;
+        let mut err = child.stderr.take().ok_or_else(missing)?;
         let run = async {
             let (mut a, b, status) = tokio::join!(read_capped(&mut out), read_capped(&mut err), child.wait());
             a.extend_from_slice(&b);
@@ -116,6 +149,24 @@ impl Compose {
             Err(e) => Err(ComposeError::Spawn(self.docker_bin.display().to_string(), e)),
         }
     }
+}
+
+/// Writes `ca.pem`, `cert.pem`, `key.pem` as the docker CLI expects them.
+fn write_tls(dir: &Path, m: &TlsMaterial) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::create_dir_all(dir)?;
+    for (name, content) in [("ca.pem", &m.ca_pem), ("cert.pem", &m.cert_pem), ("key.pem", &m.key_pem)] {
+        let Some(c) = content else { continue };
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        o.open(dir.join(name))?.write_all(c.as_bytes())?;
+    }
+    Ok(())
 }
 
 /// Reads a stream to the end (so the child never blocks on a full pipe), keeping at most
@@ -165,7 +216,7 @@ mod tests {
         let c = Compose { docker_bin: "/bin/sh".into(), timeout: Duration::from_secs(5) };
         // `/bin/sh compose ...` fails: there is no script named "compose".
         let dir = std::env::temp_dir();
-        let r = c.run(&EngineAddr::Unix("/x".into()), &dir, "p", Path::new("f.yml"), None, Action::Stop).await;
+        let r = c.run(&EngineAddr::Unix("/x".into()), None, &dir, "p", Path::new("f.yml"), None, Action::Stop).await;
         assert!(matches!(r, Err(ComposeError::Failed { .. })));
     }
 }

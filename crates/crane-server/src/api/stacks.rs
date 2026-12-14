@@ -125,9 +125,10 @@ fn compose(state: &AppState) -> Compose {
 async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: Action) -> Result<String, String> {
     let addr = EngineAddr::parse(&env.url).map_err(|e| e.to_string())?;
     let project = project_name(&stack.name).map_err(|e| e.to_string())?;
+    let tls = state.engine_tls(env).await.map_err(|e| e.to_string())?;
     let d = dir(state, stack.id);
     compose(state)
-        .run(&addr, &d, &project, &d.join(ENTRY), Some(&d.join("stack.env")), action)
+        .run(&addr, tls.as_ref(), &d, &project, &d.join(ENTRY), Some(&d.join("stack.env")), action)
         .await
         .map_err(|e| e.to_string())
 }

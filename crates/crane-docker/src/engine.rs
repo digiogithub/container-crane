@@ -3,6 +3,7 @@
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use http::Uri;
@@ -15,7 +16,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 pub enum EngineAddr {
     /// `unix:///var/run/docker.sock`
     Unix(PathBuf),
-    /// `tcp://host:2375` (plain HTTP). TLS lands with remote environments (CRANE-US-0013).
+    /// `tcp://host:port`: plain HTTP, or TLS when the client is built with [`EngineTls`].
     Tcp { host: String, port: u16 },
 }
 
@@ -23,6 +24,132 @@ pub enum EngineAddr {
 pub enum EngineError {
     #[error("unsupported engine URL: {0}")]
     Unsupported(String),
+    #[error("invalid TLS material: {0}")]
+    Tls(String),
+}
+
+/// PEM material for a TLS-protected engine (`dockerd --tlsverify`).
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct TlsMaterial {
+    /// CA that signed the engine certificate; the system roots are used when absent.
+    pub ca_pem: Option<String>,
+    /// Client certificate and key (mutual TLS).
+    pub cert_pem: Option<String>,
+    pub key_pem: Option<String>,
+    /// Accept any server certificate (still encrypted, not authenticated).
+    #[serde(default)]
+    pub skip_verify: bool,
+}
+
+impl std::fmt::Debug for TlsMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TlsMaterial")
+            .field("ca", &self.ca_pem.is_some())
+            .field("client_cert", &self.cert_pem.is_some())
+            .field("skip_verify", &self.skip_verify)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Ready-to-use TLS client configuration for one engine.
+#[derive(Clone)]
+pub struct EngineTls {
+    config: Arc<rustls::ClientConfig>,
+    server_name: rustls_pki_types::ServerName<'static>,
+}
+
+impl std::fmt::Debug for EngineTls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineTls").field("server_name", &self.server_name).finish_non_exhaustive()
+    }
+}
+
+/// Accepts any certificate but still checks handshake signatures (TLSSkipVerify).
+#[derive(Debug)]
+struct NoVerify(Arc<rustls::crypto::CryptoProvider>);
+
+impl rustls::client::danger::ServerCertVerifier for NoVerify {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls_pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls_pki_types::CertificateDer<'_>],
+        _server_name: &rustls_pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::danger::ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+fn tls_err(e: impl std::fmt::Display) -> EngineError {
+    EngineError::Tls(e.to_string())
+}
+
+impl EngineTls {
+    pub fn new(m: &TlsMaterial, host: &str) -> Result<Self, EngineError> {
+        use rustls_pki_types::pem::PemObject;
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let builder = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(tls_err)?;
+        let builder = if m.skip_verify {
+            builder.dangerous().with_custom_certificate_verifier(Arc::new(NoVerify(provider)))
+        } else {
+            let mut roots = rustls::RootCertStore::empty();
+            match &m.ca_pem {
+                Some(ca) => {
+                    for c in CertificateDer::pem_slice_iter(ca.as_bytes()) {
+                        roots.add(c.map_err(tls_err)?).map_err(tls_err)?;
+                    }
+                    if roots.is_empty() {
+                        return Err(EngineError::Tls("the CA bundle holds no certificate".into()));
+                    }
+                }
+                None => {
+                    for c in rustls_native_certs::load_native_certs().certs {
+                        let _ = roots.add(c);
+                    }
+                }
+            }
+            builder.with_root_certificates(roots)
+        };
+        let config = match (&m.cert_pem, &m.key_pem) {
+            (Some(cert), Some(key)) => {
+                let chain =
+                    CertificateDer::pem_slice_iter(cert.as_bytes()).collect::<Result<Vec<_>, _>>().map_err(tls_err)?;
+                let key = PrivateKeyDer::from_pem_slice(key.as_bytes()).map_err(tls_err)?;
+                builder.with_client_auth_cert(chain, key).map_err(tls_err)?
+            }
+            (None, None) => builder.with_no_client_auth(),
+            _ => return Err(EngineError::Tls("client certificate and key must be given together".into())),
+        };
+        let server_name = rustls_pki_types::ServerName::try_from(host.to_owned()).map_err(tls_err)?;
+        Ok(Self { config: Arc::new(config), server_name })
+    }
 }
 
 impl EngineAddr {
@@ -61,6 +188,7 @@ impl EngineAddr {
 pub enum EngineStream {
     Unix(TokioIo<tokio::net::UnixStream>),
     Tcp(TokioIo<tokio::net::TcpStream>),
+    Tls(Box<TokioIo<tokio_rustls::client::TlsStream<tokio::net::TcpStream>>>),
 }
 
 impl Connection for EngineStream {
@@ -78,6 +206,7 @@ impl hyper::rt::Read for EngineStream {
         match self.get_mut() {
             EngineStream::Unix(s) => Pin::new(s).poll_read(cx, buf),
             EngineStream::Tcp(s) => Pin::new(s).poll_read(cx, buf),
+            EngineStream::Tls(s) => Pin::new(s.as_mut()).poll_read(cx, buf),
         }
     }
 }
@@ -87,6 +216,7 @@ impl hyper::rt::Write for EngineStream {
         match self.get_mut() {
             EngineStream::Unix(s) => Pin::new(s).poll_write(cx, buf),
             EngineStream::Tcp(s) => Pin::new(s).poll_write(cx, buf),
+            EngineStream::Tls(s) => Pin::new(s.as_mut()).poll_write(cx, buf),
         }
     }
 
@@ -94,6 +224,7 @@ impl hyper::rt::Write for EngineStream {
         match self.get_mut() {
             EngineStream::Unix(s) => Pin::new(s).poll_flush(cx),
             EngineStream::Tcp(s) => Pin::new(s).poll_flush(cx),
+            EngineStream::Tls(s) => Pin::new(s.as_mut()).poll_flush(cx),
         }
     }
 
@@ -101,6 +232,7 @@ impl hyper::rt::Write for EngineStream {
         match self.get_mut() {
             EngineStream::Unix(s) => Pin::new(s).poll_shutdown(cx),
             EngineStream::Tcp(s) => Pin::new(s).poll_shutdown(cx),
+            EngineStream::Tls(s) => Pin::new(s.as_mut()).poll_shutdown(cx),
         }
     }
 }
@@ -109,6 +241,7 @@ impl hyper::rt::Write for EngineStream {
 #[derive(Debug, Clone)]
 pub struct EngineConnector {
     addr: EngineAddr,
+    tls: Option<EngineTls>,
 }
 
 impl tower_service::Service<Uri> for EngineConnector {
@@ -122,13 +255,20 @@ impl tower_service::Service<Uri> for EngineConnector {
 
     fn call(&mut self, _uri: Uri) -> Self::Future {
         let addr = self.addr.clone();
+        let tls = self.tls.clone();
         Box::pin(async move {
             Ok(match addr {
                 EngineAddr::Unix(p) => EngineStream::Unix(TokioIo::new(tokio::net::UnixStream::connect(p).await?)),
                 EngineAddr::Tcp { host, port } => {
                     let s = tokio::net::TcpStream::connect((host.as_str(), port)).await?;
                     s.set_nodelay(true)?;
-                    EngineStream::Tcp(TokioIo::new(s))
+                    match tls {
+                        None => EngineStream::Tcp(TokioIo::new(s)),
+                        Some(t) => {
+                            let c = tokio_rustls::TlsConnector::from(t.config).connect(t.server_name, s).await?;
+                            EngineStream::Tls(Box::new(TokioIo::new(c)))
+                        }
+                    }
                 }
             })
         })
@@ -138,14 +278,14 @@ impl tower_service::Service<Uri> for EngineConnector {
 /// HTTP client bound to one engine.
 pub type EngineClient<B> = Client<EngineConnector, B>;
 
-/// Builds a pooled client for an engine.
-pub fn client<B>(addr: &EngineAddr) -> EngineClient<B>
+/// Builds a pooled client for an engine (`tls` only applies to TCP engines).
+pub fn client<B>(addr: &EngineAddr, tls: Option<EngineTls>) -> EngineClient<B>
 where
     B: hyper::body::Body + Send + 'static + Unpin,
     B::Data: Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    Client::builder(TokioExecutor::new()).build(EngineConnector { addr: addr.clone() })
+    Client::builder(TokioExecutor::new()).build(EngineConnector { addr: addr.clone(), tls })
 }
 
 #[cfg(test)]
@@ -169,5 +309,99 @@ mod tests {
         assert!(EngineAddr::parse("https://x").is_err());
         assert!(EngineAddr::parse("unix://").is_err());
         assert!(EngineAddr::parse("tcp://:1").is_err());
+    }
+
+    struct Pki {
+        ca_pem: String,
+        server: (String, String),
+        client: (String, String),
+    }
+
+    fn pki() -> Pki {
+        use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+        let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        let ca_key = KeyPair::generate().unwrap();
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = Issuer::new(ca_params, ca_key);
+        let leaf = |name: &str| {
+            let k = KeyPair::generate().unwrap();
+            let c = CertificateParams::new(vec![name.to_owned()]).unwrap().signed_by(&k, &issuer).unwrap();
+            (c.pem(), k.serialize_pem())
+        };
+        Pki { ca_pem: ca.pem(), server: leaf("localhost"), client: leaf("client") }
+    }
+
+    /// One-shot HTTPS server requiring a client certificate signed by the CA.
+    async fn serve_once(p: &Pki) -> u16 {
+        use rustls_pki_types::pem::PemObject;
+        use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(CertificateDer::from_pem_slice(p.ca_pem.as_bytes()).unwrap()).unwrap();
+        let verifier = rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider.clone())
+            .build()
+            .unwrap();
+        let cfg = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(
+                vec![CertificateDer::from_pem_slice(p.server.0.as_bytes()).unwrap()],
+                PrivateKeyDer::from_pem_slice(p.server.1.as_bytes()).unwrap(),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(cfg));
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((s, _)) = l.accept().await {
+                let Ok(mut tls) = acceptor.accept(s).await else { continue };
+                let mut buf = [0u8; 1024];
+                let _ = tls.read(&mut buf).await;
+                let _ = tls.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nOK").await;
+                let _ = tls.shutdown().await;
+            }
+        });
+        port
+    }
+
+    async fn ping(port: u16, m: &TlsMaterial) -> Result<String, String> {
+        use http_body_util::BodyExt;
+        let addr = EngineAddr::Tcp { host: "localhost".into(), port };
+        let tls = EngineTls::new(m, "localhost").map_err(|e| e.to_string())?;
+        let c: EngineClient<http_body_util::Empty<bytes::Bytes>> = client(&addr, Some(tls));
+        let req = http::Request::get(format!("{}/_ping", addr.base())).body(http_body_util::Empty::new()).unwrap();
+        let res = c.request(req).await.map_err(|e| format!("{e:?}"))?;
+        let body = res.into_body().collect().await.map_err(|e| e.to_string())?.to_bytes();
+        Ok(String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[tokio::test]
+    async fn mutual_tls_engines() {
+        let p = pki();
+        let port = serve_once(&p).await;
+        let full = TlsMaterial {
+            ca_pem: Some(p.ca_pem.clone()),
+            cert_pem: Some(p.client.0.clone()),
+            key_pem: Some(p.client.1.clone()),
+            skip_verify: false,
+        };
+        assert_eq!(ping(port, &full).await.unwrap(), "OK");
+        // The engine refuses clients without a certificate.
+        let anonymous = TlsMaterial { cert_pem: None, key_pem: None, ..full.clone() };
+        assert!(ping(port, &anonymous).await.is_err());
+        // An unknown CA is refused unless verification is skipped.
+        let other = pki();
+        let wrong_ca = TlsMaterial { ca_pem: Some(other.ca_pem.clone()), ..full.clone() };
+        assert!(ping(port, &wrong_ca).await.is_err());
+        let skip = TlsMaterial { ca_pem: None, skip_verify: true, ..full.clone() };
+        assert_eq!(ping(port, &skip).await.unwrap(), "OK");
+        // Bad material is reported before connecting.
+        let half = TlsMaterial { key_pem: None, ..full.clone() };
+        assert!(matches!(EngineTls::new(&half, "localhost"), Err(EngineError::Tls(_))));
+        let junk = TlsMaterial { ca_pem: Some("junk".into()), ..full };
+        assert!(matches!(EngineTls::new(&junk, "localhost"), Err(EngineError::Tls(_))));
     }
 }

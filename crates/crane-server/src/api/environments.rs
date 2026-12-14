@@ -71,6 +71,11 @@ pub async fn compat_list(State(state): State<AppState>, auth: Auth) -> ApiResult
     Ok(Json(visible(&state, &auth).await?.iter().map(|e| to_compat(e, &snaps)).collect()))
 }
 
+/// Compatible view of one environment with its latest snapshot.
+pub async fn endpoint_dto(state: &AppState, env: Environment) -> ApiResult<Endpoint> {
+    Ok(to_compat(&env, &state.store().snapshots().await?))
+}
+
 /// `GET /api/endpoints/{id}` (compatible).
 pub async fn compat_get(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Endpoint>> {
     let env = state.store().environment(id).await?;
@@ -97,6 +102,12 @@ pub struct EnvironmentDto {
     /// Kubeconfig YAML for `kubernetes_kubeconfig` environments (write-only).
     #[serde(default, skip_serializing)]
     pub kubeconfig: Option<String>,
+    /// TLS material for `tcp://` Docker engines (write-only).
+    #[serde(default, skip_serializing)]
+    pub tls: Option<crane_docker::engine::TlsMaterial>,
+    /// Whether the environment uses TLS (read-only).
+    #[serde(default, skip_deserializing)]
+    pub tls_enabled: bool,
 }
 
 impl From<Environment> for EnvironmentDto {
@@ -110,13 +121,20 @@ impl From<Environment> for EnvironmentDto {
             group_id: Some(e.group_id),
             tag_ids: e.tag_ids,
             kubeconfig: None,
+            tls: None,
+            tls_enabled: false,
         }
     }
 }
 
 /// `GET /api/crane/environments`.
 pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<EnvironmentDto>>> {
-    Ok(Json(visible(&state, &auth).await?.into_iter().map(Into::into).collect()))
+    let mut out = Vec::new();
+    for e in visible(&state, &auth).await? {
+        let tls = state.store().environment_config(e.id).await?.get("tls_secret").is_some();
+        out.push(EnvironmentDto { tls_enabled: tls, ..e.into() });
+    }
+    Ok(Json(out))
 }
 
 /// `POST /api/crane/environments` (admin).
@@ -130,17 +148,26 @@ pub async fn create(
         return Err(ApiError::bad_request("Name is required"));
     }
     let mut url = p.url.clone();
-    let mut kubeconfig_secret = None;
+    let mut config = serde_json::Map::new();
     match p.kind {
         EnvironmentKind::Docker => {
-            EngineAddr::parse(&p.url).map_err(|e| ApiError::bad_request(e.to_string()))?;
+            let addr = EngineAddr::parse(&p.url).map_err(|e| ApiError::bad_request(e.to_string()))?;
+            if let Some(m) = &p.tls {
+                let EngineAddr::Tcp { host, .. } = &addr else {
+                    return Err(ApiError::bad_request("TLS applies to tcp:// engines only"));
+                };
+                crane_docker::engine::EngineTls::new(m, host).map_err(|e| ApiError::bad_request(e.to_string()))?;
+                let plain = serde_json::to_vec(m).map_err(ApiError::internal)?;
+                let ct = state.secrets().encrypt(&plain).map_err(ApiError::internal)?;
+                config.insert("tls_secret".into(), state.store().put_secret("docker_tls", &ct).await?.into());
+            }
         }
         EnvironmentKind::KubernetesLocal => url = "https://kubernetes.default.svc".into(),
         EnvironmentKind::KubernetesKubeconfig => {
             let kc = p.kubeconfig.as_deref().ok_or_else(|| ApiError::bad_request("kubeconfig is required"))?;
             url = crane_kube::cluster::validate_kubeconfig(kc).map_err(|e| ApiError::bad_request(e.to_string()))?;
             let ct = state.secrets().encrypt(kc.as_bytes()).map_err(ApiError::internal)?;
-            kubeconfig_secret = Some(state.store().put_secret("kubeconfig", &ct).await?);
+            config.insert("kubeconfig_secret".into(), state.store().put_secret("kubeconfig", &ct).await?.into());
         }
         _ => return Err(ApiError::bad_request("This environment type is not supported yet")),
     }
@@ -156,17 +183,21 @@ pub async fn create(
             tag_ids: p.tag_ids,
         })
         .await?;
-    if let Some(sid) = kubeconfig_secret {
-        state.store().set_environment_config(env.id, &serde_json::json!({ "kubeconfig_secret": sid })).await?;
+    let tls_enabled = config.contains_key("tls_secret");
+    if !config.is_empty() {
+        state.store().set_environment_config(env.id, &serde_json::Value::Object(config)).await?;
     }
-    Ok((StatusCode::CREATED, Json(EnvironmentDto::from(env))))
+    Ok((StatusCode::CREATED, Json(EnvironmentDto { tls_enabled, ..EnvironmentDto::from(env) })))
 }
 
 /// `DELETE /api/crane/environments/{id}` (admin).
 pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     auth.require_admin()?;
-    if let Some(sid) = state.store().environment_config(id).await?["kubeconfig_secret"].as_i64() {
-        state.store().delete_secret(sid).await?;
+    let config = state.store().environment_config(id).await?;
+    for key in ["kubeconfig_secret", "tls_secret"] {
+        if let Some(sid) = config[key].as_i64() {
+            state.store().delete_secret(sid).await?;
+        }
     }
     state.store().delete_environment(id).await?;
     state.forget_engine(id);
@@ -274,7 +305,7 @@ pub async fn docker_proxy(
         // resources their role allows.
         tracing::debug!(user = auth.user.id, "ownership filtering not implemented yet");
     }
-    let (client, addr) = state.engine(&env).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
     let (mut parts, body) = req.into_parts();
     let pq = match parts.uri.query() {
         Some(q) => format!("{engine_path}?{q}"),

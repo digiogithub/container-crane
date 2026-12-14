@@ -5,6 +5,7 @@ mod activity;
 mod apikeys;
 pub mod crypto;
 mod environments;
+mod groups;
 mod namespaces;
 mod rbac;
 mod secrets;
@@ -12,6 +13,7 @@ mod settings;
 mod snapshots;
 mod sso;
 mod stacks;
+mod teams;
 mod users;
 
 use std::path::Path;
@@ -23,10 +25,12 @@ use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, S
 pub use activity::{ActivityEntry, NewActivity};
 pub use apikeys::ApiKeyRecord;
 pub use environments::NewEnvironment;
+pub use groups::{EnvironmentUpdate, GroupRecord, TagRecord};
 pub use namespaces::NamespaceAccess;
 pub use snapshots::Snapshot;
 pub use sso::SsoIdentity;
 pub use stacks::{EnvVar, NewStack, StackRecord};
+pub use teams::{Membership, TeamRecord};
 pub use users::{NewUser, UserRecord};
 
 /// Store errors.
