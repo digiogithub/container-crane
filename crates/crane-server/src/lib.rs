@@ -7,6 +7,7 @@ pub mod config;
 pub mod git;
 pub mod import;
 pub mod jobs;
+pub mod relay;
 pub mod state;
 pub mod tls;
 pub mod ui;

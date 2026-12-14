@@ -15,8 +15,7 @@
 	let source = $state<Source>('editor');
 	let git = $state(emptyGitForm());
 
-	// Compose through an agent is not supported yet (the server refuses it).
-	const deployable = (e: { kind: string }) => envFamily(e.kind) !== 'other' && e.kind !== 'docker_agent';
+	const deployable = (e: { kind: string }) => envFamily(e.kind) !== 'other';
 	const candidates = $derived(envs.list.filter(deployable));
 	let envId = $state<number | null>(envs.selected && deployable(envs.selected) ? envs.selected.id : null);
 	const env = $derived(envs.list.find((e) => e.id === envId) ?? null);

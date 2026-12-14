@@ -131,12 +131,19 @@ fn compose(state: &AppState) -> Compose {
 }
 
 async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: Action) -> Result<String, String> {
-    let addr = EngineAddr::parse(&env.url).map_err(|e| e.to_string())?;
     let project = project_name(&stack.name).map_err(|e| e.to_string())?;
-    let tls = state.engine_tls(env).await.map_err(|e| e.to_string())?;
-    let registries = state.registry_auths().await.map_err(|e| e.to_string())?;
-    let creds = crane_docker::compose::Credentials { tls: tls.as_ref(), registries: &registries };
     let d = dir(state, stack.id);
+    let registries = state.registry_auths().await.map_err(|e| e.to_string())?;
+    // Agents need signed, pinned requests the CLI cannot make: relay through us.
+    let (addr, tls, _relay) = if env.kind == EnvironmentKind::DockerAgent {
+        let (client, target) = state.engine(env).await.map_err(|e| e.to_string())?;
+        let relay = crate::relay::Relay::start(client, target).await.map_err(|e| format!("engine relay: {e}"))?;
+        (relay.addr(), None, Some(relay))
+    } else {
+        let addr = EngineAddr::parse(&env.url).map_err(|e| e.to_string())?;
+        (addr, state.engine_tls(env).await.map_err(|e| e.to_string())?, None)
+    };
+    let creds = crane_docker::compose::Credentials { tls: tls.as_ref(), registries: &registries };
     compose(state)
         .run(&addr, &creds, &d, &project, &d.join(&stack.entry_point), Some(&d.join("stack.env")), action)
         .await
@@ -169,10 +176,7 @@ fn spawn_operation(state: AppState, stack: StackRecord, env: Environment, action
 
 async fn docker_env(state: &AppState, id: i64) -> ApiResult<Environment> {
     let env = state.store().environment(id).await?;
-    if env.kind == EnvironmentKind::DockerAgent {
-        return Err(ApiError::bad_request("Compose stacks on agent environments are not supported yet"));
-    }
-    if env.kind != EnvironmentKind::Docker {
+    if !matches!(env.kind, EnvironmentKind::Docker | EnvironmentKind::DockerAgent) {
         return Err(ApiError::bad_request("Compose stacks need a Docker environment"));
     }
     Ok(env)

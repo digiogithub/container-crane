@@ -61,3 +61,9 @@ repository (zlib, `develop`, 2.45.0):
 - We keep a security note: the reference agent's constant-token signature is replayable;
   we recommend `AGENT_SECRET` and network restrictions, and our own agent will not have
   that property.
+- Compose stacks on agent environments (amended 2026-12-14): the `docker` CLI cannot
+  sign requests or pin the agent certificate, so each compose operation gets a local
+  relay (unix socket in a fresh 0700 temporary directory) that forwards through our
+  signed, pinned client and is removed when the operation ends. Upgrades (attach,
+  BuildKit sessions) are not relayed, so compose `build:` sections do not work on
+  agents yet.

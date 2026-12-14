@@ -70,12 +70,23 @@ async fn agent_environment_is_pinned_and_signed() {
     let pw = tmp.path().join("pw");
     std::fs::write(&pw, "admin-password-123").unwrap();
     let data = tmp.path().join("data");
+    // Stand-in for the docker CLI: asks the engine (through DOCKER_HOST, the relay) for
+    // its info and keeps the answer next to the stack.
+    let docker = tmp.path().join("docker");
+    std::fs::write(
+        &docker,
+        "#!/bin/sh\ncurl -sf --unix-socket \"${DOCKER_HOST#unix://}\" http://docker/info > \"$HOME/relay-info.json\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&docker, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let config = Config::parse_from([
         "container-crane",
         "--data",
         data.to_str().unwrap(),
         "--admin-password-file",
         pw.to_str().unwrap(),
+        "--docker-bin",
+        docker.to_str().unwrap(),
     ]);
     let state = AppState::open(config.clone()).await.unwrap();
     let app = crane_server::api::router(state.clone());
@@ -103,6 +114,30 @@ async fn agent_environment_is_pinned_and_signed() {
     let (_, endpoint) = call(&app, "GET", &format!("/api/endpoints/{id}"), Some(&admin), None).await;
     assert_eq!(endpoint["Type"], 2);
 
+    // Compose runs against the agent through a local relay (signed, pinned requests).
+    let (s, stack) = call(
+        &app,
+        "POST",
+        &format!("/api/stacks/create/standalone/string?endpointId={id}"),
+        Some(&admin),
+        Some(json!({"Name": "x", "StackFileContent": "services: {}"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{stack}");
+    let sid = stack["Id"].as_i64().unwrap();
+    let mut st = Value::Null;
+    for _ in 0..50 {
+        st = call(&app, "GET", &format!("/api/stacks/{sid}"), Some(&admin), None).await.1;
+        if st["Status"] != 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(st["Status"], 1, "{st}");
+    let seen: Value =
+        serde_json::from_slice(&std::fs::read(data.join(format!("compose/{sid}/relay-info.json"))).unwrap()).unwrap();
+    assert_eq!(seen["Name"], "behind-agent");
+
     // The key survives restarts (agents pinned it).
     let reopened = AppState::open(config).await.unwrap();
     assert_eq!(reopened.agent_public_key(), state.agent_public_key());
@@ -113,17 +148,6 @@ async fn agent_environment_is_pinned_and_signed() {
     let (s, _) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/info"), Some(&admin), None).await;
     assert!(s.is_server_error() || s.is_client_error(), "{s}");
     assert_ne!(s, StatusCode::OK);
-
-    // Compose stacks are refused clearly for now.
-    let (s, body) = call(
-        &app,
-        "POST",
-        &format!("/api/stacks/create/standalone/string?endpointId={id}"),
-        Some(&admin),
-        Some(json!({"Name": "x", "StackFileContent": "services: {}"})),
-    )
-    .await;
-    assert_eq!(s, StatusCode::BAD_REQUEST, "{body}");
 }
 
 /// Contract test against a real agent container (local Docker only):
@@ -169,4 +193,34 @@ async fn real_agent_accepts_our_signature() {
     }
     let (s, snap) = call(&app, "POST", &format!("/api/endpoints/{id}/snapshot"), Some(&admin), None).await;
     assert!(s.is_success(), "{snap}");
+
+    // Real compose through the relay to the agent (needs `alpine:latest` on that engine).
+    let compose = "services:\n  sleeper:\n    image: alpine:latest\n    command: [\"sleep\", \"300\"]\n    labels: [\"crane.test=1\"]\n";
+    let (s, stack) = call(
+        &app,
+        "POST",
+        &format!("/api/stacks/create/standalone/string?endpointId={id}"),
+        Some(&admin),
+        Some(json!({"Name": "crane-agent-test", "StackFileContent": compose})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{stack}");
+    let sid = stack["Id"].as_i64().unwrap();
+    let mut st = Value::Null;
+    for _ in 0..300 {
+        st = call(&app, "GET", &format!("/api/stacks/{sid}"), Some(&admin), None).await.1;
+        if st["Status"] != 3 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert_eq!(st["Status"], 1, "{st}");
+    let filter =
+        "containers/json?filters=%7B%22label%22%3A%5B%22com.docker.compose.project%3Dcrane-agent-test%22%5D%7D";
+    let (_, list) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{filter}"), Some(&admin), None).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(1), "{list}");
+    let (s, _) = call(&app, "DELETE", &format!("/api/stacks/{sid}"), Some(&admin), None).await;
+    assert!(s.is_success());
+    let (_, list) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{filter}"), Some(&admin), None).await;
+    assert_eq!(list.as_array().map(Vec::len), Some(0), "{list}");
 }
