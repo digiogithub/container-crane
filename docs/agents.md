@@ -86,7 +86,10 @@ docker service create --name crane-agent --network crane_agent_net --mode global
 
 Add a manager's `<host>:9001`. Services, tasks, nodes, configs, secrets and Swarm stacks
 (deploy, stop, start, delete) work through it; this is covered by the
-`swarm_stack_through_the_agent` test against a single-node Swarm.
+`swarm_stack_through_the_agent` test against a single-node Swarm. On several nodes the
+agent lists every node's containers; when a call names one container or exec, the server
+adds the node it runs on, so logs, exec and actions work from the UI and the `docker` CLI
+without naming the node.
 
 ## 3. Add the environment
 

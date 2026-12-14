@@ -428,3 +428,68 @@ async fn swarm_stack_through_the_agent() {
     let (_, services) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{filter}"), Some(&admin), None).await;
     assert_eq!(services.as_array().map(Vec::len), Some(0), "{services}");
 }
+
+/// Calls on a container of another Swarm node, without naming the node: the server finds
+/// it. Two docker:27-dind nodes on one network (manager publishes 9001 on
+/// 127.0.0.1:19902), the agent as a global service as in `swarm_stack_through_the_agent`,
+/// and `docker run -d --name on-worker alpine:latest sleep 600` on the worker; then
+/// `CRANE_TEST_SWARM2_AGENT=tcp://127.0.0.1:19902 CRANE_TEST_SWARM_AGENT_SECRET=... \
+/// cargo test -p crane-server --test agent -- --ignored other_node`.
+#[tokio::test]
+#[ignore = "needs a two-node Swarm with the agent (CRANE_TEST_SWARM2_AGENT)"]
+async fn containers_on_another_node_are_reached() {
+    let (Ok(url), Ok(secret)) =
+        (std::env::var("CRANE_TEST_SWARM2_AGENT"), std::env::var("CRANE_TEST_SWARM_AGENT_SECRET"))
+    else {
+        eprintln!("CRANE_TEST_SWARM2_AGENT not set; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = tmp.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let state = AppState::open(Config::parse_from([
+        "container-crane",
+        "--data",
+        tmp.path().join("data").to_str().unwrap(),
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+        "--agent-secret",
+        &secret,
+    ]))
+    .await
+    .unwrap();
+    let app = crane_server::api::router(state);
+    let (_, jwt) =
+        call(&app, "POST", "/api/auth", None, Some(json!({"Username": "admin", "Password": "admin-password-123"})))
+            .await;
+    let admin = jwt["jwt"].as_str().unwrap().to_owned();
+    let (s, env) = call(
+        &app,
+        "POST",
+        "/api/crane/environments",
+        Some(&admin),
+        Some(json!({"name": "swarm2", "kind": "docker_agent", "url": url})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{env}");
+    let d = format!("/api/endpoints/{}/docker", env["id"].as_i64().unwrap());
+    let (s, c) = call(&app, "GET", &format!("{d}/containers/on-worker/json"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK, "{c}");
+    let cid = c["Id"].as_str().unwrap().to_owned();
+    let (s, ex) = call(
+        &app,
+        "POST",
+        &format!("{d}/containers/{cid}/exec"),
+        Some(&admin),
+        Some(json!({"Cmd": ["true"], "AttachStdout": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{ex}");
+    let exec = ex["Id"].as_str().unwrap();
+    let (s, _) =
+        call(&app, "POST", &format!("{d}/exec/{exec}/start"), Some(&admin), Some(json!({"Detach": true}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, info) = call(&app, "GET", &format!("{d}/exec/{exec}/json"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK, "{info}");
+    assert_eq!(info["ContainerID"], cid.as_str());
+}

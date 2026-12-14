@@ -374,6 +374,13 @@ where
         self.inner.request(req)
     }
 
+    /// Same client with one more fixed header (replacing one of the same name).
+    pub fn with_header(&self, name: http::HeaderName, value: http::HeaderValue) -> Self {
+        let mut headers: Vec<_> = self.headers.iter().filter(|(k, _)| *k != name).cloned().collect();
+        headers.push((name, value));
+        Self { inner: self.inner.clone(), headers: Arc::new(headers) }
+    }
+
     /// Same client with fixed headers added to every request.
     pub fn with_headers(mut self, headers: Vec<(http::HeaderName, http::HeaderValue)>) -> Self {
         self.headers = Arc::new(headers);

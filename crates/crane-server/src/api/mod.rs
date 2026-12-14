@@ -5,6 +5,7 @@
 //! - `/healthz`: liveness probe.
 
 pub mod activity;
+mod agent_target;
 mod auth;
 mod backup;
 mod backup_s3;

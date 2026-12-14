@@ -668,7 +668,16 @@ pub async fn docker_proxy(
     if !acc.allows(permission) {
         return Err(ApiError::forbidden(format!("Missing permission {}", permission.as_str())));
     }
-    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let (mut client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    // Agents on a Swarm cluster run per-container calls on the node the client names;
+    // name it when the client did not (before the ownership checks, which inspect too).
+    if env.kind == EnvironmentKind::DockerAgent
+        && !req.headers().contains_key(crane_docker::agent::HEADER_TARGET)
+        && let Some(node) = super::agent_target::resolve(env.id, &client, &addr, &engine_path).await
+        && let Ok(v) = axum::http::HeaderValue::from_str(&node)
+    {
+        client = client.with_header(axum::http::HeaderName::from_static("x-portaineragent-target"), v);
+    }
     // Resource ownership (ADR 0007) for ownership-restricted roles.
     use super::ownership as own;
     let restricted = acc.ownership_restricted && !acc.admin;
