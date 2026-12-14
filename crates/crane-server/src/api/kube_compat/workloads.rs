@@ -6,12 +6,14 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use crane_compat::kubernetes::{
-    Application, ApplicationConfiguration, ApplicationPod, Event as EventDto, EventObject, PersistentVolume as PvDto,
-    PersistentVolumeClaim as PvcDto, PublishedPort, StorageClass as ScDto, StringMap, VolumeInfo,
+    Application, ApplicationConfiguration, ApplicationPod, Event as EventDto, EventObject, IngressRule,
+    PersistentVolume as PvDto, PersistentVolumeClaim as PvcDto, PublishedPort, StorageClass as ScDto, StringMap,
+    TlsInfo, VolumeInfo,
 };
 use crane_core::rbac::Permission;
 use k8s_openapi::api::apps::v1::{DaemonSet, Deployment, StatefulSet};
 use k8s_openapi::api::core::v1::{Event, PersistentVolume, PersistentVolumeClaim, Pod, PodTemplateSpec, Service};
+use k8s_openapi::api::networking::v1::Ingress;
 use k8s_openapi::api::storage::v1::StorageClass;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{LabelSelector, ObjectMeta};
 use kube::Api;
@@ -150,7 +152,12 @@ pub fn attach_pods(apps: &mut [App], pods: &[Pod]) {
             .iter()
             .map(|p| {
                 let st = p.status.as_ref();
+                let first = p.spec.as_ref().and_then(|s| s.containers.first());
                 ApplicationPod {
+                    container_name: first.map(|c| c.name.clone()).unwrap_or_default(),
+                    image: first.and_then(|c| c.image.clone()).unwrap_or_default(),
+                    image_pull_policy: first.and_then(|c| c.image_pull_policy.clone()).unwrap_or_default(),
+                    resource: super::storage::sum_resources(std::slice::from_ref(p)),
                     name: p.metadata.name.clone().unwrap_or_default(),
                     uid: p.metadata.uid.clone().unwrap_or_default(),
                     node_name: p.spec.as_ref().and_then(|s| s.node_name.clone()).unwrap_or_default(),
@@ -244,10 +251,68 @@ pub fn attach_services(apps: &mut [App], services: &[Service]) {
                             },
                             node_port: p.node_port.map(i64::from).unwrap_or(0),
                             protocol: p.protocol.clone().unwrap_or_else(|| "TCP".into()),
+                            ingress_rules: Vec::new(),
                         })
                         .collect()
                 })
                 .unwrap_or_default();
+        }
+    }
+}
+
+/// Fills the ingress rules of each published port: rules of ingresses in the
+/// application's namespace whose backend is its Service and that port (by number or by
+/// the Service port's name).
+pub fn attach_ingresses(apps: &mut [App], services: &[Service], ingresses: &[Ingress]) {
+    use k8s_openapi::api::networking::v1::ServiceBackendPort;
+    for a in apps.iter_mut().filter(|a| !a.dto.service_name.is_empty()) {
+        let port_names: BTreeMap<i64, String> = services
+            .iter()
+            .find(|s| {
+                s.metadata.namespace.as_deref() == Some(a.dto.namespace.as_str())
+                    && s.metadata.name.as_deref() == Some(a.dto.service_name.as_str())
+            })
+            .and_then(|s| s.spec.as_ref()?.ports.as_ref())
+            .map(|ps| ps.iter().filter_map(|p| Some((i64::from(p.port), p.name.clone()?))).collect())
+            .unwrap_or_default();
+        for ing in ingresses.iter().filter(|i| i.metadata.namespace.as_deref() == Some(a.dto.namespace.as_str())) {
+            let spec = ing.spec.as_ref();
+            let ip = ing
+                .status
+                .as_ref()
+                .and_then(|s| s.load_balancer.as_ref()?.ingress.as_ref()?.first().cloned())
+                .and_then(|i| i.ip.or(i.hostname))
+                .unwrap_or_default();
+            let tls = spec.and_then(|s| s.tls.as_ref());
+            for rule in spec.and_then(|s| s.rules.as_ref()).into_iter().flatten() {
+                let host = rule.host.clone().unwrap_or_default();
+                let covering: Vec<TlsInfo> = tls
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| host.is_empty() || t.hosts.as_ref().is_some_and(|h| h.contains(&host)))
+                    .map(|t| TlsInfo { hosts: t.hosts.clone().unwrap_or_default() })
+                    .collect();
+                for path in rule.http.as_ref().map(|h| h.paths.as_slice()).unwrap_or_default() {
+                    let Some(svc) = path.backend.service.as_ref().filter(|s| s.name == a.dto.service_name) else {
+                        continue;
+                    };
+                    for pp in a.dto.published_ports.iter_mut() {
+                        let hit = match &svc.port {
+                            Some(ServiceBackendPort { number: Some(n), .. }) => i64::from(*n) == pp.port,
+                            Some(ServiceBackendPort { name: Some(n), .. }) => port_names.get(&pp.port) == Some(n),
+                            _ => false,
+                        };
+                        if hit {
+                            pp.ingress_rules.push(IngressRule {
+                                host: host.clone(),
+                                ip: ip.clone(),
+                                path: path.path.clone().unwrap_or_else(|| "/".into()),
+                                tls: covering.clone(),
+                            });
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -266,6 +331,8 @@ async fn applications_of(ctx: &Ctx, q: &BTreeMap<String, String>) -> ApiResult<V
     }
     let services = ctx.list::<Service>(ns, &ListParams::default()).await?;
     attach_services(&mut apps, &services);
+    let ingresses = ctx.list::<Ingress>(ns, &ListParams::default()).await?;
+    attach_ingresses(&mut apps, &services, &ingresses);
     Ok(apps.into_iter().map(|a| a.dto).collect())
 }
 
@@ -713,9 +780,74 @@ mod tests {
             }),
             ..Default::default()
         };
-        attach_services(&mut apps, &[svc]);
+        let mut svc = svc;
+        svc.spec.as_mut().unwrap().ports.as_mut().unwrap()[0].name = Some("http".into());
+        attach_services(&mut apps, std::slice::from_ref(&svc));
         let p = &apps[0].dto.published_ports[0];
         assert_eq!((p.port, p.target_port.as_str(), p.node_port, p.protocol.as_str()), (80, "80", 30080, "TCP"));
+        let pod = &apps[0].dto.pods[0];
+        assert_eq!((pod.container_name.as_str(), pod.resource.cpu_request), ("web", 0.25));
+
+        use k8s_openapi::api::networking::v1::{
+            HTTPIngressPath, HTTPIngressRuleValue, IngressBackend, IngressLoadBalancerIngress,
+            IngressLoadBalancerStatus, IngressRule as Rule, IngressServiceBackend, IngressSpec, IngressStatus,
+            IngressTLS, ServiceBackendPort,
+        };
+        let backend = |svc: &str, port: ServiceBackendPort| IngressBackend {
+            service: Some(IngressServiceBackend { name: svc.into(), port: Some(port) }),
+            ..Default::default()
+        };
+        let path = |p: &str, b: IngressBackend| HTTPIngressPath {
+            path: Some(p.into()),
+            path_type: "Prefix".into(),
+            backend: b,
+        };
+        let ing = |ns: &str, host: &str, paths: Vec<HTTPIngressPath>| Ingress {
+            metadata: ObjectMeta { name: Some("i".into()), namespace: Some(ns.into()), ..Default::default() },
+            spec: Some(IngressSpec {
+                rules: Some(vec![Rule { host: Some(host.into()), http: Some(HTTPIngressRuleValue { paths }) }]),
+                tls: Some(vec![
+                    IngressTLS { hosts: Some(vec!["web.test".into()]), secret_name: Some("t".into()) },
+                    IngressTLS { hosts: Some(vec!["other.test".into()]), secret_name: Some("o".into()) },
+                ]),
+                ..Default::default()
+            }),
+            status: Some(IngressStatus {
+                load_balancer: Some(IngressLoadBalancerStatus {
+                    ingress: Some(vec![IngressLoadBalancerIngress {
+                        ip: Some("10.1.1.1".into()),
+                        ..Default::default()
+                    }]),
+                }),
+            }),
+        };
+        let by_number = ServiceBackendPort { number: Some(80), name: None };
+        let by_name = ServiceBackendPort { number: None, name: Some("http".into()) };
+        let wrong = ServiceBackendPort { number: Some(81), name: None };
+        let ingresses = [
+            ing(
+                "apps",
+                "web.test",
+                vec![path("/", backend("web", by_number)), path("/x", backend("api", by_name.clone()))],
+            ),
+            ing("apps", "alt.test", vec![path("/alt", backend("web", by_name)), path("/no", backend("web", wrong))]),
+            ing(
+                "elsewhere",
+                "web.test",
+                vec![path("/", backend("web", ServiceBackendPort { number: Some(80), name: None }))],
+            ),
+        ];
+        attach_ingresses(&mut apps, &[svc], &ingresses);
+        let rules: Vec<(&str, &str, &str, usize)> = apps[0].dto.published_ports[0]
+            .ingress_rules
+            .iter()
+            .map(|r| (r.host.as_str(), r.path.as_str(), r.ip.as_str(), r.tls.len()))
+            .collect();
+        assert_eq!(rules, [("web.test", "/", "10.1.1.1", 1), ("alt.test", "/alt", "10.1.1.1", 0)]);
+        assert_eq!(apps[0].dto.published_ports[0].ingress_rules[0].tls[0].hosts, ["web.test"]);
+        let v = serde_json::to_value(&apps[0].dto.published_ports[0]).unwrap();
+        assert_eq!(v["IngressRules"][0]["IP"], "10.1.1.1");
+        assert_eq!(v["IngressRules"][0]["TLS"][0]["hosts"][0], "web.test");
     }
 
     #[test]

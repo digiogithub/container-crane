@@ -348,8 +348,8 @@ pub struct Application {
     pub configurations: Vec<ApplicationConfiguration>,
 }
 
-/// A pod of an application.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// A pod of an application (the reference's fields plus `RestartCount`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct ApplicationPod {
     pub name: String,
@@ -359,11 +359,18 @@ pub struct ApplicationPod {
     pub status: String,
     #[serde(rename = "PodIP")]
     pub pod_ip: String,
+    /// First container of the pod.
+    pub container_name: String,
+    pub image: String,
+    pub image_pull_policy: String,
+    /// Requests and limits of the pod's containers.
+    pub resource: ApplicationResource,
     pub restart_count: i64,
     pub creation_date: String,
 }
 
-/// A port of the Service exposing an application.
+/// A port of the Service exposing an application (the reference's `Port` and
+/// `IngressRules`, plus the Service port details).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct PublishedPort {
@@ -372,6 +379,27 @@ pub struct PublishedPort {
     pub target_port: String,
     pub node_port: i64,
     pub protocol: String,
+    /// Ingress rules routing to this Service port.
+    pub ingress_rules: Vec<IngressRule>,
+}
+
+/// An ingress rule routing to a published port.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct IngressRule {
+    pub host: String,
+    /// Address the ingress controller published for the ingress, if any.
+    #[serde(rename = "IP")]
+    pub ip: String,
+    pub path: String,
+    #[serde(rename = "TLS")]
+    pub tls: Vec<TlsInfo>,
+}
+
+/// TLS entry of an ingress covering a rule's host.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TlsInfo {
+    pub hosts: Vec<String>,
 }
 
 /// A ConfigMap or Secret used by an application.
