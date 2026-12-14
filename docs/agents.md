@@ -70,9 +70,23 @@ Repeat for every cluster, with the same secret or a different one per cluster.
 
 ### Docker Swarm
 
-The agent can run as a global service on a Swarm cluster, but Swarm through an agent has
-not been verified with container-crane yet. Add Swarm managers directly over TCP+TLS or
-the socket for now.
+Run the agent as a global service on the cluster, on an attachable overlay network, from
+a manager:
+
+```sh
+docker network create --driver overlay --attachable crane_agent_net
+docker service create --name crane-agent --network crane_agent_net --mode global \
+  -e AGENT_CLUSTER_ADDR=tasks.crane-agent \
+  -e AGENT_SECRET="$(cat agent-secret)" \
+  --publish mode=host,target=9001,published=9001 \
+  --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
+  --mount type=bind,src=/var/lib/docker/volumes,dst=/var/lib/docker/volumes \
+  portainer/agent:2.27.9
+```
+
+Add a manager's `<host>:9001`. Services, tasks, nodes, configs, secrets and Swarm stacks
+(deploy, stop, start, delete) work through it; this is covered by the
+`swarm_stack_through_the_agent` test against a single-node Swarm.
 
 ## 3. Add the environment
 
@@ -95,6 +109,7 @@ scripts and the Terraform provider written for the replaced product need no chan
 | Cluster | Agent install | Address to add |
 |---------|---------------|----------------|
 | Docker host | `docker run` above | `tcp://<host>:9001` |
+| Docker Swarm | global service above | `tcp://<manager>:9001` |
 | Kubernetes | chart with `server.enabled=false` | `tcp://<node-ip>:30778` |
 | The cluster running container-crane | none needed | in-cluster environment (created at first start) |
 

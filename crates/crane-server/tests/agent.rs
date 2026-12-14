@@ -320,3 +320,111 @@ async fn real_agent_accepts_our_signature() {
     let (_, list) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{filter}"), Some(&admin), None).await;
     assert_eq!(list.as_array().map(Vec::len), Some(0), "{list}");
 }
+
+/// Swarm through a real agent running as a global service (local Docker only):
+/// ```sh
+/// docker run -d --name crane-swarm-agent --label crane.test=1 --privileged \
+///   -p 127.0.0.1:19901:9001 docker:27-dind
+/// docker exec crane-swarm-agent docker swarm init
+/// docker save <agent image> alpine:latest | docker exec -i crane-swarm-agent docker load
+/// docker exec crane-swarm-agent docker network create --driver overlay --attachable agent_net
+/// docker exec crane-swarm-agent docker service create --name agent --network agent_net \
+///   --mode global -e AGENT_CLUSTER_ADDR=tasks.agent -e AGENT_SECRET=swarm-test-secret \
+///   --publish mode=host,target=9001,published=9001 \
+///   --mount type=bind,src=/var/run/docker.sock,dst=/var/run/docker.sock \
+///   --mount type=bind,src=/var/lib/docker/volumes,dst=/var/lib/docker/volumes <agent image>
+/// ```
+/// then `CRANE_TEST_SWARM_AGENT=tcp://127.0.0.1:19901 CRANE_TEST_SWARM_AGENT_SECRET=swarm-test-secret
+/// cargo test -p crane-server --test agent -- --ignored swarm`.
+#[tokio::test]
+#[ignore = "needs a Swarm with the agent as a global service (CRANE_TEST_SWARM_AGENT)"]
+async fn swarm_stack_through_the_agent() {
+    let (Ok(url), Ok(secret)) =
+        (std::env::var("CRANE_TEST_SWARM_AGENT"), std::env::var("CRANE_TEST_SWARM_AGENT_SECRET"))
+    else {
+        eprintln!("CRANE_TEST_SWARM_AGENT not set; skipping");
+        return;
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = tmp.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let state = AppState::open(Config::parse_from([
+        "container-crane",
+        "--data",
+        tmp.path().join("data").to_str().unwrap(),
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+        "--agent-secret",
+        &secret,
+    ]))
+    .await
+    .unwrap();
+    let app = crane_server::api::router(state);
+    let (_, jwt) =
+        call(&app, "POST", "/api/auth", None, Some(json!({"Username": "admin", "Password": "admin-password-123"})))
+            .await;
+    let admin = jwt["jwt"].as_str().unwrap().to_owned();
+    let (s, env) = call(
+        &app,
+        "POST",
+        "/api/crane/environments",
+        Some(&admin),
+        Some(json!({"name": "swarm", "kind": "docker_agent", "url": url})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{env}");
+    let id = env["id"].as_i64().unwrap();
+    let (s, swarm) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/swarm"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK, "{swarm}");
+    let swarm_id = swarm["ID"].as_str().unwrap().to_owned();
+    for path in ["nodes", "services", "tasks"] {
+        let (s, body) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{path}"), Some(&admin), None).await;
+        assert_eq!(s, StatusCode::OK, "{path}: {body}");
+    }
+
+    let file = "services:\n  app:\n    image: alpine:latest\n    command: [\"sleep\", \"300\"]\n    deploy:\n      replicas: 2\n";
+    let (s, stack) = call(
+        &app,
+        "POST",
+        &format!("/api/stacks/create/swarm/string?endpointId={id}"),
+        Some(&admin),
+        Some(json!({"Name": "crane-swarm-agent", "SwarmID": swarm_id, "StackFileContent": file})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{stack}");
+    let sid = stack["Id"].as_i64().unwrap();
+    let wait = |want: i64| {
+        let app = app.clone();
+        let admin = admin.clone();
+        async move {
+            let mut st = Value::Null;
+            for _ in 0..300 {
+                st = call(&app, "GET", &format!("/api/stacks/{sid}"), Some(&admin), None).await.1;
+                if st["Status"] == want {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            assert_eq!(st["Status"], want, "{st}");
+        }
+    };
+    wait(1).await;
+    let filter = "services?filters=%7B%22label%22%3A%5B%22com.docker.stack.namespace%3Dcrane-swarm-agent%22%5D%7D";
+    let (_, services) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{filter}"), Some(&admin), None).await;
+    assert_eq!(services.as_array().map(Vec::len), Some(1), "{services}");
+    assert_eq!(services[0]["Spec"]["Mode"]["Replicated"]["Replicas"], 2);
+
+    // Stop removes the services (and waits for the network); start deploys again.
+    let (s, _) = call(&app, "POST", &format!("/api/stacks/{sid}/stop?endpointId={id}"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    wait(2).await;
+    let (_, services) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{filter}"), Some(&admin), None).await;
+    assert_eq!(services.as_array().map(Vec::len), Some(0), "{services}");
+    let (s, _) = call(&app, "POST", &format!("/api/stacks/{sid}/start?endpointId={id}"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK);
+    wait(1).await;
+    let (s, _) = call(&app, "DELETE", &format!("/api/stacks/{sid}?endpointId={id}"), Some(&admin), None).await;
+    assert!(s.is_success());
+    let (_, services) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/{filter}"), Some(&admin), None).await;
+    assert_eq!(services.as_array().map(Vec::len), Some(0), "{services}");
+}
