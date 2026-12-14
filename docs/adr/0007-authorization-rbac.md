@@ -1,0 +1,55 @@
+# 0007 — Authorization model (RBAC)
+
+Status: Accepted (2026-12-14)
+
+## Context
+
+The reference product's CE edition has administrators and standard users, team leaders,
+per-environment access for users/teams, and "resource controls" (ownership of a
+container/stack/volume: public, administrators only, or restricted to users/teams). Its
+business edition adds roles (Environment administrator, Operator, Helpdesk, Standard
+user, Read-only user) and Kubernetes namespace access. We want the richer model in OSS,
+while still answering CE-style API calls.
+
+## Decision
+
+- **Global role**: `admin` or `user` (maps to the compatible `Role` 1/2). Admins bypass
+  all checks. An optional `edge_admin` is not planned.
+- **Teams** with members and **team leaders** (leaders manage membership of their team).
+- **Scoped role bindings**: `(subject = user|team, scope = environment|environment_group,
+  role)`. Built-in roles, each a set of permissions (`docker.container.read`,
+  `docker.container.exec`, `k8s.namespace.write`, `stack.deploy`, `registry.use`, …):
+  - Environment administrator — everything in the scope, incl. environment settings.
+  - Operator — operate existing workloads (start/stop/restart, logs, exec, scale) but not
+    create/delete them.
+  - Helpdesk — read everything, logs, no exec, no mutations.
+  - Standard user — create and manage their own resources (ownership applies).
+  - Read-only — read everything except secrets.
+  Custom roles are a later feature; the permission strings are stable from v1.
+- A user's effective permissions in an environment = union of their direct bindings and
+  their teams' bindings (environment binding overrides group binding when both exist).
+- **Resource ownership** (compat "resource controls"): containers, services, volumes,
+  networks, secrets, configs and stacks may be owned/shared. For "Standard user" the
+  ownership filters what they see and can change; higher roles ignore it.
+- **Kubernetes**: namespace access lists per environment (users/teams), enforced both by
+  our API layer and, for the web kubectl shell and kubeconfig download, by a per-user
+  ServiceAccount (`crane-user-{id}`) with RoleBindings generated from our roles
+  (cluster-admin only for environment administrators).
+- Policy evaluation is a pure function in `crane-core::rbac` (`authorize(subject,
+  action, resource) -> Decision`) so it is exhaustively unit-tested. Docker/Kubernetes
+  proxy responses are filtered per item for list endpoints.
+- Every mutating action is written to the activity log (who, what, scope, result).
+
+## Alternatives
+
+- Embed a policy engine (Casbin, Cedar): powerful but adds a DSL to maintain; our model
+  is small and fixed. Cedar remains an option if custom policies are requested.
+- CE-only model: simpler, but the brief asks for per-environment/per-resource RBAC.
+
+## Consequences
+
+- Importing CE data maps: admin→admin; standard user with environment access →
+  "Standard user" binding on those environments; team access likewise.
+- The compatible API returns CE-shaped `UserAccessPolicies`/`TeamAccessPolicies` derived
+  from bindings, and accepts them on write (mapped to "Standard user" or the role id
+  given when a BE-style `RoleId` is present).

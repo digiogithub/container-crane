@@ -40,6 +40,8 @@ workflow:
 id_allocation:
   strategy: scan
   write_counters: true
+  counters:
+    milestone: 5
 priorities:
   - critical
   - high

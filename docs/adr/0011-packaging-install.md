@@ -1,0 +1,43 @@
+# 0011 — Packaging: image, Helm chart for k3s, compose
+
+Status: Accepted (2026-12-14)
+
+## Context
+
+Installs must be easy on k3s (Helm) and on standalone Docker hosts (compose), and a swap
+from the reference product should need only an image change plus, at most, a few flags.
+
+## Decision
+
+### Container image
+- Multi-stage build: web UI (pnpm) → WASM (wasm-pack) → Rust release binary →
+  minimal runtime (distroless/cc or Alpine with musl) containing `container-crane`,
+  `docker` compose plugin + CLI and `helm` (ADR 0012), CA certificates.
+- Runs as non-root where possible; Docker socket access needs the socket's group (or
+  root when the host requires it; documented).
+- Ports 9000 (HTTP), 9443 (HTTPS, self-signed by default), 8000 (edge tunnel, only when
+  edge is enabled). Volume `/data`.
+
+### Helm chart `charts/container-crane` (k3s defaults)
+- `Deployment` with 1 replica, `Recreate` strategy (SQLite is single-writer).
+- `PersistentVolumeClaim` (default `storageClassName: local-path`, 10Gi).
+- `ServiceAccount` + `ClusterRole`/`ClusterRoleBinding` (cluster-admin by default for
+  local cluster management; `rbac.minimal=true` restricts to what we need) — so the local
+  cluster is managed in-cluster without a kubeconfig.
+- `Service` ClusterIP (optionally NodePort 30777/30779 to mirror the reference chart),
+  `Ingress` with `ingressClassName: traefik` enabled by default, TLS optional
+  (cert-manager annotations configurable).
+- Optional `agent` DaemonSet (ADR 0010) disabled by default.
+- Values for admin password secret, OAuth secrets (existingSecret), resources, image,
+  extra env, `importPortainer` (point at an existing PVC to import from).
+- `helm lint` + `helm template` snapshot tests in CI; install test on k3d locally.
+
+### Compose
+- `deploy/compose/compose.yaml`: image, ports 9000/9443/8000, `/var/run/docker.sock`
+  mount, named volume `crane_data:/data`, restart policy.
+- Swap guide: stop the old container, start ours with the old volume mounted at `/data`;
+  first start imports (ADR 0009).
+
+## Consequences
+
+- Chart and compose are part of every milestone's definition of done when they change.
