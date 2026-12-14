@@ -54,7 +54,8 @@ describe('app templates', () => {
 	it('maps custom template types to stack forms', () => {
 		expect(customTemplateFamily(2)).toBe('docker');
 		expect(customTemplateFamily(3)).toBe('kubernetes');
-		expect(customTemplateFamily(1)).toBeNull();
+		expect(customTemplateFamily(1)).toBe('docker');
+		expect(customTemplateFamily(9)).toBeNull();
 	});
 
 	it('pre-fills the container form through the query string', () => {

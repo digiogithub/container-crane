@@ -10,7 +10,7 @@
 	import { envFamily } from '#lib/stores/environments.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
-	import { APP_TEMPLATE_TYPES, containerPrefillQuery, filterTemplates, noteText, safeLogo, templateCategories, templateEnvVars } from '#lib/templates.ts';
+	import { APP_TEMPLATE_TYPES, containerPrefillQuery, filterTemplates, isSwarmAppTemplate, noteText, safeLogo, templateCategories, templateEnvVars } from '#lib/templates.ts';
 	import { setStackDraft, stackNameFrom } from '#lib/stack-draft.ts';
 
 	let list = $state<AppTemplate[]>([]);
@@ -43,7 +43,6 @@
 	}
 
 	async function deploy(t: AppTemplate) {
-		if (t.type === 2) return void toasts.warn('Swarm is not supported yet.');
 		if (!hasDocker) return void toasts.warn('Add a Docker environment first.');
 		envs.ensureFamily('docker');
 		if (t.type === 1) {
@@ -56,7 +55,14 @@
 		const r = await appTemplates.file(t.id);
 		busy = false;
 		if (!r.ok) return;
-		setStackDraft({ family: 'docker', name: stackNameFrom(t.name || t.title), file: r.data?.FileContent ?? '', env: templateEnvVars(t), source: `From app template ${t.title}` });
+		setStackDraft({
+			family: 'docker',
+			swarm: isSwarmAppTemplate(t.type),
+			name: stackNameFrom(t.name || t.title),
+			file: r.data?.FileContent ?? '',
+			env: templateEnvVars(t),
+			source: `From app template ${t.title}`
+		});
 		open = false;
 		void goto('/stacks/new?draft=1');
 	}
@@ -100,7 +106,7 @@
 					{#if logo}<img src={logo} alt="" width="40" height="40" loading="lazy" referrerpolicy="no-referrer" />{:else}<span class="ph" aria-hidden="true">{t.title[0]?.toUpperCase()}</span>{/if}
 					<span class="text">
 						<strong>{t.title}</strong>
-						<span class="meta"><Badge tone={t.type === 2 ? 'muted' : 'info'}>{APP_TEMPLATE_TYPES[t.type] ?? `type ${t.type}`}</Badge>{#each t.categories ?? [] as c (c)}<span class="cat">{c}</span>{/each}</span>
+						<span class="meta"><Badge tone="info">{APP_TEMPLATE_TYPES[t.type] ?? `type ${t.type}`}</Badge>{#each t.categories ?? [] as c (c)}<span class="cat">{c}</span>{/each}</span>
 						<span class="desc muted">{t.description ?? ''}</span>
 					</span>
 				</button>
@@ -126,17 +132,17 @@
 			{#if t.platform}<dt>Platform</dt><dd>{t.platform}</dd>{/if}
 		</dl>
 		{#if t.note}<pre class="note">{noteText(t.note)}</pre>{/if}
-		{#if t.type === 2}
-			<p class="form-error">Swarm is not supported yet.</p>
-		{:else}
-			<p class="muted">
-				{t.type === 1 ? 'Opens the container form pre-filled with this template; review it, then create.' : 'Opens the stack form with the stack file from the repository; review it, then deploy.'}
-			</p>
-		{/if}
+		<p class="muted">
+			{t.type === 1
+				? 'Opens the container form pre-filled with this template; review it, then create.'
+				: t.type === 2
+					? 'Opens the stack form in Swarm mode with the stack file from the repository; it needs a Swarm manager environment. Review it, then deploy.'
+					: 'Opens the stack form with the stack file from the repository; review it, then deploy.'}
+		</p>
 	{/if}
 	{#snippet actions()}
 		<button class="btn" type="button" onclick={() => (open = false)}>Close</button>
-		{#if selected && selected.type !== 2}
+		{#if selected}
 			<button class="btn primary" type="button" disabled={busy} onclick={() => selected && deploy(selected)}>{busy ? 'Fetching the stack file…' : 'Deploy'}</button>
 		{/if}
 	{/snippet}

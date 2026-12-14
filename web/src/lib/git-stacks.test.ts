@@ -60,6 +60,12 @@ describe('git stack helpers', () => {
 		});
 	});
 
+	it('adds the Swarm cluster ID for Swarm stacks', () => {
+		const f = { ...emptyGitForm(), url: 'https://g/r.git' };
+		expect(repositoryPayload('docker', f, 'web', { swarmId: 'cluster1' })).toMatchObject({ Name: 'web', SwarmID: 'cluster1', ComposeFile: 'docker-compose.yml' });
+		expect(repositoryPayload('docker', f, 'web')).not.toHaveProperty('SwarmID');
+	});
+
 	it('builds the Kubernetes repository payload with credentials and no auto-update', () => {
 		const f = {
 			...emptyGitForm(),

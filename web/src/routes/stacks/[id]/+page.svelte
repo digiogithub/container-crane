@@ -13,6 +13,8 @@
 	import type { Stack, StackEnvVar } from '#lib/api/types.ts';
 	import { stacks as stackApi } from '#lib/api/crane.ts';
 	import { containerName, docker, type ContainerSummary } from '#lib/api/docker.ts';
+	import { swarm, type Service } from '#lib/api/swarm.ts';
+	import { serviceStack } from '#lib/swarm.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { kindLabel } from '#lib/stores/environments.ts';
 	import { kubeNs } from '#lib/stores/kube-namespace.svelte.ts';
@@ -34,6 +36,7 @@
 	let busy = $state<string | null>(null);
 	let formError = $state<string | null>(null);
 	let containers = $state<ContainerSummary[]>([]);
+	let services = $state<Service[]>([]);
 
 	const kind = $derived(stack ? stackKind(stack) : null);
 	const env = $derived(stack ? envs.list.find((e) => e.id === stack!.EndpointId) : undefined);
@@ -63,12 +66,18 @@
 			if (first) vars = (r.data?.Env ?? []).map((v) => ({ ...v }));
 			if (first && r.data && isGitStack(r.data)) resetGit(r.data);
 			if (r.data && stackKind(r.data) === 'compose') void loadContainers(r.data);
+			if (r.data && stackKind(r.data) === 'swarm') void loadServices(r.data);
 		} else error = r.error;
 	}
 
 	async function loadFile() {
 		const r = await stackApi.file(id);
 		if (r.ok) file = original = r.data?.StackFileContent ?? '';
+	}
+
+	async function loadServices(s: Stack) {
+		const r = await swarm(s.EndpointId).services({ quiet: true });
+		if (r.ok) services = (r.data ?? []).filter((x) => serviceStack(x.Spec) === s.Name).sort((a, b) => a.Spec.Name.localeCompare(b.Spec.Name));
 	}
 
 	async function loadContainers(s: Stack) {
@@ -98,7 +107,7 @@
 		formError = null;
 		if (!valid) return void (formError = 'Fix the YAML errors first.');
 		const cleanVars = vars.filter((v) => v.name.trim() || v.value).map((v) => ({ name: v.name.trim(), value: v.value }));
-		if (kind === 'compose' && envProblems(cleanVars).length) return void (formError = envProblems(cleanVars)[0]!);
+		if (kind !== 'kubernetes' && envProblems(cleanVars).length) return void (formError = envProblems(cleanVars)[0]!);
 		busy = 'update';
 		const r = await stackApi.update(stack.Id, stack.EndpointId, { StackFileContent: file, Env: cleanVars, Prune: prune, PullImage: pull });
 		busy = null;
@@ -114,12 +123,12 @@
 		if (!stack?.GitConfig) return;
 		formError = null;
 		const cleanVars = vars.filter((v) => v.name.trim() || v.value).map((v) => ({ name: v.name.trim(), value: v.value }));
-		if (kind === 'compose' && envProblems(cleanVars).length) return void (formError = envProblems(cleanVars)[0]!);
+		if (kind !== 'kubernetes' && envProblems(cleanVars).length) return void (formError = envProblems(cleanVars)[0]!);
 		busy = 'git-redeploy';
 		const ref = reference.trim();
 		const r = await stackApi.gitRedeploy(stack.Id, stack.EndpointId, {
 			...(ref !== stack.GitConfig.ReferenceName ? { RepositoryReferenceName: ref } : {}),
-			...(kind === 'compose' ? { Env: cleanVars, PullImage: pull } : { Prune: prune })
+			...(kind === 'compose' ? { Env: cleanVars, PullImage: pull } : kind === 'swarm' ? { Env: cleanVars, PullImage: pull, Prune: prune } : { Prune: prune })
 		});
 		busy = null;
 		if (!r.ok) return void (formError = r.error.text);
@@ -174,7 +183,9 @@
 			message:
 				kind === 'kubernetes'
 					? `Delete ${stack.Name}? Every object it applied in namespace ${stack.Namespace || 'default'} is deleted.`
-					: `Delete ${stack.Name}? Its containers and networks are removed (named volumes are kept).`,
+					: kind === 'swarm'
+						? `Delete ${stack.Name}? Its services, networks, configs and secrets are removed from the Swarm (named volumes are kept on the nodes).`
+						: `Delete ${stack.Name}? Its containers and networks are removed (named volumes are kept).`,
 			confirmLabel: 'Delete',
 			danger: true
 		});
@@ -193,6 +204,12 @@
 		envs.select(stack.EndpointId);
 		kubeNs.set(stack.Namespace || 'default');
 		void goto('/kubernetes/pods');
+	}
+
+	function openService(svc: Service) {
+		if (!stack) return;
+		envs.select(stack.EndpointId);
+		void goto(`/docker/services/${svc.ID}`);
 	}
 
 	function openContainer(c: ContainerSummary) {
@@ -214,7 +231,7 @@
 	</h1>
 	{#if stack}
 		<div class="btn-row">
-			{#if kind === 'compose'}
+			{#if kind !== 'kubernetes'}
 				{#if stack.Status === 2}
 					<button class="btn" type="button" disabled={!!busy || isSettling(stack)} onclick={() => startStop('start')}>{busy === 'start' ? 'Starting…' : 'Start'}</button>
 				{:else}
@@ -238,6 +255,7 @@
 			<dt>Environment</dt>
 			<dd>{env ? `${env.name} (${kindLabel(env.kind)})` : `#${stack.EndpointId}`}</dd>
 			{#if kind === 'kubernetes'}<dt>Namespace</dt><dd>{stack.Namespace || 'default'}</dd>{/if}
+			{#if kind === 'swarm' && stack.SwarmId}<dt>Swarm cluster</dt><dd class="mono">{stack.SwarmId}</dd>{/if}
 			{#if stack.GitConfig}
 				{@const g = stack.GitConfig}
 				<dt>Repository</dt>
@@ -261,6 +279,15 @@
 			<dt>Created</dt>
 			<dd>{dateTime(stack.CreationDate)}{stack.CreatedBy ? ` by ${stack.CreatedBy}` : ''}</dd>
 			{#if stack.UpdateDate}<dt>Updated</dt><dd>{dateTime(stack.UpdateDate)}{stack.UpdatedBy ? ` by ${stack.UpdatedBy}` : ''}</dd>{/if}
+			{#if kind === 'swarm'}
+				<dt>Services</dt>
+				<dd>
+					{#each services as svc (svc.ID)}
+						<button type="button" class="link" onclick={() => openService(svc)}>{svc.Spec.Name}</button>
+						{#if svc.ServiceStatus}<span class="muted">({svc.ServiceStatus.RunningTasks}/{svc.ServiceStatus.DesiredTasks})</span>{/if}
+					{:else}<span class="muted">none</span>{/each}
+				</dd>
+			{/if}
 			{#if kind === 'compose'}
 				<dt>Containers</dt>
 				<dd>
@@ -280,7 +307,7 @@
 		<section class="card">
 			<h2>{kind === 'kubernetes' ? 'Manifests' : 'Compose file'} <span class="muted small">from the repository, read-only</span></h2>
 			<CodeEditor value={file} readonly label="Stack file (read-only)" height="420px" />
-			{#if kind === 'compose'}
+			{#if kind !== 'kubernetes'}
 				<h2>Environment variables</h2>
 				<EnvVarsEditor bind:vars />
 			{/if}
@@ -289,6 +316,7 @@
 				{#if kind === 'kubernetes'}
 					<label class="inline"><input type="checkbox" bind:checked={prune} /> Prune (delete objects removed from the manifests)</label>
 				{:else}
+					{#if kind === 'swarm'}<label class="inline"><input type="checkbox" bind:checked={prune} /> Prune (remove services no longer in the file)</label>{/if}
 					<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>
 				{/if}
 			</div>
@@ -321,7 +349,7 @@
 						<label class="inline"
 							><input type="checkbox" checked={!!settings.webhook} onchange={(e) => settings && (settings.webhook = e.currentTarget.checked ? newWebhookId() : '')} /> Webhook</label
 						>
-						{#if kind === 'compose'}<label class="inline"><input type="checkbox" bind:checked={settings.forcePull} /> Pull images on automatic updates</label>{/if}
+						{#if kind !== 'kubernetes'}<label class="inline"><input type="checkbox" bind:checked={settings.forcePull} /> Pull images on automatic updates</label>{/if}
 					</div>
 					{#if settings.webhook && settings.webhook !== hook}<p class="hint">A new webhook URL is created when you save.</p>{/if}
 					{#if !settings.webhook && hook}<p class="hint">Saving disables the current webhook URL.</p>{/if}
@@ -335,15 +363,15 @@
 		{/if}
 	{:else}
 		<section class="card">
-			<h2>{kind === 'kubernetes' ? 'Manifests' : 'Compose file'}</h2>
+			<h2>{kind === 'kubernetes' ? 'Manifests' : kind === 'swarm' ? 'Stack file' : 'Compose file'}</h2>
 			<YamlEditor bind:value={file} bind:valid label="Stack file" height="460px" />
-			{#if kind === 'compose'}
+			{#if kind !== 'kubernetes'}
 				<h2>Environment variables</h2>
 				<EnvVarsEditor bind:vars />
 			{/if}
 			<div class="options">
 				<label class="inline"><input type="checkbox" bind:checked={prune} /> Prune ({kind === 'kubernetes' ? 'delete objects removed from the manifests' : 'remove services no longer in the file'})</label>
-				{#if kind === 'compose'}<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>{/if}
+				{#if kind !== 'kubernetes'}<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>{/if}
 			</div>
 			{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
 			<div class="btn-row">

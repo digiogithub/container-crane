@@ -1,6 +1,8 @@
 <script lang="ts">
 	import { page } from '$app/state';
-	import { demoNav, mainNav, type NavItem } from '#lib/commands/navigation.ts';
+	import { demoNav, mainNav, navVisible, type NavItem } from '#lib/commands/navigation.ts';
+	import { envs } from '#lib/stores/environments.svelte.ts';
+	import { swarmStore } from '#lib/stores/swarm.svelte.ts';
 	import { formatKeys } from '#lib/commands/shortcuts.ts';
 	import Icon from './Icon.svelte';
 
@@ -8,6 +10,8 @@
 		const path = page.url.pathname;
 		return item.href === '/' ? path === '/' : path === item.href || path.startsWith(item.href + '/');
 	}
+
+	const manager = $derived(swarmStore.isManager(envs.selectedId));
 </script>
 
 <nav class="sidebar" aria-label="Main">
@@ -24,7 +28,7 @@
 				</a>
 				{#if item.children}
 					<ul class="sub">
-						{#each item.children as child (child.id)}
+						{#each item.children.filter((c) => navVisible(c, manager)) as child (child.id)}
 							<li>
 								<a href={child.href} aria-current={active(child) ? 'page' : undefined} title={child.keys ? `${child.label} (${formatKeys(child.keys)})` : child.label}>
 									<span>{child.label}</span>

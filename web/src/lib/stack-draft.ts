@@ -5,6 +5,8 @@ const KEY = 'crane.stack-draft';
 
 export interface StackDraft {
 	family: 'docker' | 'kubernetes';
+	/** Docker drafts to deploy as a Swarm stack (`docker stack deploy`). */
+	swarm?: boolean;
 	name: string;
 	file: string;
 	env: StackEnvVar[];
@@ -41,7 +43,7 @@ export function readStackDraft(store: Store | undefined = storage()): StackDraft
 		if (raw) {
 			const d = JSON.parse(raw) as Partial<StackDraft>;
 			if ((d.family === 'docker' || d.family === 'kubernetes') && typeof d.file === 'string')
-				return { family: d.family, name: d.name ?? '', file: d.file, env: Array.isArray(d.env) ? d.env : [], source: d.source ?? '' };
+				return { family: d.family, swarm: d.family === 'docker' && d.swarm === true, name: d.name ?? '', file: d.file, env: Array.isArray(d.env) ? d.env : [], source: d.source ?? '' };
 		}
 	} catch {
 		// fall back to memory

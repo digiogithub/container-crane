@@ -9,6 +9,8 @@ export interface NavItem {
 	keys?: string;
 	/** Sub-pages shown under the item in the sidebar. */
 	children?: NavItem[];
+	/** Only shown when the selected Docker environment is a Swarm manager. */
+	swarm?: boolean;
 }
 
 const DOT = 'M12 11.5h.01';
@@ -17,14 +19,22 @@ export const dockerNav: NavItem[] = [
 	{ id: 'containers', label: 'Containers', href: '/docker/containers', keys: 'g c', icon: DOT },
 	{ id: 'images', label: 'Images', href: '/docker/images', keys: 'g i', icon: DOT },
 	{ id: 'volumes', label: 'Volumes', href: '/docker/volumes', keys: 'g v', icon: DOT },
-	{ id: 'networks', label: 'Networks', href: '/docker/networks', keys: 'g n', icon: DOT }
+	{ id: 'networks', label: 'Networks', href: '/docker/networks', keys: 'g n', icon: DOT },
+	{ id: 'swarm', label: 'Swarm', href: '/docker/swarm', icon: DOT, swarm: true },
+	{ id: 'services', label: 'Services', href: '/docker/services', keys: 'g w', icon: DOT, swarm: true },
+	{ id: 'configs', label: 'Configs', href: '/docker/configs', icon: DOT, swarm: true },
+	{ id: 'secrets', label: 'Secrets', href: '/docker/secrets', icon: DOT, swarm: true }
 ];
 
 /** Docker creation pages, offered in the command palette when a Docker environment is selected. */
 export const dockerActions: NavItem[] = [
 	{ id: 'container-new', label: 'Add container', href: '/docker/containers/new', icon: DOT },
-	{ id: 'image-build', label: 'Build image', href: '/docker/images/build', icon: DOT }
+	{ id: 'image-build', label: 'Build image', href: '/docker/images/build', icon: DOT },
+	{ id: 'service-new', label: 'Create Swarm service', href: '/docker/services/new', icon: DOT, swarm: true }
 ];
+
+/** Whether a navigation item applies (Swarm items need a Swarm manager). */
+export const navVisible = (item: NavItem, swarmManager: boolean): boolean => !item.swarm || swarmManager;
 
 export const kubeNav: NavItem[] = [
 	{ id: 'pods', label: 'Pods', href: '/kubernetes/pods', keys: 'g p', icon: DOT },

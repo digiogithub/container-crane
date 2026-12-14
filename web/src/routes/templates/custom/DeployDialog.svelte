@@ -4,7 +4,7 @@
 	import { customTemplates, type CustomTemplate } from '#lib/api/templates.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { envFamily } from '#lib/stores/environments.ts';
-	import { customTemplateFamily, missingVariables, normalizeVariables, substituteVariables, variableDefaults } from '#lib/templates.ts';
+	import { customTemplateFamily, isSwarmCustomTemplate, missingVariables, normalizeVariables, substituteVariables, variableDefaults } from '#lib/templates.ts';
 	import { setStackDraft, stackNameFrom } from '#lib/stack-draft.ts';
 
 	/** Asks for the template's variables, then opens the stack form with the substituted file. */
@@ -39,7 +39,7 @@
 		if (!template || !family || file == null) return;
 		const missing = missingVariables(vars, values);
 		if (missing.length) return void (error = `Give a value for: ${missing.join(', ')}.`);
-		setStackDraft({ family, name: stackNameFrom(template.Title), file: substituteVariables(file, values), env: [], source: `From custom template ${template.Title}` });
+		setStackDraft({ family, swarm: isSwarmCustomTemplate(template.Type), name: stackNameFrom(template.Title), file: substituteVariables(file, values), env: [], source: `From custom template ${template.Title}` });
 		envs.ensureFamily(family);
 		open = false;
 		void goto('/stacks/new?draft=1');
@@ -49,7 +49,7 @@
 <Modal bind:open title="Deploy {template?.Title ?? ''}" onclose={() => (template = null)}>
 	{#if template}
 		{#if !family}
-			<p class="form-error">Swarm is not supported yet: this template cannot be deployed.</p>
+			<p class="form-error">This template type cannot be deployed.</p>
 		{:else if !available}
 			<p class="form-error">There is no {family === 'kubernetes' ? 'Kubernetes' : 'Docker'} environment to deploy this template to.</p>
 		{:else}
@@ -64,7 +64,11 @@
 				{:else}
 					<p class="muted">This template has no variables.</p>
 				{/each}
-				<p class="muted">Opens the {family === 'kubernetes' ? 'Kubernetes' : 'compose'} stack form with the file; review it, then deploy.</p>
+				<p class="muted">
+					Opens the {family === 'kubernetes' ? 'Kubernetes' : isSwarmCustomTemplate(template.Type) ? 'Swarm' : 'compose'} stack form with the file; review it, then deploy.{isSwarmCustomTemplate(template.Type)
+						? ' It needs a Swarm manager environment.'
+						: ''}
+				</p>
 				{#if file == null && !error}<p class="muted">Reading the file…</p>{/if}
 				{#if error}<p class="form-error" role="alert">{error}</p>{/if}
 			</form>

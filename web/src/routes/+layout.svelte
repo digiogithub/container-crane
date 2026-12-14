@@ -1,6 +1,6 @@
 <script lang="ts">
 	import '../app.css';
-	import { onMount, type Snippet } from 'svelte';
+	import { onMount, untrack, type Snippet } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import Sidebar from '#lib/components/Sidebar.svelte';
@@ -10,7 +10,8 @@
 	import UpdatePrompt from '#lib/components/UpdatePrompt.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
-	import { allNav, demoNav, dockerActions, globalActions, kubeActions } from '#lib/commands/navigation.ts';
+	import { allNav, demoNav, dockerActions, globalActions, kubeActions, navVisible } from '#lib/commands/navigation.ts';
+	import { swarmStore } from '#lib/stores/swarm.svelte.ts';
 	import { shortcuts } from '#lib/commands/shortcuts.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { THEME_PREFERENCES } from '#lib/stores/theme.ts';
@@ -31,8 +32,10 @@
 
 	const publicPage = $derived(isPublic(page.url.pathname));
 
+	const swarmManager = $derived(envs.selectedFamily === 'docker' && swarmStore.isManager(envs.selectedId));
+
 	const commands: Command[] = $derived([
-		...[...allNav, ...demoNav].map((item) => ({
+		...[...allNav, ...demoNav].filter((item) => navVisible(item, swarmManager)).map((item) => ({
 			id: `nav:${item.id}`,
 			label: item.label,
 			group: 'Go to',
@@ -47,7 +50,7 @@
 		})),
 		{ id: 'env:refresh', label: 'Refresh environments', group: 'Environment', run: () => void envs.refresh() },
 		...(envs.selectedFamily === 'docker'
-			? dockerActions.map((item) => ({ id: `docker:${item.id}`, label: item.label, group: 'Docker', run: () => void goto(item.href) }))
+			? dockerActions.filter((item) => navVisible(item, swarmManager)).map((item) => ({ id: `docker:${item.id}`, label: item.label, group: 'Docker', run: () => void goto(item.href) }))
 			: []),
 		...(envs.selectedFamily === 'kubernetes'
 			? kubeActions.map((item) => ({ id: `kube:${item.id}`, label: item.label, group: 'Kubernetes', run: () => void goto(item.href) }))
@@ -136,7 +139,16 @@
 	// Environments follow the session.
 	$effect(() => {
 		if (session.state === 'authenticated' && !envs.loaded && !envs.loading) void envs.refresh();
-		if (session.state === 'anonymous') envs.reset();
+		if (session.state === 'anonymous') {
+			envs.reset();
+			swarmStore.reset();
+		}
+	});
+
+	// Swarm pages and navigation follow the selected Docker environment's membership.
+	$effect(() => {
+		const id = envs.selectedId;
+		if (envs.selectedFamily === 'docker' && id != null) untrack(() => void swarmStore.ensure(id));
 	});
 
 	// Close the mobile navigation after navigating.

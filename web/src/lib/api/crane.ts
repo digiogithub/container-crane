@@ -121,6 +121,17 @@ export const stacks = {
 	file: (id: number) => http.get<{ StackFileContent: string }>(`/api/stacks/${id}/file`),
 	createCompose: (env: number, Name: string, StackFileContent: string, Env: StackEnvVar[]) =>
 		http.post<Stack>('/api/stacks/create/standalone/string', { Name, StackFileContent, Env }, { query: { endpointId: env }, timeout: 60_000 }),
+	createSwarm: (env: number, Name: string, SwarmID: string, StackFileContent: string, Env: StackEnvVar[]) =>
+		http.post<Stack>('/api/stacks/create/swarm/string', { Name, SwarmID, StackFileContent, Env }, { query: { endpointId: env }, timeout: 120_000 }),
+	/** Multipart upload of a compose file (`Name`, `Env` as JSON, `file`; `SwarmID` for Swarm stacks). */
+	createFromFile: (env: number, kind: 'standalone' | 'swarm', Name: string, Env: StackEnvVar[], file: Blob, SwarmID?: string) => {
+		const body = new FormData();
+		body.set('Name', Name);
+		if (SwarmID) body.set('SwarmID', SwarmID);
+		body.set('Env', JSON.stringify(Env));
+		body.set('file', file);
+		return request<Stack>('POST', `/api/stacks/create/${kind}/file`, { body, query: { endpointId: env }, timeout: 120_000 });
+	},
 	createKube: (env: number, StackName: string, Namespace: string, StackFileContent: string) =>
 		http.post<Stack>('/api/stacks/create/kubernetes/string', { StackName, Namespace, StackFileContent }, { query: { endpointId: env }, timeout: 120_000 }),
 	update: (id: number, env: number, body: StackUpdate) => http.put<Stack>(`/api/stacks/${id}`, body, { query: { endpointId: env }, timeout: 120_000 }),
@@ -128,8 +139,8 @@ export const stacks = {
 	stop: (id: number, env: number) => http.post<Stack>(`/api/stacks/${id}/stop`, undefined, { query: { endpointId: env }, timeout: 120_000 }),
 	remove: (id: number, env: number) => http.delete(`/api/stacks/${id}`, { query: { endpointId: env }, timeout: 120_000 }),
 	/** Clones the repository and deploys (compose: in the background; Kubernetes: applied before returning). */
-	createRepository: (env: number, family: 'docker' | 'kubernetes', body: StackCreateRepository) =>
-		http.post<Stack>(`/api/stacks/create/${family === 'kubernetes' ? 'kubernetes' : 'standalone'}/repository`, body, { query: { endpointId: env }, timeout: 330_000 }),
+	createRepository: (env: number, kind: 'compose' | 'swarm' | 'kubernetes', body: StackCreateRepository) =>
+		http.post<Stack>(`/api/stacks/create/${kind === 'compose' ? 'standalone' : kind}/repository`, body, { query: { endpointId: env }, timeout: 330_000 }),
 	/** Pulls the repository and redeploys, optionally with a new reference and variables. */
 	gitRedeploy: (id: number, env: number, body: StackGitUpdate) => http.put<Stack>(`/api/stacks/${id}/git/redeploy`, body, { query: { endpointId: env }, timeout: 330_000 }),
 	/** Changes git settings (reference, credentials, auto-update) without redeploying. */

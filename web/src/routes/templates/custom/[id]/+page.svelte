@@ -122,7 +122,7 @@
 	<h1><a class="crumb" href="/templates/custom">Custom templates</a> / {tpl?.Title ?? id}</h1>
 	{#if tpl}
 		<div class="btn-row">
-			<button class="btn primary" type="button" disabled={tpl.Type === 1} title={tpl.Type === 1 ? 'Swarm is not supported yet' : ''} onclick={() => (deploying = tpl)}>Deploy</button>
+			<button class="btn primary" type="button" onclick={() => (deploying = tpl)}>Deploy</button>
 			{#if canEdit}
 				{#if tpl.GitConfig}<button class="btn" type="button" disabled={!!busy} onclick={gitFetch}>{busy === 'fetch' ? 'Fetching…' : 'Fetch from git'}</button>{/if}
 				{#if !editing}<button class="btn" type="button" onclick={() => (tpl && reset(tpl), (editing = true))}>Edit</button>{/if}

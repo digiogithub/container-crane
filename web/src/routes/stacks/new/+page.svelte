@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
 	import { clearStackDraft, readStackDraft } from '#lib/stack-draft.ts';
@@ -10,20 +11,41 @@
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { envFamily, kindLabel } from '#lib/stores/environments.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
+	import { swarmStore } from '#lib/stores/swarm.svelte.ts';
 	import { COMPOSE_TEMPLATE, envProblems, KUBE_TEMPLATE, stackNameProblem } from '#lib/stacks.ts';
 	import { DEFAULT_COMPOSE_PATH, emptyGitForm, gitFormProblem, newWebhookId, repositoryPayload, webhookUrl } from '#lib/git-stacks.ts';
 
-	type Source = 'editor' | 'repository';
+	type Source = 'editor' | 'upload' | 'repository';
 	let source = $state<Source>('editor');
 	let git = $state(emptyGitForm());
+	let upload = $state<File | null>(null);
 
-	// A template handed over a file (`?draft=1`): only environments of its kind fit.
+	// A template handed over a file (`?draft=1`): only environments of its kind fit
+	// (Swarm drafts: Docker environments that are Swarm managers).
 	const draft = page.url.searchParams.get('draft') ? readStackDraft() : null;
-	const deployable = (e: { kind: string }) => (draft ? envFamily(e.kind) === draft.family : envFamily(e.kind) !== 'other');
+	const deployable = (e: { id: number; kind: string }) =>
+		draft ? envFamily(e.kind) === draft.family && (!draft.swarm || swarmStore.isManager(e.id)) : envFamily(e.kind) !== 'other';
 	const candidates = $derived(envs.list.filter(deployable));
+	// Swarm drafts need every Docker environment probed to know which ones are managers.
+	const probing = $derived(!!draft?.swarm && envs.list.some((e) => envFamily(e.kind) === 'docker' && swarmStore.probe(e.id)?.state !== 'ready' && swarmStore.probe(e.id)?.state !== 'error'));
+	$effect(() => {
+		if (!draft?.swarm) return;
+		for (const e of envs.list) if (envFamily(e.kind) === 'docker') untrack(() => void swarmStore.ensure(e.id));
+	});
 	let envId = $state<number | null>(envs.selected && deployable(envs.selected) ? envs.selected.id : null);
 	const env = $derived(envs.list.find((e) => e.id === envId) ?? null);
 	const family = $derived(env ? envFamily(env.kind) : null);
+	const membership = $derived(family === 'docker' ? swarmStore.membership(envId) : null);
+	const swarmAvailable = $derived(!!membership?.manager);
+	let mode = $state<'compose' | 'swarm'>(draft?.swarm ? 'swarm' : 'compose');
+	const swarmMode = $derived(family === 'docker' && mode === 'swarm');
+	$effect(() => {
+		const id = envId;
+		if (id != null && family === 'docker') untrack(() => void swarmStore.ensure(id));
+	});
+	$effect(() => {
+		if (family !== 'docker' && source === 'upload') source = 'editor';
+	});
 
 	let name = $state(draft?.name ?? '');
 	let namespace = $state('default');
@@ -65,6 +87,9 @@
 		const problem = stackNameProblem(name.trim());
 		if (problem) return void (error = problem);
 		if (source === 'editor' && !valid) return void (error = 'Fix the YAML errors first.');
+		if (source === 'upload' && !upload) return void (error = 'Choose the file to upload.');
+		const swarmId = membership?.clusterId ?? '';
+		if (swarmMode && (!swarmAvailable || !swarmId)) return void (error = 'The selected environment is not a Swarm manager: choose another one or deploy with compose.');
 		if (source === 'repository') {
 			const p = gitFormProblem(git, true);
 			if (p) return void (error = p);
@@ -73,12 +98,17 @@
 		if (family === 'docker' && envProblems(cleanVars).length) return void (error = envProblems(cleanVars)[0]!);
 		const env_ = cleanVars.map((v) => ({ name: v.name.trim(), value: v.value }));
 		busy = true;
+		const kind = family === 'kubernetes' ? 'kubernetes' : swarmMode ? 'swarm' : 'compose';
 		const r =
-			source === 'repository' && family !== 'other'
-				? await stackApi.createRepository(env.id, family, repositoryPayload(family, git, name.trim(), { namespace, env: env_ }))
-				: family === 'kubernetes'
-					? await stackApi.createKube(env.id, name.trim(), namespace.trim() || 'default', file)
-					: await stackApi.createCompose(env.id, name.trim(), file, env_);
+			source === 'repository'
+				? await stackApi.createRepository(env.id, kind, repositoryPayload(family === 'kubernetes' ? 'kubernetes' : 'docker', git, name.trim(), { namespace, env: env_, swarmId: swarmMode ? swarmId : undefined }))
+				: source === 'upload' && upload && family === 'docker'
+					? await stackApi.createFromFile(env.id, swarmMode ? 'swarm' : 'standalone', name.trim(), env_, upload, swarmMode ? swarmId : undefined)
+					: family === 'kubernetes'
+						? await stackApi.createKube(env.id, name.trim(), namespace.trim() || 'default', file)
+						: swarmMode
+							? await stackApi.createSwarm(env.id, name.trim(), swarmId, file, env_)
+							: await stackApi.createCompose(env.id, name.trim(), file, env_);
 		busy = false;
 		if (!r.ok) return void (error = r.error.text);
 		if (draft) clearStackDraft();
@@ -96,11 +126,15 @@
 
 {#if draft}
 	<p class="card draft" role="note">
-		{draft.source || 'From a template'}: deploys to a {draft.family === 'kubernetes' ? 'Kubernetes' : 'Docker'} environment. Review the file before deploying.
+		{draft.source || 'From a template'}: deploys to a {draft.family === 'kubernetes' ? 'Kubernetes' : draft.swarm ? 'Docker Swarm manager' : 'Docker'} environment. Review the file before deploying.
 	</p>
 {/if}
 {#if draft && !candidates.length}
-	<p class="form-error">There is no {draft.family === 'kubernetes' ? 'Kubernetes' : 'Docker'} environment to deploy this template to.</p>
+	{#if probing}
+		<p class="muted">Looking for Swarm manager environments…</p>
+	{:else}
+		<p class="form-error">There is no {draft.family === 'kubernetes' ? 'Kubernetes' : draft.swarm ? 'Docker Swarm manager' : 'Docker'} environment to deploy this template to.</p>
+	{/if}
 {/if}
 
 <form class="form card" onsubmit={deploy}>
@@ -120,16 +154,35 @@
 			</label>
 		{/if}
 	</div>
+	{#if family === 'docker' && (swarmAvailable || draft?.swarm)}
+		<fieldset class="source">
+			<legend class="label">Deploy as</legend>
+			<label class="inline"><input type="radio" name="mode" value="compose" bind:group={mode} disabled={draft?.swarm} /> Compose (this Docker host)</label>
+			<label class="inline"><input type="radio" name="mode" value="swarm" bind:group={mode} disabled={!swarmAvailable} /> Swarm stack (services across the cluster)</label>
+		</fieldset>
+		{#if swarmMode && swarmAvailable}
+			<p class="hint">Deployed with <code class="mono">docker stack deploy</code> to Swarm cluster <span class="mono">{membership?.clusterId.slice(0, 12)}</span>. Use the <code class="mono">deploy:</code> key for replicas and placement; <code class="mono">build:</code> is not supported.</p>
+		{/if}
+		{#if swarmMode && !swarmAvailable}
+			<p class="form-error">The selected environment is not a Swarm manager.</p>
+		{/if}
+	{/if}
 	<fieldset class="source">
 		<legend class="label">Source</legend>
 		<label class="inline"><input type="radio" name="source" value="editor" bind:group={source} /> Web editor</label>
+		{#if family === 'docker'}<label class="inline"><input type="radio" name="source" value="upload" bind:group={source} /> Upload</label>{/if}
 		<label class="inline"><input type="radio" name="source" value="repository" bind:group={source} /> Git repository</label>
 	</fieldset>
 	{#if source === 'editor'}
 		<div>
-			<p class="label">{family === 'kubernetes' ? 'Manifests (multi-document YAML, applied server-side)' : 'Compose file'}</p>
+			<p class="label">{family === 'kubernetes' ? 'Manifests (multi-document YAML, applied server-side)' : swarmMode ? 'Stack file (compose format)' : 'Compose file'}</p>
 			<YamlEditor bind:value={file} bind:valid label={family === 'kubernetes' ? 'Kubernetes manifests' : 'Compose file'} height="420px" />
 		</div>
+	{:else if source === 'upload'}
+		<label
+			>Compose file <span class="hint">A docker-compose.yml from your computer; it is stored with the stack.</span>
+			<input class="input" type="file" accept=".yml,.yaml,text/yaml,application/x-yaml" onchange={(e) => (upload = e.currentTarget.files?.[0] ?? null)} />
+		</label>
 	{:else}
 		<div class="grid">
 			<label class="wide"

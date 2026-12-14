@@ -14,10 +14,14 @@ export function customTypeLabel(type: number): string {
 	return CUSTOM_TEMPLATE_TYPES.find((t) => t.type === type)?.label ?? `type ${type}`;
 }
 
-/** Where a custom template deploys: the compose or Kubernetes stack form (swarm: nowhere yet). */
+/** Where a custom template deploys: the Docker (compose or Swarm) or Kubernetes stack form. */
 export function customTemplateFamily(type: number): 'docker' | 'kubernetes' | null {
-	return type === 2 ? 'docker' : type === 3 ? 'kubernetes' : null;
+	return type === 1 || type === 2 ? 'docker' : type === 3 ? 'kubernetes' : null;
 }
+
+/** Templates deployed as Swarm stacks: custom type 1, app template type 2. */
+export const isSwarmCustomTemplate = (type: number): boolean => type === 1;
+export const isSwarmAppTemplate = (type: number): boolean => type === 2;
 
 /** Sorted, de-duplicated categories of a template list. */
 export function templateCategories(list: Pick<AppTemplate, 'categories'>[]): string[] {

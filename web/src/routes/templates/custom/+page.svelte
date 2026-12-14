@@ -94,7 +94,7 @@
 					<span title={ownershipLabel(t.ResourceControl, names)}><Badge tone={ownershipTone(accessMode(t.ResourceControl))}>{accessMode(t.ResourceControl)}</Badge></span>
 				{:else if column.id === 'actions'}
 					<span class="btn-row">
-						<button class="btn small" type="button" disabled={t.Type === 1} title={t.Type === 1 ? 'Swarm is not supported yet' : ''} onclick={() => (deploying = t)}>Deploy</button>
+						<button class="btn small" type="button" onclick={() => (deploying = t)}>Deploy</button>
 						{#if canEdit(t)}<button class="btn small" type="button" onclick={() => remove(t)}>Delete</button>{/if}
 					</span>
 				{:else}

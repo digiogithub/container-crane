@@ -114,8 +114,13 @@ export function autoUpdatePayload(f: GitForm): AutoUpdatePayload {
 
 const hasAutoUpdate = (f: GitForm) => f.polling || !!f.webhook.trim();
 
-/** Body of `POST /api/stacks/create/{standalone,kubernetes}/repository`. */
-export function repositoryPayload(family: 'docker' | 'kubernetes', f: GitForm, name: string, options: { namespace?: string; env?: StackEnvVar[] } = {}): StackCreateRepository {
+/** Body of `POST /api/stacks/create/{standalone,swarm,kubernetes}/repository` (`swarmId`: Swarm stacks). */
+export function repositoryPayload(
+	family: 'docker' | 'kubernetes',
+	f: GitForm,
+	name: string,
+	options: { namespace?: string; env?: StackEnvVar[]; swarmId?: string } = {}
+): StackCreateRepository {
 	const body: StackCreateRepository = {
 		RepositoryURL: f.url.trim(),
 		RepositoryReferenceName: f.reference.trim(),
@@ -135,6 +140,7 @@ export function repositoryPayload(family: 'docker' | 'kubernetes', f: GitForm, n
 		body.Name = name;
 		body.ComposeFile = f.path.trim();
 		body.Env = options.env ?? [];
+		if (options.swarmId) body.SwarmID = options.swarmId;
 	}
 	return body;
 }

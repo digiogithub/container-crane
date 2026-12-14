@@ -25,5 +25,6 @@ describe('stacks helpers', () => {
 		expect(stackStatus({ Status: 4 }).tone).toBe('danger');
 		expect(stackKind({ Type: 3 })).toBe('kubernetes');
 		expect(stackKind({ Type: 2 })).toBe('compose');
+		expect(stackKind({ Type: 1 })).toBe('swarm');
 	});
 });

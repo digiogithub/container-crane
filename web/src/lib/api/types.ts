@@ -140,7 +140,7 @@ export interface Endpoint {
 // ---------------------------------------------------------------------------
 // Stacks (compatible API).
 
-/** 2 compose (standalone), 3 Kubernetes manifest. */
+/** 1 Swarm stack, 2 compose (standalone), 3 Kubernetes manifest. */
 export type StackType = 1 | 2 | 3;
 /** 1 active, 2 inactive, 3 deploying, 4 error. */
 export type StackStatus = 1 | 2 | 3 | 4;
@@ -178,6 +178,8 @@ export interface Stack {
 	Status: StackStatus;
 	Env: StackEnvVar[] | null;
 	Namespace?: string;
+	/** Swarm cluster ID (Swarm stacks). */
+	SwarmId?: string;
 	EntryPoint?: string;
 	CreationDate: number;
 	CreatedBy: string;
@@ -215,6 +217,8 @@ export interface StackCreateRepository {
 	Env?: StackEnvVar[];
 	AutoUpdate?: AutoUpdatePayload | null;
 	TLSSkipVerify: boolean;
+	/** Swarm stacks: the cluster ID from `GET /info`. */
+	SwarmID?: string;
 }
 
 /** `POST /api/stacks/{id}/git` and `PUT /api/stacks/{id}/git/redeploy` body (absent = keep). */
