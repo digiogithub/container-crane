@@ -187,10 +187,34 @@ async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: A
         (SWARM, Action::Stop | Action::Down) => Action::SwarmRemove,
         (_, a) => a,
     };
-    compose(state)
+    let out = compose(state)
         .run(&addr, &creds, &d, &project, &d.join(&stack.entry_point), Some(&d.join("stack.env")), action)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    if action == Action::SwarmRemove {
+        wait_swarm_removed(state, env, &project).await;
+    }
+    Ok(out)
+}
+
+/// `docker stack rm` returns before the swarm has removed the stack's networks and task
+/// containers; deploying again meanwhile fails with "network not found". Waits (up to a
+/// minute) until both are gone.
+async fn wait_swarm_removed(state: &AppState, env: &Environment, project: &str) {
+    let filter = format!("{{\"label\":[\"com.docker.stack.namespace={project}\"]}}");
+    let q: String = url::form_urlencoded::byte_serialize(filter.as_bytes()).collect();
+    for _ in 0..120 {
+        let networks = crate::jobs::docker_get(state, env, &format!("/networks?filters={q}")).await;
+        let containers = crate::jobs::docker_get(state, env, &format!("/containers/json?all=1&filters={q}")).await;
+        let empty = |r: &anyhow::Result<serde_json::Value>| {
+            r.as_ref().map(|v| v.as_array().is_none_or(|a| a.is_empty())).unwrap_or(true)
+        };
+        if empty(&networks) && empty(&containers) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    tracing::warn!(project, "swarm stack resources still present a minute after stack rm");
 }
 
 fn tail(s: &str) -> String {

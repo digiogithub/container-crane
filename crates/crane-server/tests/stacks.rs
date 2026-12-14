@@ -366,3 +366,102 @@ async fn migrate_moves_a_stack_between_environments() {
     let (_, got) = s.req(reqwest::Method::GET, &format!("/api/stacks/{id}"), None).await;
     assert_eq!(got["EndpointId"], b);
 }
+
+/// Swarm stacks against a real single-node swarm. Start one (local Docker, throwaway):
+///
+/// ```sh
+/// docker run -d --privileged --name crane-swarm -l crane.test=1 -e DOCKER_TLS_CERTDIR= \
+///   -p 127.0.0.1:12375:2375 docker:27-dind
+/// docker exec crane-swarm docker swarm init
+/// docker save alpine:latest | docker exec -i crane-swarm docker load
+/// CRANE_TEST_SWARM=tcp://127.0.0.1:12375 cargo test -p crane-server --test stacks real_swarm -- --ignored
+/// ```
+#[tokio::test]
+#[ignore = "needs a real swarm manager (CRANE_TEST_SWARM)"]
+async fn real_swarm_stack_lifecycle() {
+    let Ok(url) = std::env::var("CRANE_TEST_SWARM") else {
+        eprintln!("CRANE_TEST_SWARM not set; skipping");
+        return;
+    };
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let s = serve().await;
+    let env = s.env(&url).await;
+    let get = |path: String| {
+        let s = &s;
+        async move { s.req(reqwest::Method::GET, &path, None).await }
+    };
+    let (st, swarm) = get(format!("/api/endpoints/{env}/docker/swarm")).await;
+    assert_eq!(st, 200, "{swarm}");
+    let swarm_id = swarm["ID"].as_str().unwrap().to_owned();
+
+    let name = format!("cranesw{}", std::process::id());
+    let file = "version: \"3.8\"\nservices:\n  app:\n    image: alpine:latest\n    command: [\"sleep\", \"3000\"]\n    environment:\n      GREETING: ${GREETING}\n    deploy:\n      replicas: 2\n      labels:\n        crane.test: \"1\"\n";
+    let (st, created) = s
+        .req(
+            reqwest::Method::POST,
+            &format!("/api/stacks/create/swarm/string?endpointId={env}"),
+            Some(json!({"Name": name, "SwarmID": swarm_id, "StackFileContent": file,
+                "Env": [{"name": "GREETING", "value": "hola"}]})),
+        )
+        .await;
+    assert_eq!(st, 200, "{created}");
+    let id = created["Id"].as_i64().unwrap();
+    s.wait_status(id, 1).await;
+
+    let filter = urlencode(&format!("{{\"label\":[\"com.docker.stack.namespace={name}\"]}}"));
+    let service = || {
+        let f = filter.clone();
+        async move {
+            let (st, svc) = get(format!("/api/endpoints/{env}/docker/services?filters={f}")).await;
+            assert_eq!(st, 200, "{svc}");
+            svc
+        }
+    };
+    let svc = service().await;
+    assert_eq!(svc.as_array().unwrap().len(), 1, "{svc}");
+    assert_eq!(svc[0]["Spec"]["Mode"]["Replicated"]["Replicas"], 2);
+    let envs = &svc[0]["Spec"]["TaskTemplate"]["ContainerSpec"]["Env"];
+    assert!(envs.as_array().unwrap().iter().any(|e| e == "GREETING=hola"), "{envs}");
+    // Tasks become running on the single node.
+    let sid = svc[0]["ID"].as_str().unwrap().to_owned();
+    let tf = urlencode(&format!("{{\"service\":[\"{sid}\"],\"desired-state\":[\"running\"]}}"));
+    let mut running = 0;
+    for _ in 0..120 {
+        let (_, tasks) = get(format!("/api/endpoints/{env}/docker/tasks?filters={tf}")).await;
+        running = tasks.as_array().unwrap().iter().filter(|t| t["Status"]["State"] == "running").count();
+        if running == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(running, 2, "both replicas run");
+    let (st, nodes) = get(format!("/api/endpoints/{env}/docker/nodes")).await;
+    assert_eq!((st, nodes.as_array().map(Vec::len)), (200, Some(1)), "{nodes}");
+
+    // Update the variables: the service spec changes.
+    let (st, upd) = s
+        .req(
+            reqwest::Method::PUT,
+            &format!("/api/stacks/{id}?endpointId={env}"),
+            Some(json!({"StackFileContent": file, "Env": [{"name": "GREETING", "value": "adios"}], "Prune": true})),
+        )
+        .await;
+    assert_eq!(st, 200, "{upd}");
+    s.wait_status(id, 1).await;
+    let svc = service().await;
+    let envs = &svc[0]["Spec"]["TaskTemplate"]["ContainerSpec"]["Env"];
+    assert!(envs.as_array().unwrap().iter().any(|e| e == "GREETING=adios"), "{envs}");
+
+    // Stop removes the services; start brings them back; delete removes everything.
+    let (st, _) = s.req(reqwest::Method::POST, &format!("/api/stacks/{id}/stop?endpointId={env}"), None).await;
+    assert_eq!(st, 200);
+    s.wait_status(id, 2).await;
+    assert!(service().await.as_array().unwrap().is_empty());
+    let (st, _) = s.req(reqwest::Method::POST, &format!("/api/stacks/{id}/start?endpointId={env}"), None).await;
+    assert_eq!(st, 200);
+    s.wait_status(id, 1).await;
+    assert_eq!(service().await.as_array().unwrap().len(), 1);
+    let (st, _) = s.req(reqwest::Method::DELETE, &format!("/api/stacks/{id}?endpointId={env}"), None).await;
+    assert_eq!(st, 204);
+    assert!(service().await.as_array().unwrap().is_empty());
+}

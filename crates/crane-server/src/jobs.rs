@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::state::{AppState, now_unix};
 
-async fn docker_get(state: &AppState, env: &Environment, path: &str) -> anyhow::Result<Value> {
+/// `GET path` on an environment's engine, parsed as JSON.
+pub(crate) async fn docker_get(state: &AppState, env: &Environment, path: &str) -> anyhow::Result<Value> {
     let (client, addr) = state.engine(env).await?;
     let req = axum::http::Request::get(format!("{}{path}", addr.base())).header("host", "docker").body(Body::empty())?;
     let res = tokio::time::timeout(Duration::from_secs(10), client.request(req)).await??;
