@@ -111,6 +111,7 @@ fn api_router(state: AppState) -> Router {
         )
         .route("/api/endpoints/snapshot", post(environments::compat_snapshot_all))
         .route("/api/endpoints/summary", get(environments::summary))
+        .route("/api/endpoints/relations", put(groups::update_relations))
         .route(
             "/api/endpoints/{id}",
             get(environments::compat_get).put(groups::update_endpoint).delete(environments::delete),
@@ -118,6 +119,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         // Edge agents (authenticated by their edge ID).
         .route("/api/endpoints/{id}/edge/status", get(edge::status))
+        .route("/api/endpoints/{id}/association", put(edge::disassociate))
         .route("/api/endpoints/{id}/edge/stacks/{stack}", get(edge::nothing_here))
         .route("/api/endpoints/{id}/edge/jobs/{job}/logs", post(edge::nothing_here))
         .route("/api/edge_stacks/{stack}/status", put(edge::nothing_here))

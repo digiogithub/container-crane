@@ -197,6 +197,55 @@ pub async fn remove_from_group(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Body of `PUT /api/endpoints/relations`: `{"Relations": {"<id>": {"Group", "Tags",
+/// "EdgeGroups"}}}` (keys are lowercased by `parse_body`).
+#[derive(Debug, serde::Deserialize)]
+struct RelationsPayload {
+    relations: std::collections::BTreeMap<i64, Relation>,
+}
+
+#[derive(Debug, Default, serde::Deserialize)]
+#[serde(default)]
+struct Relation {
+    group: Option<i64>,
+    tags: Option<Vec<i64>>,
+    edgegroups: Option<Vec<i64>>,
+}
+
+/// `PUT /api/endpoints/relations` (admin): sets the group and/or the tags of several
+/// environments. Everything is checked before anything changes: an unknown
+/// environment, group or tag is a 404 and nothing is applied. Edge groups do not exist
+/// here: a non-empty `EdgeGroups` is a 400.
+pub async fn update_relations(State(state): State<AppState>, auth: Auth, body: Bytes) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    let p: RelationsPayload = parse_body(&body)?;
+    let tags: std::collections::BTreeSet<i64> = state.store().tags().await?.iter().map(|t| t.id).collect();
+    for (id, r) in &p.relations {
+        state.store().environment(*id).await?;
+        if let Some(g) = r.group {
+            state.store().group(g).await?;
+        }
+        if let Some(t) = r.tags.iter().flatten().find(|t| !tags.contains(t)) {
+            return Err(ApiError::not_found(format!("Unknown tag {t}")));
+        }
+        if r.edgegroups.as_ref().is_some_and(|g| !g.is_empty()) {
+            return Err(ApiError::bad_request("Edge groups are not supported"));
+        }
+    }
+    for (id, r) in p.relations {
+        let mut tags = r.tags;
+        if let Some(t) = tags.as_mut() {
+            t.sort_unstable();
+            t.dedup();
+        }
+        state
+            .store()
+            .update_environment(id, EnvironmentUpdate { group_id: r.group, tag_ids: tags, ..Default::default() })
+            .await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// `PUT /api/endpoints/{id}` (admin).
 pub async fn update_endpoint(
     State(state): State<AppState>,

@@ -1738,3 +1738,87 @@ async fn effective_access_and_environment_summary() {
     assert_eq!(sum["Total"], 1);
     let _ = b;
 }
+
+#[tokio::test]
+async fn endpoint_relations_update_groups_and_tags_atomically() {
+    let t = setup().await;
+    let mut ids = Vec::new();
+    for n in ["a", "b"] {
+        let (_, env) = call(
+            &t.router,
+            Method::POST,
+            "/api/crane/environments",
+            &t.admin,
+            Some(json!({"name": n, "kind": "docker", "url": t.url})),
+        )
+        .await;
+        ids.push(env["id"].as_i64().unwrap());
+    }
+    let (a, b) = (ids[0], ids[1]);
+    let tag = |name: &str| {
+        let r = t.router.clone();
+        let admin = t.admin.clone();
+        let name = name.to_owned();
+        async move {
+            call(&r, Method::POST, "/api/tags", &admin, Some(json!({"Name": name}))).await.1["ID"].as_i64().unwrap()
+        }
+    };
+    let (t1, t2) = (tag("prod").await, tag("eu").await);
+    let (_, g) = call(&t.router, Method::POST, "/api/endpoint_groups", &t.admin, Some(json!({"Name": "sites"}))).await;
+    let gid = g["Id"].as_i64().unwrap();
+    let get = |id: i64| {
+        let r = t.router.clone();
+        let admin = t.admin.clone();
+        async move {
+            let (_, e) = call(&r, Method::GET, &format!("/api/endpoints/{id}"), &admin, None).await;
+            (
+                e["GroupId"].as_i64().unwrap(),
+                e["TagIds"].as_array().unwrap().iter().filter_map(Value::as_i64).collect::<Vec<_>>(),
+            )
+        }
+    };
+    let rel = |body: Value| {
+        let r = t.router.clone();
+        let admin = t.admin.clone();
+        async move { call(&r, Method::PUT, "/api/endpoints/relations", &admin, Some(body)).await.0 }
+    };
+
+    // Group for one, tags for both; fields left out stay as they are.
+    let body =
+        json!({"Relations": {a.to_string(): {"Group": gid, "Tags": [t2, t1, t1]}, b.to_string(): {"Tags": [t1]}}});
+    assert_eq!(rel(body).await, StatusCode::NO_CONTENT);
+    assert_eq!(get(a).await, (gid, vec![t1, t2]));
+    assert_eq!(get(b).await, (1, vec![t1]));
+
+    // Anything unknown, and nothing changes.
+    for body in [
+        json!({"Relations": {a.to_string(): {"Tags": []}, "999": {"Tags": []}}}),
+        json!({"Relations": {a.to_string(): {"Tags": [], "Group": 999}}}),
+        json!({"Relations": {a.to_string(): {"Tags": [9999]}, b.to_string(): {"Tags": []}}}),
+    ] {
+        assert_eq!(rel(body).await, StatusCode::NOT_FOUND);
+    }
+    assert_eq!(rel(json!({"Relations": {a.to_string(): {"EdgeGroups": [1]}}})).await, StatusCode::BAD_REQUEST);
+    assert_eq!(get(a).await, (gid, vec![t1, t2]), "refused requests change nothing");
+    assert_eq!(get(b).await, (1, vec![t1]));
+
+    // Administrators only.
+    call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "rel", "Password": "rel-password-123", "Role": 2})),
+    )
+    .await;
+    let user = login(&t.router, "rel", "rel-password-123").await;
+    let (s, _) = call(
+        &t.router,
+        Method::PUT,
+        "/api/endpoints/relations",
+        &user,
+        Some(json!({"Relations": {a.to_string(): {"Tags": []}}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+}

@@ -186,6 +186,32 @@ async fn edge_env(
 }
 
 /// `GET /api/endpoints/{id}/edge/status`: the agent's poll.
+/// `PUT /api/endpoints/{id}/association` (administrators): de-associates the edge agent.
+/// The edge ID is rotated to a new random UUID and the association, agent version and
+/// tunnel are dropped, so the current agent is refused from now on; an agent started
+/// with the new ID (the environment's agent command shows it) takes over. The reference
+/// lets the next agent to poll claim the environment instead; pinned edge IDs (ADR
+/// 0010) rule that out.
+pub async fn disassociate(
+    State(state): State<AppState>,
+    auth: crate::api::auth::Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    if !state.store().environment(id).await?.kind.is_edge() {
+        return Err(ApiError::bad_request("Not an edge environment"));
+    }
+    let mut patch = serde_json::Map::new();
+    patch.insert("edge_id".into(), uuid::Uuid::new_v4().to_string().into());
+    patch.insert("edge_associated_at".into(), serde_json::Value::Null);
+    patch.insert("agent_version".into(), serde_json::Value::Null);
+    state.store().merge_environment_config(id, &patch).await?;
+    state.tunnels().forget(id);
+    state.forget_engine(id);
+    tracing::info!(env = id, "edge agent de-associated; edge ID rotated");
+    Ok(StatusCode::NO_CONTENT)
+}
+
 pub async fn status(State(state): State<AppState>, Path(id): Path<i64>, headers: HeaderMap) -> ApiResult<Response> {
     let (mut env, config, edge_id) = edge_env(&state, id, &headers).await?;
     let edge_id = edge_id.as_str();

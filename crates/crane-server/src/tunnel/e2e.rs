@@ -620,3 +620,84 @@ async fn stalled_and_excess_tunnel_connections_are_dropped() {
     .await;
     assert!(ended.is_ok(), "silent SSH client still connected");
 }
+
+/// `PUT /api/endpoints/{id}/association`: the edge ID is rotated, so the agent that
+/// used the old one is refused and one started with the new ID is accepted.
+#[tokio::test]
+async fn deassociation_rotates_the_edge_id() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = tmp.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let config = Config::parse_from([
+        "container-crane",
+        "--data",
+        tmp.path().join("data").to_str().unwrap(),
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+        "--tunnel-disabled",
+    ]);
+    let state = AppState::open(config).await.unwrap();
+    let app = crate::api::router(state.clone());
+    let (_, _, jwt) =
+        call(&app, "POST", "/api/auth", &[], Some(json!({"Username": "admin", "Password": "admin-password-123"})))
+            .await;
+    let bearer = format!("Bearer {}", jwt["jwt"].as_str().unwrap());
+    let admin = [("Authorization", bearer.as_str())];
+    let (_, _, env) = call(
+        &app,
+        "POST",
+        "/api/crane/environments",
+        &admin,
+        Some(json!({"name": "edge", "kind": "docker_edge_agent", "url": "http://127.0.0.1:9000"})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let old = env["edge"]["edge_id"].as_str().unwrap().to_owned();
+    let status = format!("/api/endpoints/{id}/edge/status");
+    let poll = |edge_id: String| {
+        let (app, status) = (app.clone(), status.clone());
+        async move { call(&app, "GET", &status, &[("X-PortainerAgent-EdgeID", edge_id.as_str())], None).await.0 }
+    };
+    assert_eq!(poll(old.clone()).await, StatusCode::OK);
+    let (_, _, e) = call(&app, "GET", &format!("/api/endpoints/{id}"), &admin, None).await;
+    assert_eq!(e["EdgeID"], old);
+    assert!(e["LastCheckInDate"].as_i64().unwrap_or(0) > 0, "{e}");
+
+    // Only administrators, only edge environments.
+    let (_, _, u) = call(
+        &app,
+        "POST",
+        "/api/users",
+        &admin,
+        Some(json!({"Username": "ops", "Password": "ops-password-123", "Role": 2})),
+    )
+    .await;
+    assert!(u["Id"].is_i64(), "{u}");
+    let (_, _, jwt) =
+        call(&app, "POST", "/api/auth", &[], Some(json!({"Username": "ops", "Password": "ops-password-123"}))).await;
+    let ops_bearer = format!("Bearer {}", jwt["jwt"].as_str().unwrap());
+    let ops = [("Authorization", ops_bearer.as_str())];
+    let assoc = format!("/api/endpoints/{id}/association");
+    assert_eq!(call(&app, "PUT", &assoc, &ops, None).await.0, StatusCode::FORBIDDEN);
+    let (_, _, plain) = call(
+        &app,
+        "POST",
+        "/api/crane/environments",
+        &admin,
+        Some(json!({"name": "plain", "kind": "docker", "url": "tcp://127.0.0.1:1"})),
+    )
+    .await;
+    let plain = format!("/api/endpoints/{}/association", plain["id"]);
+    assert_eq!(call(&app, "PUT", &plain, &admin, None).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(call(&app, "PUT", "/api/endpoints/999/association", &admin, None).await.0, StatusCode::NOT_FOUND);
+
+    assert_eq!(call(&app, "PUT", &assoc, &admin, None).await.0, StatusCode::NO_CONTENT);
+    let (_, _, e) = call(&app, "GET", &format!("/api/endpoints/{id}"), &admin, None).await;
+    let new = e["EdgeID"].as_str().unwrap().to_owned();
+    assert!(new != old && uuid::Uuid::try_parse(&new).is_ok(), "{e}");
+    assert_eq!(poll(old).await, StatusCode::FORBIDDEN, "the old agent is refused");
+    let (_, _, list) = call(&app, "GET", "/api/crane/environments", &admin, None).await;
+    let native = list.as_array().unwrap().iter().find(|e| e["id"] == id).unwrap();
+    assert_eq!(native["edge"]["associated"], false, "{native}");
+    assert_eq!(poll(new).await, StatusCode::OK, "an agent with the new ID takes over");
+}

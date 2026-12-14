@@ -147,6 +147,11 @@ repository (zlib, `develop`, 2.45.0):
     version and platform (a Kubernetes platform header turns the kind into
     `kubernetes_edge_agent`), with an atomic JSON merge of the environment
     configuration (no read-modify-write).
+    De-association (`PUT /api/endpoints/{id}/association`, administrators) therefore
+    rotates the EdgeID to a new random UUID instead of freeing the environment for
+    the next poller as the reference does: the old agent is refused at once, its
+    tunnel is dropped, and an agent started with the new ID (shown in the agent
+    command) takes over (2026-12-14).
   - **Status:** Heartbeat = a poll within two check-in intervals plus
     20 s; it drives `Status` and `Heartbeat` in the compatible API. Scheduled snapshots
     do not open tunnels (they keep the last data and refresh the status from the
