@@ -21,4 +21,6 @@ helm template t "$CHART" --set agent.enabled=true | grep -q "nodePort: 30778"
 ! helm template t "$CHART" --set server.enabled=false --set agent.enabled=true | grep -q "name: container-crane$"
 # NodePort values must appear when requested.
 helm template t "$CHART" --set service.type=NodePort | grep -q 'nodePort: 30777'
+# Toggling rbac.minimal must not reuse the binding name (roleRef is immutable).
+helm template t "$CHART" --set rbac.minimal=true | grep -q "name: t-container-crane-minimal"
 echo "chart OK"

@@ -36,7 +36,7 @@ from the reference product should need only an image change plus, at most, a few
   `kube_agent` contract test, with and without the shared secret.
 - Values for admin password secret, OAuth secrets (existingSecret), resources, image,
   extra env, `importPortainer` (point at an existing PVC to import from).
-- `helm lint` + `helm template` snapshot tests in CI; install test on k3d locally.
+- `helm lint` + `helm template` snapshot tests in CI; install test on a throwaway k3s in local Docker (`scripts/chart-install-test.sh`, k3d not required).
 
 ### Compose
 - `deploy/compose/compose.yaml`: image, ports 9000/9443/8000, `/var/run/docker.sock`
