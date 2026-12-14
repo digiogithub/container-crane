@@ -35,6 +35,15 @@ async fn mock_engine(dir: &std::path::Path) -> String {
         )
         .route("/images/json", get(|| async { axum::Json(json!([{"Id": "i1"}, {"Id": "i2"}, {"Id": "i3"}])) }))
         .route("/volumes", get(|| async { axum::Json(json!({"Volumes": [{"Name": "v"}]})) }))
+        .route(
+            "/volumes/{name}",
+            get(|axum::extract::Path(name): axum::extract::Path<String>| async move {
+                let labels = if name == "mine" { json!({"io.portainer.accesscontrol.users": "dev"}) } else { json!({}) };
+                axum::Json(json!({"Name": name, "Labels": labels}))
+            }),
+        )
+        // The agent's file API.
+        .route("/v2/browse/ls", get(|| async { axum::Json(json!([{"Name": "f", "Size": 1, "Dir": false}])) }))
         .route("/containers/create", post(|| async { (StatusCode::CREATED, axum::Json(json!({"Id": "new"}))) }))
         .route(
             "/containers/{id}/json",
@@ -1147,6 +1156,33 @@ async fn security_settings_restrict_regular_users() {
     )
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN, "compose files are checked too");
+
+    // The agent's file API: the host filesystem needs managers with host management on,
+    // volumes need the volume browser setting (and ownership) for regular users.
+    let ls = |q: &str| format!("/api/endpoints/{id}/docker/v2/browse/ls?path=/&{q}");
+    assert_eq!(call(&t.router, Method::GET, &ls(""), &dev, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        call(&t.router, Method::GET, &ls(""), &t.admin, None).await.0,
+        StatusCode::FORBIDDEN,
+        "host management off"
+    );
+    let (s, v) = call(&t.router, Method::GET, &ls("volumeID=data"), &t.admin, None).await;
+    assert_eq!((s, &v[0]["Name"]), (StatusCode::OK, &json!("f")), "{v}");
+    // Volume browser on by default for regular users, within ownership.
+    assert_eq!(call(&t.router, Method::GET, &ls("volumeID=mine"), &dev, None).await.0, StatusCode::OK);
+    assert_eq!(
+        call(&t.router, Method::GET, &ls("volumeID=other"), &dev, None).await.0,
+        StatusCode::FORBIDDEN,
+        "not dev's"
+    );
+    let change = json!({"allowVolumeBrowserForRegularUsers": false, "enableHostManagementFeatures": true});
+    assert_eq!(call(&t.router, Method::PUT, &settings, &t.admin, Some(change)).await.0, StatusCode::OK);
+    assert_eq!(call(&t.router, Method::GET, &ls("volumeID=mine"), &dev, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&t.router, Method::GET, &ls("volumeID=mine"), &t.admin, None).await.0, StatusCode::OK);
+    assert_eq!(call(&t.router, Method::GET, &ls(""), &dev, None).await.0, StatusCode::FORBIDDEN, "host stays closed");
+    assert_eq!(call(&t.router, Method::GET, &ls(""), &t.admin, None).await.0, StatusCode::OK);
+    let versioned = format!("/api/endpoints/{id}/docker/v1.45/browse/ls?path=/");
+    assert_eq!(call(&t.router, Method::GET, &versioned, &dev, None).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

@@ -688,6 +688,39 @@ fn image_create_paths() {
     assert!(!is_image_create("/images/create/x"));
 }
 
+/// Access to an agent's file API (`/browse/*`), as the reference rules it: a volume
+/// (`volumeID`) is open to environment managers, and to other users when the
+/// environment allows the volume browser and, under ownership rules, the volume is
+/// theirs; the host filesystem only to environment managers with host management on.
+async fn check_browse(
+    state: &AppState,
+    auth: &Auth,
+    env: &crane_core::model::Environment,
+    acc: &crane_core::rbac::Access,
+    client: &crane_docker::engine::EngineClient<Body>,
+    addr: &crane_docker::engine::EngineAddr,
+    volume: Option<&str>,
+) -> ApiResult<()> {
+    let (s, _, _) = super::security::settings(state, env.id).await?;
+    let manager = acc.admin || acc.allows(Permission::EnvironmentManage);
+    match volume.filter(|v| !v.is_empty()) {
+        Some(_) if manager => Ok(()),
+        Some(v) => {
+            if !s.allow_volume_browser_for_regular_users {
+                return Err(ApiError::forbidden("The volume browser is not enabled for regular users"));
+            }
+            if acc.ownership_restricted {
+                let viewer = super::ownership::Viewer::load(state, auth, env).await?;
+                super::ownership::check_item(&viewer, client, addr, crane_core::ownership::kind::VOLUME, v).await?;
+            }
+            Ok(())
+        }
+        None if manager && s.enable_host_management_features => Ok(()),
+        None if manager => Err(ApiError::forbidden("Host management features are disabled for this environment")),
+        None => Err(ApiError::forbidden("Browsing the host filesystem needs environment management rights")),
+    }
+}
+
 /// `ANY /api/endpoints/{id}/docker/{*path}`: Docker Engine API proxy with RBAC.
 /// Security settings for regular users on bodies that create containers, execs and
 /// services (the body is buffered for those paths only).
@@ -736,8 +769,15 @@ pub async fn docker_proxy(
     {
         client = client.with_header(axum::http::HeaderName::from_static("x-portaineragent-target"), v);
     }
-    // Resource ownership (ADR 0007) for ownership-restricted roles.
     use super::ownership as own;
+    // The agent's file API (`/browse/*`) reads and writes files on the host.
+    if unversioned(&engine_path).trim_start_matches('/').split('/').next() == Some("browse") {
+        let volume = req.uri().query().and_then(|q| {
+            url::form_urlencoded::parse(q.as_bytes()).find(|(k, _)| k == "volumeID").map(|(_, v)| v.into_owned())
+        });
+        check_browse(&state, &auth, &env, &acc, &client, &addr, volume.as_deref()).await?;
+    }
+    // Resource ownership (ADR 0007) for ownership-restricted roles.
     let restricted = acc.ownership_restricted && !acc.admin;
     let target = if restricted { own::classify(req.method(), &engine_path) } else { own::Target::Other };
     let viewer = if restricted && target != own::Target::Other {
