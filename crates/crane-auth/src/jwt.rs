@@ -69,13 +69,18 @@ impl JwtKeys {
     }
 
     pub fn issue(&self, user: &User, now: u64) -> Result<String, JwtError> {
+        self.issue_for(user, now, self.lifetime_secs)
+    }
+
+    /// Issues a token with an explicit lifetime (the administrator's session timeout).
+    pub fn issue_for(&self, user: &User, now: u64, lifetime_secs: u64) -> Result<String, JwtError> {
         let claims = Claims {
             id: user.id,
             username: user.username.clone(),
             role: user.role.compat_code(),
             tv: user.token_version,
             iat: now,
-            exp: now + self.lifetime_secs,
+            exp: now + lifetime_secs,
         };
         jsonwebtoken::encode(&Header::new(Algorithm::HS256), &claims, &self.enc).map_err(|_| JwtError::Sign)
     }

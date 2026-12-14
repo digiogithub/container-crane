@@ -139,7 +139,7 @@ pub async fn callback(
                 state.store().pin_sso_subject(&entry_email, entry_provider.as_deref(), &sub).await?;
             }
             let user = state.store().user(user_id).await?.user;
-            let jwt = state.jwt().issue(&user, now_unix()).map_err(ApiError::internal)?;
+            let jwt = state.issue_session(&user).await.map_err(ApiError::internal)?;
             let _ = state.store().log_auth(&user.username, "", kind.id(), true, &entry_email).await;
             Ok(finish("/", Some((&jwt, state.jwt().lifetime_secs()))))
         }

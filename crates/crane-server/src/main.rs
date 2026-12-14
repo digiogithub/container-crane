@@ -13,13 +13,7 @@ async fn main() -> anyhow::Result<()> {
 
     let state = AppState::open(config.clone()).await?;
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    if config.snapshot_interval > 0 {
-        crane_server::jobs::spawn_snapshots(
-            state.clone(),
-            std::time::Duration::from_secs(config.snapshot_interval),
-            shutdown_rx.clone(),
-        );
-    }
+    crane_server::jobs::spawn_snapshots(state.clone(), shutdown_rx.clone());
     crane_server::jobs::spawn_git_auto_update(state.clone(), shutdown_rx);
     let app = crane_server::api::router(state);
 

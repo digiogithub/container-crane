@@ -115,14 +115,22 @@ pub fn spawn_git_auto_update(state: AppState, mut shutdown: tokio::sync::watch::
     });
 }
 
-/// Runs [`snapshot_all`] every `interval` until `shutdown` fires.
-pub fn spawn_snapshots(state: AppState, interval: Duration, mut shutdown: tokio::sync::watch::Receiver<bool>) {
+/// Runs [`snapshot_all`] at the current snapshot interval (`--snapshot-interval`, or
+/// the administrator's setting, read on every check; 0 disables) until `shutdown`.
+pub fn spawn_snapshots(state: AppState, mut shutdown: tokio::sync::watch::Receiver<bool>) {
     tokio::spawn(async move {
-        let mut tick = tokio::time::interval(interval);
+        let mut tick = tokio::time::interval(Duration::from_secs(10));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last: Option<tokio::time::Instant> = None;
         loop {
             tokio::select! {
-                _ = tick.tick() => snapshot_all(&state).await,
+                _ = tick.tick() => {
+                    let every = state.snapshot_interval().await;
+                    if every > 0 && last.is_none_or(|l| l.elapsed() >= Duration::from_secs(every)) {
+                        last = Some(tokio::time::Instant::now());
+                        snapshot_all(&state).await;
+                    }
+                }
                 _ = shutdown.changed() => break,
             }
         }

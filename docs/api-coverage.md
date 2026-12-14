@@ -17,6 +17,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/auth` | ✅ | `{"jwt"}` + httpOnly cookie; case-insensitive body; rate limited | `http.rs::login_*` |
 | POST | `/api/auth/logout` | ✅ | revokes all sessions of the user (token version) | `http.rs::login_me_logout_revokes_token` |
 | POST | `/api/auth/oauth/validate` | ⬜ M2 | our SSO uses `/api/auth/oauth/{provider}/login|callback` | |
+| GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h); telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
 | GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
 
@@ -110,7 +111,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/PUT/DELETE | `/api/registries/{id}` | ✅ | empty password on update keeps the stored one | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | — | pull credentials | ✅ | `images/create` gets `X-Registry-Auth` by image host, or from an upstream `{"registryId": N}` reference; compose gets a temporary `config.json` | `stacks.rs::private_registry_pulls_and_compose_deploys` (ignored, local registry) |
 | — | build credentials | ✅ | `POST /build` through the Docker proxy streams the context and gets `X-Registry-Config` with the stored credentials (unless the client sent one) | `docker_proxy.rs::registries_crud_and_pull_credentials` |
-| * | settings, templates, ECR token exchange, registry browsing | ⬜ M2/M3 | | |
+| * | templates, ECR token exchange, registry browsing | ⬜ M2/M3 | | |
 
 ## Data import (not an endpoint)
 

@@ -36,6 +36,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/registries", get(registries::list).post(registries::create))
         .route("/api/registries/{id}", get(registries::get).put(registries::update).delete(registries::delete))
         .route("/api/settings/public", get(system::public_settings))
+        .route("/api/settings", get(system::settings).put(system::update_settings))
         .route("/api/auth", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/users/admin/check", get(users::admin_check))

@@ -17,6 +17,20 @@ use crane_store::{NewUser, Store};
 
 use crate::config::Config;
 
+/// Settings an administrator changed through `PUT /api/settings` (overrides of the
+/// command-line defaults), stored as one record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RuntimeSettings {
+    #[serde(default)]
+    pub logo_url: Option<String>,
+    #[serde(default)]
+    pub snapshot_interval_secs: Option<u64>,
+    #[serde(default)]
+    pub session_secs: Option<u64>,
+}
+
+const RUNTIME_SETTINGS: &str = "runtime_settings";
+
 /// State shared by every handler.
 #[derive(Clone)]
 pub struct AppState {
@@ -121,6 +135,35 @@ impl AppState {
 
     pub fn jwt(&self) -> &JwtKeys {
         &self.inner.jwt
+    }
+
+    pub async fn runtime_settings(&self) -> RuntimeSettings {
+        match self.store().setting::<RuntimeSettings>(RUNTIME_SETTINGS).await {
+            Ok(s) => s.unwrap_or_default(),
+            Err(e) => {
+                tracing::warn!(error = %e, "reading runtime settings failed; using defaults");
+                RuntimeSettings::default()
+            }
+        }
+    }
+
+    pub async fn set_runtime_settings(&self, s: &RuntimeSettings) -> anyhow::Result<()> {
+        Ok(self.store().set_setting(RUNTIME_SETTINGS, s).await?)
+    }
+
+    /// Session lifetime: the administrator's setting, else `--session-ttl`-style default.
+    pub async fn session_secs(&self) -> u64 {
+        self.runtime_settings().await.session_secs.unwrap_or_else(|| self.jwt().lifetime_secs())
+    }
+
+    /// Snapshot interval in seconds (0 = disabled).
+    pub async fn snapshot_interval(&self) -> u64 {
+        self.runtime_settings().await.snapshot_interval_secs.unwrap_or(self.config().snapshot_interval)
+    }
+
+    /// Issues a session token with the current session lifetime.
+    pub async fn issue_session(&self, user: &crane_core::model::User) -> anyhow::Result<String> {
+        Ok(self.jwt().issue_for(user, now_unix(), self.session_secs().await)?)
     }
 
     pub fn login_limiter(&self) -> &RateLimiter {

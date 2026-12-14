@@ -194,7 +194,7 @@ pub async fn login(State(state): State<AppState>, headers: HeaderMap, body: Byte
         // Rehash without revoking sessions: same password, stronger hash.
         sqlx_rehash(&state, rec.user.id, &new_hash).await?;
     }
-    let jwt = state.jwt().issue(&rec.user, now_unix()).map_err(ApiError::internal)?;
+    let jwt = state.issue_session(&rec.user).await.map_err(ApiError::internal)?;
     let _ = store.log_auth(&rec.user.username, &client_origin(&headers), "password", true, "").await;
     let mut res = Json(AuthenticateResponse { jwt: jwt.clone() }).into_response();
     res.headers_mut().append(header::SET_COOKIE, session_cookie(&state, &jwt, state.jwt().lifetime_secs()));

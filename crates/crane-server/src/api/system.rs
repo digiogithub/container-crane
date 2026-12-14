@@ -4,7 +4,10 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse;
-use crane_compat::system::{BuildInfo, PublicSettings, Status, SystemInfo, SystemVersion};
+use crane_compat::system::{
+    BuildInfo, InternalAuthSettings, PublicSettings, Settings, SettingsUpdate, Status, SystemInfo, SystemVersion,
+    format_go_duration, parse_go_duration,
+};
 use crane_core::model::EnvironmentKind;
 
 use super::auth::Auth;
@@ -55,6 +58,70 @@ pub async fn compat_info(State(state): State<AppState>, _auth: Auth) -> ApiResul
 
 /// `GET /api/settings/public` (public). Our SSO buttons come from
 /// `/api/crane/auth/providers`; this reports internal authentication.
+/// `GET /api/settings` (administrators).
+pub async fn settings(
+    State(state): State<AppState>,
+    auth: super::auth::Auth,
+) -> super::error::ApiResult<Json<Settings>> {
+    auth.require_admin()?;
+    Ok(Json(settings_dto(&state).await))
+}
+
+async fn settings_dto(state: &AppState) -> Settings {
+    let rt = state.runtime_settings().await;
+    Settings {
+        authentication_method: 1,
+        logo_url: rt.logo_url.unwrap_or_default(),
+        snapshot_interval: format_go_duration(state.snapshot_interval().await),
+        user_session_timeout: format_go_duration(state.session_secs().await),
+        kubeconfig_expiry: "0".into(),
+        enable_telemetry: false,
+        templates_url: String::new(),
+        enable_edge_compute_features: false,
+        black_listed_labels: vec![],
+        internal_auth_settings: InternalAuthSettings {
+            required_password_length: state.config().password_min_length as i64,
+        },
+    }
+}
+
+/// `PUT /api/settings` (administrators): `LogoURL`, `SnapshotInterval` (≥ 1m, or
+/// `0s` to disable), `UserSessionTimeout` (1m..30 days, applies to new sessions);
+/// `EnableTelemetry` is accepted and stays off. Other fields are ignored.
+pub async fn update_settings(
+    State(state): State<AppState>,
+    auth: super::auth::Auth,
+    body: axum::body::Bytes,
+) -> super::error::ApiResult<Json<Settings>> {
+    use super::error::{ApiError, parse_body};
+    auth.require_admin()?;
+    let p: SettingsUpdate = parse_body(&body)?;
+    let mut rt = state.runtime_settings().await;
+    if let Some(url) = p.logourl {
+        let url = url.trim().to_owned();
+        if !(url.is_empty() || url.starts_with("https://") || url.starts_with("http://")) || url.len() > 2048 {
+            return Err(ApiError::bad_request("LogoURL must be an http(s) URL"));
+        }
+        rt.logo_url = (!url.is_empty()).then_some(url);
+    }
+    if let Some(s) = p.snapshotinterval {
+        let secs = parse_go_duration(&s).ok_or_else(|| ApiError::bad_request("Invalid SnapshotInterval"))?;
+        if secs != 0 && secs < 60 {
+            return Err(ApiError::bad_request("SnapshotInterval must be at least 1m (or 0s to disable)"));
+        }
+        rt.snapshot_interval_secs = Some(secs);
+    }
+    if let Some(s) = p.usersessiontimeout {
+        let secs = parse_go_duration(&s).ok_or_else(|| ApiError::bad_request("Invalid UserSessionTimeout"))?;
+        if !(60..=30 * 86400).contains(&secs) {
+            return Err(ApiError::bad_request("UserSessionTimeout must be between 1m and 720h"));
+        }
+        rt.session_secs = Some(secs);
+    }
+    state.set_runtime_settings(&rt).await.map_err(ApiError::internal)?;
+    Ok(Json(settings_dto(&state).await))
+}
+
 pub async fn public_settings(State(state): State<AppState>) -> Json<PublicSettings> {
     Json(PublicSettings {
         authentication_method: 1,
@@ -63,7 +130,7 @@ pub async fn public_settings(State(state): State<AppState>) -> Json<PublicSettin
         oauth_hide_internal_auth: false,
         required_password_length: state.config().password_min_length as i64,
         enable_telemetry: false,
-        logo_url: String::new(),
+        logo_url: state.runtime_settings().await.logo_url.unwrap_or_default(),
         enable_edge_compute_features: false,
         show_kompose_build_option: false,
         is_docker_desktop_extension: false,

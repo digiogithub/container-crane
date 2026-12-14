@@ -339,3 +339,61 @@ async fn public_settings_and_system_info() {
     assert_eq!((r.body["Agents"].as_i64(), r.body["EdgeAgents"].as_i64()), (Some(0), Some(0)));
     assert!(r.body["Platform"].is_string());
 }
+
+#[tokio::test]
+async fn settings_read_update_and_apply() {
+    let a = app().await;
+    let admin = format!("Bearer {}", a.admin_jwt().await);
+    let r = a.get("/api/settings", Some(("Authorization", &admin))).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.body["EnableTelemetry"], false);
+    assert!(r.body["SnapshotInterval"].is_string());
+
+    for bad in [
+        json!({"SnapshotInterval": "10s"}),
+        json!({"UserSessionTimeout": "1000h"}),
+        json!({"UserSessionTimeout": "8 hours"}),
+        json!({"LogoURL": "javascript:alert(1)"}),
+    ] {
+        assert_eq!(a.put("/api/settings", &admin, bad.clone()).await.status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    let r = a
+        .put(
+            "/api/settings",
+            &admin,
+            json!({"LogoURL": "https://example.com/logo.png", "SnapshotInterval": "10m", "UserSessionTimeout": "1h30m", "EnableTelemetry": true}),
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(
+        (
+            r.body["SnapshotInterval"].as_str(),
+            r.body["UserSessionTimeout"].as_str(),
+            r.body["EnableTelemetry"].as_bool()
+        ),
+        (Some("10m"), Some("1h30m"), Some(false))
+    );
+    assert_eq!(a.get("/api/settings/public", None).await.body["LogoURL"], "https://example.com/logo.png");
+
+    // New sessions get the configured lifetime.
+    let jwt = a.login("admin", "a-very-long-password").await.body["jwt"].as_str().unwrap().to_owned();
+    use base64::Engine as _;
+    let claims: Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(jwt.split('.').nth(1).unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claims["exp"].as_u64().unwrap() - claims["iat"].as_u64().unwrap(), 5400);
+
+    // Administrators only.
+    let user = a
+        .post(
+            "/api/users",
+            &[("Authorization", &admin)],
+            json!({"Username": "u", "Password": "user-password-123", "Role": 2}),
+        )
+        .await;
+    assert!(user.status.is_success(), "{}", user.body);
+    let u = format!("Bearer {}", a.login("u", "user-password-123").await.body["jwt"].as_str().unwrap());
+    assert_eq!(a.get("/api/settings", Some(("Authorization", &u))).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(a.put("/api/settings", &u, json!({"LogoURL": ""})).await.status, StatusCode::FORBIDDEN);
+}
