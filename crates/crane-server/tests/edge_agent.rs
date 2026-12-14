@@ -5,11 +5,12 @@
 //!
 //! The test starts the agent itself, because its edge key only exists once the
 //! environment is created: `CRANE_TEST_EDGE_AGENT` names the agent image, run with the
-//! `docker` CLI (honouring `DOCKER_HOST`/`DOCKER_CONTEXT`) on the host network, its API
-//! bound to 127.0.0.1, labelled `crane.test=1` and removed at the end:
+//! `docker --context default` (the local daemon, whatever context is current) on the
+//! host network, its API bound to 127.0.0.1, labelled `crane.test=1` and removed at
+//! the end:
 //!
 //! ```text
-//! CRANE_TEST_EDGE_AGENT=portainer/agent:2.27.9 DOCKER_CONTEXT=default \
+//! CRANE_TEST_EDGE_AGENT=portainer/agent:2.27.9 \
 //!   cargo test -p crane-server --test edge_agent -- --ignored
 //! ```
 
@@ -28,7 +29,7 @@ struct Agent(String);
 
 impl Drop for Agent {
     fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-f", &self.0]).output();
+        let _ = Command::new("docker").args(["--context", "default", "rm", "-f", &self.0]).output();
     }
 }
 
@@ -109,7 +110,7 @@ async fn real_edge_agent() {
     let edge_id = env["edge"]["edge_id"].as_str().expect("edge ID for administrators").to_owned();
     let name = format!("crane-edge-agent-test-{}", std::process::id());
     let out = Command::new("docker")
-        .args(["run", "-d", "--name", &name, "--label", "crane.test=1", "--network", "host"])
+        .args(["--context", "default", "run", "-d", "--name", &name, "--label", "crane.test=1", "--network", "host"])
         .args(["-v", "/var/run/docker.sock:/var/run/docker.sock"])
         .args(["-e", "EDGE=1", "-e", &format!("EDGE_ID={edge_id}"), "-e", &format!("EDGE_KEY={key}")])
         .args(["-e", "EDGE_INSECURE_POLL=1", "-e", "AGENT_HOST=127.0.0.1"])
