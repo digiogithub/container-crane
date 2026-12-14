@@ -492,6 +492,24 @@ pub async fn get(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>)
     Ok(Json(with_control(&state, dto(&state, &s)).await?))
 }
 
+/// `PUT /api/stacks/{id}/associate?endpointId=&swarmId=&orphanedRunning=` (admin).
+/// The reference moves a stack whose environment was deleted onto another one. Here a
+/// stack is deleted with its environment (and the importer skips stacks whose
+/// environment is gone), so no stack is ever orphaned: an existing stack is a 400.
+pub async fn associate(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Query(q): Query<std::collections::BTreeMap<String, String>>,
+) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    if q.get("endpointId").and_then(|v| v.parse::<i64>().ok()).is_none() {
+        return Err(ApiError::bad_request("Invalid query parameter: endpointId"));
+    }
+    state.store().stack(id).await?;
+    Err(ApiError::bad_request("The stack is not orphaned: stacks are removed with their environment"))
+}
+
 /// `GET /api/stacks/{id}/file`.
 pub async fn file(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<StackFile>> {
     let (s, _) = load(&state, &auth, id, Permission::ResourceRead).await?;

@@ -202,6 +202,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/stacks/webhooks/{webhook}", post(stacks::webhook))
         .route("/api/stacks/{id}", get(stacks::get).put(stacks::update).delete(stacks::delete))
         .route("/api/stacks/{id}/file", get(stacks::file))
+        .route("/api/stacks/{id}/associate", put(stacks::associate))
         .route("/api/stacks/name/{name}", delete(stacks::delete_by_name))
         .route("/api/roles", get(environments::roles))
         .route("/api/endpoints/{id}/registries", get(registries::for_environment))

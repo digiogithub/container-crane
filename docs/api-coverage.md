@@ -180,6 +180,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT | `/api/stacks/{id}` | ✅ | file, env, `PullImage`/`RepullImageAndRedeploy` | `stacks.rs::compose_lifecycle_against_local_docker` |
 | POST | `/api/stacks/{id}/start`, `/stop` | ✅ | | `stacks.rs::compose_lifecycle_against_local_docker` |
 | POST | `/api/stacks/{id}/migrate?endpointId=` | ✅ | `{EndpointID, SwarmID, Name}`; deploys on the target first, then removes from the source (rolled back if that fails); ownership follows; needs `delete` on the source and `stack.deploy` on the target | `stacks.rs::migrate_moves_a_stack_between_environments` |
+| PUT | `/api/stacks/{id}/associate?endpointId=&swarmId=&orphanedRunning=` | ✅ | admin; stacks are removed with their environment (and the importer skips orphans), so none is orphaned: an existing stack is a 400, a missing one a 404 | `http.rs::public_settings_and_system_info` |
 | DELETE | `/api/stacks/{id}` | ✅ | `compose down`, then files and record | `stacks.rs::compose_lifecycle_against_local_docker` |
 | POST | `/api/stacks/create/standalone/repository`, `/kubernetes/repository`, legacy `method=repository` | ✅ | https/http remotes only; credentials via askpass (never in URLs or logs); entry file must stay inside the clone (symlinks refused); `AdditionalFiles` refused for now | `git_stacks.rs::*` |
 | PUT | `/api/stacks/{id}/git/redeploy` | ✅ | new reference, credentials, env; `Prune` for manifests | `git_stacks.rs::*` |

@@ -404,6 +404,27 @@ async fn public_settings_and_system_info() {
     store.put_snapshot(&snap).await.unwrap();
     assert_eq!(a.get("/api/system/nodes", auth).await.body, json!({"nodes": 4}));
 
+    // Stacks go with their environment, so none is ever orphaned.
+    let stack = store
+        .create_stack(crane_store::NewStack {
+            id: None,
+            name: "web".into(),
+            stack_type: 3,
+            environment_id: k.id,
+            entry_point: "k8s-deployment.yml".into(),
+            env: vec![],
+            namespace: Some("default".into()),
+            swarm_id: None,
+            created_by: "admin".into(),
+        })
+        .await
+        .unwrap();
+    let assoc = |id: i64, q: &str| format!("/api/stacks/{id}/associate?{q}");
+    let q = format!("endpointId={}&swarmId=0&orphanedRunning=false", k.id);
+    assert_eq!(a.put(&assoc(stack.id, &q), &admin, Value::Null).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(a.put(&assoc(stack.id + 50, &q), &admin, Value::Null).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(a.put(&assoc(stack.id, "swarmId=0"), &admin, Value::Null).await.status, StatusCode::BAD_REQUEST);
+
     let r = a.get("/api/motd", auth).await;
     assert_eq!((r.status, &r.body["Message"], &r.body["Hash"]), (StatusCode::OK, &json!(""), &json!([])));
     assert_eq!(a.get("/api/motd", None).await.status, StatusCode::UNAUTHORIZED);
