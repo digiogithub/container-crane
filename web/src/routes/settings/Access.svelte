@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
-	import { roleBindings, teams, users } from '#lib/api/crane.ts';
+	import { groups as groupApi, roleBindings, teams as teamApi, users } from '#lib/api/crane.ts';
 	import type { ApiError } from '#lib/api/client.ts';
-	import type { BindingRole, RoleBinding, User } from '#lib/api/types.ts';
+	import type { BindingRole, EndpointGroup, RoleBinding, Team, User } from '#lib/api/types.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
@@ -18,6 +18,8 @@
 
 	let list = $state<RoleBinding[]>([]);
 	let people = $state<User[]>([]);
+	let teamList = $state<Team[]>([]);
+	let groupList = $state<EndpointGroup[]>([]);
 	let error = $state<ApiError | null>(null);
 
 	let subjectKind = $state<'user' | 'team'>('user');
@@ -27,22 +29,25 @@
 	let role = $state<BindingRole>('read_only_user');
 	let formError = $state<string | null>(null);
 
-	let teamName = $state('');
-	let teamMembers = $state<number[]>([]);
-	let teamError = $state<string | null>(null);
-
 	const roleLabel = (r: BindingRole) => ROLES.find((x) => x.id === r)?.label ?? r;
-	const subjectLabel = (b: RoleBinding) => (b.subject.kind === 'user' ? `user ${people.find((u) => u.Id === b.subject.id)?.Username ?? `#${b.subject.id}`}` : `team #${b.subject.id}`);
+	const subjectLabel = (b: RoleBinding) =>
+		b.subject.kind === 'user'
+			? `user ${people.find((u) => u.Id === b.subject.id)?.Username ?? `#${b.subject.id}`}`
+			: `team ${teamList.find((t) => t.Id === b.subject.id)?.Name ?? `#${b.subject.id}`}`;
 	const scopeLabel = (b: RoleBinding) =>
-		b.scope.kind === 'environment' ? `environment ${envs.list.find((e) => e.id === b.scope.id)?.name ?? `#${b.scope.id}`}` : `environment group #${b.scope.id}`;
+		b.scope.kind === 'environment'
+			? `environment ${envs.list.find((e) => e.id === b.scope.id)?.name ?? `#${b.scope.id}`}`
+			: `group ${groupList.find((g) => g.Id === b.scope.id)?.Name ?? `#${b.scope.id}`}`;
 
 	async function load() {
-		const [r, u] = await Promise.all([roleBindings.list(), users.list()]);
+		const [r, u, t, g] = await Promise.all([roleBindings.list(), users.list(), teamApi.list(), groupApi.list()]);
 		if (r.ok) {
 			list = r.data ?? [];
 			error = null;
 		} else error = r.error;
 		if (u.ok) people = u.data ?? [];
+		if (t.ok) teamList = t.data ?? [];
+		if (g.ok) groupList = g.data ?? [];
 	}
 
 	onMount(() => void load());
@@ -51,7 +56,7 @@
 		e.preventDefault();
 		formError = null;
 		if (subjectId == null || scopeId == null) return void (formError = 'Choose who and where.');
-		const r = await roleBindings.put({ subject: { kind: subjectKind, id: Number(subjectId) }, scope: { kind: scopeKind, id: Number(scopeId) }, role });
+		const r = await roleBindings.put({ subject: { kind: subjectKind, id: subjectId }, scope: { kind: scopeKind, id: scopeId }, role });
 		if (!r.ok) return void (formError = r.error.text);
 		toasts.success('Access granted.');
 		void load();
@@ -63,18 +68,6 @@
 		const r = await roleBindings.remove(b.id);
 		if (r.ok) toasts.success('Access removed.');
 		void load();
-	}
-
-	async function createTeam(e: SubmitEvent) {
-		e.preventDefault();
-		teamError = null;
-		const r = await teams.create(teamName.trim(), teamMembers);
-		if (!r.ok) return void (teamError = r.error.text);
-		toasts.success(`Team ${teamName.trim()} created with id ${r.data?.id}.`);
-		subjectKind = 'team';
-		subjectId = r.data?.id ?? null;
-		teamName = '';
-		teamMembers = [];
 	}
 </script>
 
@@ -103,81 +96,63 @@
 
 <section class="card">
 	<h2>Grant access</h2>
-	<form class="form grid" onsubmit={add}>
-		<label
-			>Subject
-			<select class="input" bind:value={subjectKind} onchange={() => (subjectId = null)}>
-				<option value="user">User</option>
-				<option value="team">Team</option>
-			</select>
-		</label>
-		{#if subjectKind === 'user'}
+	<form class="form" onsubmit={add} id="binding-form">
+		<div class="pair">
 			<label
-				>User
+				>Subject
+				<select class="input" bind:value={subjectKind} onchange={() => (subjectId = null)}>
+					<option value="user">User</option>
+					<option value="team">Team</option>
+				</select>
+			</label>
+			<label
+				>{subjectKind === 'user' ? 'User' : 'Team'}
 				<select class="input" bind:value={subjectId} required>
 					<option value={null} disabled>Choose…</option>
-					{#each people as u (u.Id)}<option value={u.Id}>{u.Username}</option>{/each}
+					{#if subjectKind === 'user'}
+						{#each people as u (u.Id)}<option value={u.Id}>{u.Username}</option>{/each}
+					{:else}
+						{#each teamList as t (t.Id)}<option value={t.Id}>{t.Name}</option>{/each}
+					{/if}
 				</select>
 			</label>
-		{:else}
-			<label>Team ID <input class="input" type="number" min="1" required bind:value={subjectId} /></label>
-		{/if}
-		<label
-			>Scope
-			<select class="input" bind:value={scopeKind} onchange={() => (scopeId = null)}>
-				<option value="environment">Environment</option>
-				<option value="environment_group">Environment group</option>
-			</select>
-		</label>
-		{#if scopeKind === 'environment'}
+		</div>
+		<div class="pair">
 			<label
-				>Environment
+				>Scope
+				<select class="input" bind:value={scopeKind} onchange={() => (scopeId = null)}>
+					<option value="environment">Environment</option>
+					<option value="environment_group">Environment group</option>
+				</select>
+			</label>
+			<label
+				>{scopeKind === 'environment' ? 'Environment' : 'Group'}
 				<select class="input" bind:value={scopeId} required>
 					<option value={null} disabled>Choose…</option>
-					{#each envs.list as env (env.id)}<option value={env.id}>{env.name}</option>{/each}
+					{#if scopeKind === 'environment'}
+						{#each envs.list as env (env.id)}<option value={env.id}>{env.name}</option>{/each}
+					{:else}
+						{#each groupList as g (g.Id)}<option value={g.Id}>{g.Name}</option>{/each}
+					{/if}
 				</select>
 			</label>
-		{:else}
-			<label>Group ID <input class="input" type="number" min="1" required bind:value={scopeId} /></label>
-		{/if}
+		</div>
 		<label
 			>Role
 			<select class="input" bind:value={role}>
 				{#each ROLES as r (r.id)}<option value={r.id}>{r.label} — {r.hint}</option>{/each}
 			</select>
 		</label>
+		{#if subjectKind === 'team' && teamList.length === 0}<p class="muted">No teams yet: create one in the Teams tab.</p>{/if}
 		{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
 		<div><button class="btn primary" type="submit">Grant</button></div>
 	</form>
 </section>
 
-<section class="card">
-	<h2>Create a team</h2>
-	<form class="form" onsubmit={createTeam}>
-		<label>Name <input class="input" required bind:value={teamName} /></label>
-		<fieldset class="members">
-			<legend>Members</legend>
-			{#each people as u (u.Id)}
-				<label class="inline"><input type="checkbox" value={u.Id} bind:group={teamMembers} /> {u.Username}</label>
-			{/each}
-		</fieldset>
-		{#if teamError}<p class="form-error" role="alert">{teamError}</p>{/if}
-		<div><button class="btn primary" type="submit">Create team</button></div>
-	</form>
-</section>
-
 <style>
-	.members {
-		display: flex;
-		flex-wrap: wrap;
-		gap: 6px 16px;
-		margin: 0;
-		padding: 8px 10px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-	}
-	.members legend {
-		font-weight: 600;
-		font-size: 13px;
+	.pair {
+		display: grid;
+		grid-template-columns: 200px 1fr;
+		gap: 12px;
 	}
 </style>

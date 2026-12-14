@@ -56,6 +56,13 @@ pub fn validate_json(text: &str) -> String {
         .unwrap_or_else(|_| String::from(r#"{"ok":false,"documents":0,"diagnostics":[]}"#))
 }
 
+/// Converts a JSON document to YAML (for read-only YAML views of API objects).
+/// Object keys come out sorted (apiVersion, kind, metadata, spec, status for Kubernetes objects).
+pub fn json_to_yaml(json: &str) -> Result<String, String> {
+    let value: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    serde_yaml_ng::to_string(&value).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +106,19 @@ mod tests {
         assert_eq!(v["ok"], false);
         assert_eq!(v["diagnostics"][0]["severity"], "error");
         assert!(validate_json("a: 1").starts_with(r#"{"ok":true"#));
+    }
+
+    #[test]
+    fn converts_json_to_yaml() {
+        let yaml = json_to_yaml(r#"{"kind":"Pod","metadata":{"name":"web","labels":{"app":"x"}},"spec":{"containers":[{"name":"c","ports":[80]}]}}"#)
+            .expect("valid json");
+        assert!(yaml.starts_with("kind: Pod\nmetadata:\n  labels:\n    app: x\n  name: web\n"), "{yaml}");
+        assert!(yaml.contains("- name: c"), "{yaml}");
+        assert!(validate(&yaml).ok);
+    }
+
+    #[test]
+    fn json_to_yaml_reports_invalid_json() {
+        assert!(json_to_yaml("{").is_err());
     }
 }

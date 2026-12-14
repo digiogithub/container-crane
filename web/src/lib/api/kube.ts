@@ -43,9 +43,11 @@ export interface Service {
 
 export interface Node {
 	metadata: ObjectMeta;
+	spec?: { unschedulable?: boolean; taints?: { key: string; value?: string; effect: string }[]; podCIDR?: string };
 	status?: {
-		conditions?: { type: string; status: string }[];
-		nodeInfo?: { kubeletVersion?: string; osImage?: string; containerRuntimeVersion?: string };
+		conditions?: { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string }[];
+		allocatable?: Record<string, string>;
+		nodeInfo?: { kubeletVersion?: string; osImage?: string; containerRuntimeVersion?: string; kernelVersion?: string; architecture?: string };
 		addresses?: { type: string; address: string }[];
 		capacity?: Record<string, string>;
 	};
@@ -60,6 +62,34 @@ export interface KubeEvent {
 	lastTimestamp?: string | null;
 	eventTime?: string | null;
 	involvedObject?: { kind?: string; name?: string; namespace?: string };
+}
+
+export interface Ingress {
+	metadata: ObjectMeta;
+	spec?: {
+		ingressClassName?: string;
+		tls?: { hosts?: string[] }[];
+		rules?: { host?: string; http?: { paths?: { path?: string; backend?: { service?: { name: string; port?: { number?: number; name?: string } } } }[] } }[];
+	};
+	status?: { loadBalancer?: { ingress?: { ip?: string; hostname?: string }[] } };
+}
+
+export interface ConfigMap {
+	metadata: ObjectMeta;
+	data?: Record<string, string>;
+	binaryData?: Record<string, string>;
+}
+
+export interface Secret {
+	metadata: ObjectMeta;
+	type?: string;
+	data?: Record<string, string>;
+}
+
+export interface PersistentVolumeClaim {
+	metadata: ObjectMeta;
+	spec?: { storageClassName?: string; accessModes?: string[]; resources?: { requests?: { storage?: string } }; volumeName?: string };
+	status?: { phase?: string; capacity?: { storage?: string } };
 }
 
 export const kubeBase = (env: number) => `/api/endpoints/${env}/kubernetes`;
@@ -80,6 +110,13 @@ export function kube(env: number) {
 		services: (ns?: string, o?: RequestOptions) => list<Service>(nsPath('/api/v1', 'services', ns), o),
 		nodes: (o?: RequestOptions) => list<Node>('/api/v1/nodes', o),
 		events: (ns?: string, o?: RequestOptions) => list<KubeEvent>(nsPath('/api/v1', 'events', ns), o),
+		ingresses: (ns?: string, o?: RequestOptions) => list<Ingress>(nsPath('/apis/networking.k8s.io/v1', 'ingresses', ns), o),
+		configMaps: (ns?: string, o?: RequestOptions) => list<ConfigMap>(nsPath('/api/v1', 'configmaps', ns), o),
+		secrets: (ns?: string, o?: RequestOptions) => list<Secret>(nsPath('/api/v1', 'secrets', ns), o),
+		pvcs: (ns?: string, o?: RequestOptions) => list<PersistentVolumeClaim>(nsPath('/api/v1', 'persistentvolumeclaims', ns), o),
+		podsOnNode: (node: string, o?: RequestOptions) => http.get<KubeList<Pod>>(`${base}/api/v1/pods`, { timeout: 15_000, ...o, query: { fieldSelector: `spec.nodeName=${node}` } }),
+		/** Any object by API path (e.g. `/api/v1/namespaces/x/pods/y`). */
+		get: <T = unknown>(path: string, o?: RequestOptions) => http.get<T>(`${base}${path}`, { timeout: 15_000, ...o }),
 		deletePod: (ns: string, name: string) => http.delete<unknown>(`${base}/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(name)}`),
 		scale: (ns: string, name: string, replicas: number) =>
 			http.patch<unknown>(
@@ -95,6 +132,61 @@ export function kube(env: number) {
 				query: { follow: 'true', tailLines: options.tailLines ?? 1000, container: options.container }
 			})
 	};
+}
+
+/** API path of an object, for the YAML view. */
+export function objectPath(kind: 'pods' | 'deployments' | 'services' | 'ingresses' | 'configmaps' | 'secrets' | 'persistentvolumeclaims' | 'nodes' | 'namespaces', meta: Pick<ObjectMeta, 'name' | 'namespace'>): string {
+	const group = kind === 'deployments' ? '/apis/apps/v1' : kind === 'ingresses' ? '/apis/networking.k8s.io/v1' : '/api/v1';
+	const ns = meta.namespace && kind !== 'nodes' && kind !== 'namespaces' ? `/namespaces/${encodeURIComponent(meta.namespace)}` : '';
+	return `${group}${ns}/${kind}/${encodeURIComponent(meta.name)}`;
+}
+
+/** Websocket URL of the pod exec bridge. `command` is one program name (no arguments). */
+export function podSocketUrl(
+	env: number,
+	ns: string,
+	pod: string,
+	container: string,
+	command = 'sh',
+	loc: Pick<Location, 'protocol' | 'host'> = location
+): string {
+	const proto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+	const q = new URLSearchParams({ endpointId: String(env), namespace: ns, podName: pod, containerName: container, command });
+	return `${proto}//${loc.host}/api/websocket/pod?${q}`;
+}
+
+/** Commands the pod bridge accepts: one program name made of alphanumerics and `/._-`. */
+export function validPodCommand(command: string): boolean {
+	return /^[A-Za-z0-9/._-]+$/.test(command);
+}
+
+/** Decodes a Secret value (base64) to text; binary content is reported as such. */
+export function decodeSecretValue(b64: string): { text: string; binary: boolean } {
+	let bytes: Uint8Array;
+	try {
+		bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+	} catch {
+		return { text: '(not valid base64)', binary: true };
+	}
+	try {
+		return { text: new TextDecoder('utf-8', { fatal: true }).decode(bytes), binary: false };
+	} catch {
+		return { text: `(${bytes.length} bytes of binary data)`, binary: true };
+	}
+}
+
+/** Removes noise from an object before showing it as YAML; masks Secret data unless `reveal`. */
+export function presentable(obj: unknown, reveal = false): unknown {
+	if (!obj || typeof obj !== 'object') return obj;
+	const copy = structuredClone(obj) as { kind?: string; metadata?: { managedFields?: unknown }; data?: Record<string, string>; stringData?: Record<string, string> };
+	if (copy.metadata) delete copy.metadata.managedFields;
+	if (copy.kind === 'Secret' && !reveal) {
+		for (const field of ['data', 'stringData'] as const) {
+			const d = copy[field];
+			if (d) for (const k of Object.keys(d)) d[k] = '••••••';
+		}
+	}
+	return copy;
 }
 
 /** Pod status as `kubectl get pods` shows it (waiting/terminated reasons first). */
@@ -122,3 +214,8 @@ export function nodeReady(node: Node): boolean {
 }
 
 export { age } from '#lib/format.ts';
+
+/** UI link to the read-only YAML view of an object. */
+export function yamlHref(kind: Parameters<typeof objectPath>[0], meta: Pick<ObjectMeta, 'name' | 'namespace'>): string {
+	return `/kubernetes/yaml?path=${encodeURIComponent(objectPath(kind, meta))}`;
+}

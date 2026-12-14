@@ -14,7 +14,7 @@
 	});
 
 	const clusterScoped = $derived(['/kubernetes/nodes', '/kubernetes/namespaces'].some((p) => page.url.pathname.startsWith(p)));
-	const detail = $derived(/^\/kubernetes\/pods\/[^/]+\/[^/]+/.test(page.url.pathname));
+	const detail = $derived(/^\/kubernetes\/(pods\/[^/]+\/[^/]+|nodes\/[^/]+|yaml)/.test(page.url.pathname));
 </script>
 
 <nav class="tabs" aria-label="Kubernetes">

@@ -8,13 +8,21 @@
 	import Users from './Users.svelte';
 	import SsoAllowList from './SsoAllowList.svelte';
 	import Access from './Access.svelte';
+	import Teams from './Teams.svelte';
+	import GroupsTags from './GroupsTags.svelte';
+	import NamespaceAccess from './NamespaceAccess.svelte';
+	import Activity from './Activity.svelte';
 
 	const TABS = [
 		{ id: 'general', label: 'General', admin: false },
 		{ id: 'keys', label: 'API keys', admin: false },
 		{ id: 'users', label: 'Users', admin: true },
+		{ id: 'teams', label: 'Teams', admin: true },
 		{ id: 'sso', label: 'Single sign-on', admin: true },
-		{ id: 'access', label: 'Access control', admin: true }
+		{ id: 'access', label: 'Access control', admin: true },
+		{ id: 'namespaces', label: 'Namespace access', admin: true },
+		{ id: 'groups', label: 'Groups & tags', admin: true },
+		{ id: 'activity', label: 'Activity log', admin: true }
 	] as const;
 	type Tab = (typeof TABS)[number]['id'];
 
@@ -82,10 +90,18 @@
 		<ApiKeys />
 	{:else if tab === 'users'}
 		<Users />
+	{:else if tab === 'teams'}
+		<Teams />
 	{:else if tab === 'sso'}
 		<SsoAllowList />
-	{:else}
+	{:else if tab === 'access'}
 		<Access />
+	{:else if tab === 'namespaces'}
+		<NamespaceAccess />
+	{:else if tab === 'groups'}
+		<GroupsTags />
+	{:else}
+		<Activity />
 	{/if}
 </div>
 

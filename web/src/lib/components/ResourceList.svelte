@@ -25,8 +25,15 @@
 	let loaded = $state(false);
 	let error = $state<ApiError | null>(null);
 	let seq = 0;
+	// Polling pauses after a 403 (no point retrying, and each failure would toast again).
+	let paused = false;
 
 	export async function reload(): Promise<void> {
+		paused = false;
+		return fetchRows();
+	}
+
+	async function fetchRows(): Promise<void> {
 		const mine = ++seq;
 		const r = await load();
 		if (mine !== seq) return;
@@ -34,11 +41,14 @@
 			const items = r.data?.items ?? [];
 			rows = transform ? transform(items) : items;
 			error = null;
-		} else error = r.error;
+		} else {
+			error = r.error;
+			paused = r.error.kind === 'forbidden';
+		}
 		loaded = true;
 	}
 
-	onMount(() => poll(() => void reload(), interval));
+	onMount(() => poll(() => void (paused || fetchRows()), interval));
 </script>
 
 <svelte:head><title>{title} · container-crane</title></svelte:head>
@@ -54,7 +64,7 @@
 {#if error}<ErrorState {error} onretry={reload} />{/if}
 
 <div class="fill">
-	{#if loaded}
+	{#if loaded && !(error && rows.length === 0)}
 		<DataTable {rows} {columns} {key} label={title} filterPlaceholder="Filter {title.toLowerCase()}…" {cell} />
 	{:else if !error}
 		<p class="muted">Loading {title.toLowerCase()}…</p>

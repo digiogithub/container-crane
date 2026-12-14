@@ -79,6 +79,15 @@ export interface Environment {
 	public_url?: string | null;
 	group_id?: number | null;
 	tag_ids: number[];
+	tls_enabled?: boolean;
+}
+
+/** PEM material for a Docker API over TLS (`tcp://` URLs). */
+export interface DockerTls {
+	ca_pem?: string | null;
+	cert_pem?: string | null;
+	key_pem?: string | null;
+	skip_verify: boolean;
 }
 
 export interface EnvironmentCreate {
@@ -86,6 +95,16 @@ export interface EnvironmentCreate {
 	kind: EnvironmentKind;
 	url: string;
 	kubeconfig?: string;
+	tls?: DockerTls;
+}
+
+/** `PUT /api/endpoints/{id}` (compatible). */
+export interface EndpointUpdate {
+	Name?: string;
+	URL?: string;
+	PublicURL?: string;
+	GroupID?: number;
+	TagIDs?: number[];
 }
 
 export interface EndpointSnapshot {
@@ -109,8 +128,91 @@ export interface Endpoint {
 	Name: string;
 	Type: number;
 	URL: string;
+	PublicURL?: string;
+	GroupId?: number;
+	TagIds?: number[];
 	/** 1 up, 2 down. */
 	Status: number;
 	Snapshots?: EndpointSnapshot[] | null;
 	Kubernetes?: { Snapshots?: EndpointSnapshot[] | null } | null;
+}
+
+// ---------------------------------------------------------------------------
+// Stacks (compatible API).
+
+/** 2 compose (standalone), 3 Kubernetes manifest. */
+export type StackType = 1 | 2 | 3;
+/** 1 active, 2 inactive, 3 deploying, 4 error. */
+export type StackStatus = 1 | 2 | 3 | 4;
+
+export interface StackEnvVar {
+	name: string;
+	value: string;
+}
+
+export interface Stack {
+	Id: number;
+	Name: string;
+	Type: StackType;
+	EndpointId: number;
+	Status: StackStatus;
+	Env: StackEnvVar[] | null;
+	Namespace?: string;
+	CreationDate: number;
+	CreatedBy: string;
+	UpdateDate: number;
+	UpdatedBy: string;
+}
+
+// ---------------------------------------------------------------------------
+// Teams, groups, tags (compatible API).
+
+export interface Team {
+	Id: number;
+	Name: string;
+}
+
+/** Role 1 leader, 2 member. */
+export interface TeamMembership {
+	Id: number;
+	UserID: number;
+	TeamID: number;
+	Role: 1 | 2;
+}
+
+export interface EndpointGroup {
+	Id: number;
+	Name: string;
+	Description: string;
+	TagIds: number[];
+}
+
+export interface Tag {
+	ID: number;
+	Name: string;
+	Endpoints: Record<string, boolean>;
+}
+
+// ---------------------------------------------------------------------------
+// Native extras.
+
+export interface ActivityEntry {
+	id: number;
+	ts: number;
+	username: string;
+	action: string;
+	target: string;
+	environment_id: number | null;
+	result: string;
+}
+
+export interface NamespaceAccess {
+	users: number[];
+	teams: number[];
+}
+
+export interface DrainReport {
+	evicted: string[];
+	skipped: string[];
+	failed: string[];
 }

@@ -99,6 +99,12 @@ pub fn yaml_validate(text: &str) -> String {
     crate::yaml::validate_json(text)
 }
 
+/// Converts JSON text to YAML. Throws on invalid JSON.
+#[wasm_bindgen(js_name = jsonToYaml)]
+pub fn json_to_yaml(json: &str) -> Result<String, JsError> {
+    crate::yaml::json_to_yaml(json).map_err(|e| JsError::new(&e))
+}
+
 /// Strips ANSI escape sequences.
 #[wasm_bindgen(js_name = stripAnsi)]
 pub fn strip_ansi(text: &str) -> String {

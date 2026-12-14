@@ -4,8 +4,8 @@
 	import Badge from '#lib/components/Badge.svelte';
 	import Modal from '#lib/components/Modal.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
-	import { environments as envApi } from '#lib/api/crane.ts';
-	import type { EndpointSnapshot, Environment, EnvironmentKind } from '#lib/api/types.ts';
+	import { environments as envApi, groups as groupApi, tags as tagApi } from '#lib/api/crane.ts';
+	import type { DockerTls, EndpointGroup, EndpointSnapshot, Environment, EnvironmentKind, Tag } from '#lib/api/types.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { envFamily, envStatus, kindLabel, latestSnapshot } from '#lib/stores/environments.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
@@ -26,9 +26,72 @@
 	let saving = $state(false);
 	let refreshing = $state<Record<number, boolean>>({});
 
+	// Docker TLS (tcp:// only).
+	let tlsOn = $state(false);
+	let tlsCa = $state('');
+	let tlsCert = $state('');
+	let tlsKey = $state('');
+	let tlsSkip = $state(false);
+
+	// Edit.
+	let groupList = $state<EndpointGroup[]>([]);
+	let tagList = $state<Tag[]>([]);
+	let editOpen = $state(false);
+	let editing = $state<Environment | null>(null);
+	let eName = $state('');
+	let eUrl = $state('');
+	let ePublic = $state('');
+	let eGroup = $state(1);
+	let eTags = $state<number[]>([]);
+	let eError = $state<string | null>(null);
+
+	const groupName = (id: number | null | undefined) => groupList.find((g) => g.Id === id)?.Name;
+	const tagName = (id: number) => tagList.find((t) => t.ID === id)?.Name ?? `#${id}`;
+
+	async function loadMeta() {
+		const [g, t] = await Promise.all([groupApi.list(), tagApi.list()]);
+		if (g.ok) groupList = g.data ?? [];
+		if (t.ok) tagList = t.data ?? [];
+	}
+
 	onMount(() => {
 		void envs.refresh();
+		if (session.isAdmin) void loadMeta();
 	});
+
+	function openEdit(env: Environment) {
+		editing = env;
+		eName = env.name;
+		eUrl = env.url;
+		ePublic = env.public_url ?? '';
+		eGroup = env.group_id ?? 1;
+		eTags = [...(env.tag_ids ?? [])];
+		eError = null;
+		editOpen = true;
+	}
+
+	async function saveEdit(e: SubmitEvent) {
+		e.preventDefault();
+		if (!editing) return;
+		eError = null;
+		const docker = envFamily(editing.kind) === 'docker';
+		const r = await envApi.update(editing.id, {
+			Name: eName.trim(),
+			...(docker && eUrl.trim() !== editing.url ? { URL: eUrl.trim() } : {}),
+			PublicURL: ePublic.trim(),
+			GroupID: eGroup,
+			TagIDs: eTags
+		});
+		if (!r.ok) return void (eError = r.error.text);
+		editOpen = false;
+		toasts.success(`Environment ${eName.trim()} saved.`);
+		await envs.refresh();
+	}
+
+	async function readFile(e: Event & { currentTarget: HTMLInputElement }, set: (text: string) => void) {
+		const f = e.currentTarget.files?.[0];
+		if (f) set(await f.text());
+	}
 
 	function setMode(m: Mode) {
 		mode = m;
@@ -42,6 +105,9 @@
 		kubeconfig = '';
 		yamlReport = null;
 		formError = null;
+		tlsOn = false;
+		tlsCa = tlsCert = tlsKey = '';
+		tlsSkip = false;
 		setMode('docker_socket');
 		createOpen = true;
 	}
@@ -95,8 +161,13 @@
 			const problem = urlProblem();
 			if (problem) return void (formError = problem);
 		}
+		let tls: DockerTls | undefined;
+		if (mode === 'docker_tcp' && tlsOn) {
+			if (!!tlsCert.trim() !== !!tlsKey.trim()) return void (formError = 'A client certificate needs its key (and the other way round).');
+			tls = { ca_pem: tlsCa.trim() || null, cert_pem: tlsCert.trim() || null, key_pem: tlsKey.trim() || null, skip_verify: tlsSkip };
+		}
 		saving = true;
-		const r = await envApi.create({ name: name.trim(), kind, url: url.trim(), ...(config ? { kubeconfig: config } : {}) });
+		const r = await envApi.create({ name: name.trim(), kind, url: url.trim(), ...(config ? { kubeconfig: config } : {}), ...(tls ? { tls } : {}) });
 		saving = false;
 		if (!r.ok) return void (formError = r.error.text);
 		createOpen = false;
@@ -180,7 +251,12 @@
 				<h2><button type="button" class="link" onclick={() => open(env)}>{env.name}</button></h2>
 				<Badge tone={status === 'up' ? 'ok' : status === 'down' ? 'danger' : 'muted'}>{status}</Badge>
 			</header>
-			<p class="muted kind">{kindLabel(env.kind)}{env.url ? ` · ${env.url}` : ''}</p>
+			<p class="muted kind">
+				{kindLabel(env.kind)}{env.url ? ` · ${env.url}` : ''}{env.tls_enabled ? ' · TLS' : ''}{groupName(env.group_id) && env.group_id !== 1 ? ` · group ${groupName(env.group_id)}` : ''}
+			</p>
+			{#if env.tag_ids?.length}
+				<p class="tags">{#each env.tag_ids as t (t)}<span class="tag">{tagName(t)}</span>{/each}</p>
+			{/if}
 			{#if snap}
 				<dl class="props">
 					{#if family === 'docker'}
@@ -203,6 +279,7 @@
 				<button class="btn" type="button" onclick={() => open(env)}>Open</button>
 				<button class="btn" type="button" onclick={() => snapshot(env)} disabled={refreshing[env.id]}>{refreshing[env.id] ? 'Refreshing…' : 'Refresh snapshot'}</button>
 				{#if session.isAdmin}
+					<button class="btn" type="button" onclick={() => openEdit(env)}>Edit</button>
 					<button class="btn" type="button" onclick={() => remove(env)}>Remove</button>
 				{/if}
 			</footer>
@@ -225,6 +302,27 @@
 				>URL <span class="hint">{mode === 'docker_socket' ? 'Path of the Docker socket on the server host.' : 'Docker API without TLS, e.g. tcp://10.0.0.5:2375.'}</span>
 				<input class="input mono" required bind:value={url} />
 			</label>
+			{#if mode === 'docker_tcp'}
+				<label class="inline"><input type="checkbox" bind:checked={tlsOn} /> Use TLS</label>
+				{#if tlsOn}
+					<label
+						>CA certificate (PEM) <span class="hint">Leave empty to trust the system roots.</span>
+						<textarea class="input" rows="3" spellcheck="false" bind:value={tlsCa}></textarea>
+						<input type="file" accept=".pem,.crt" aria-label="Load CA certificate file" onchange={(e) => readFile(e, (t) => (tlsCa = t))} />
+					</label>
+					<label
+						>Client certificate (PEM) <span class="hint">For mutual TLS (Docker's --tlsverify setup).</span>
+						<textarea class="input" rows="3" spellcheck="false" bind:value={tlsCert}></textarea>
+						<input type="file" accept=".pem,.crt" aria-label="Load client certificate file" onchange={(e) => readFile(e, (t) => (tlsCert = t))} />
+					</label>
+					<label
+						>Client key (PEM)
+						<textarea class="input" rows="3" spellcheck="false" bind:value={tlsKey}></textarea>
+						<input type="file" accept=".pem,.key" aria-label="Load client key file" onchange={(e) => readFile(e, (t) => (tlsKey = t))} />
+					</label>
+					<label class="inline"><input type="checkbox" bind:checked={tlsSkip} /> Skip server certificate verification (encrypted, not authenticated)</label>
+				{/if}
+			{/if}
 		{:else if mode === 'kubeconfig'}
 			<label
 				>Kubeconfig <span class="hint">Stored encrypted on the server. The current context is used.</span>
@@ -245,7 +343,51 @@
 	{/snippet}
 </Modal>
 
+<Modal bind:open={editOpen} title="Edit {editing?.name ?? ''}">
+	{#if editing}
+		<form id="env-edit" class="form" onsubmit={saveEdit}>
+			<label>Name <input class="input" required bind:value={eName} /></label>
+			{#if envFamily(editing.kind) === 'docker'}
+				<label>URL <input class="input mono" required bind:value={eUrl} /></label>
+			{/if}
+			<label>Public URL <span class="hint">Host used for published-port links, e.g. https://apps.example.com.</span><input class="input" bind:value={ePublic} /></label>
+			<label
+				>Group
+				<select class="input" bind:value={eGroup}>
+					{#each groupList as g (g.Id)}<option value={g.Id}>{g.Name}</option>{/each}
+				</select>
+			</label>
+			{#if tagList.length}
+				<fieldset class="modes">
+					<legend>Tags</legend>
+					{#each tagList as t (t.ID)}<label class="inline"><input type="checkbox" value={t.ID} bind:group={eTags} /> {t.Name}</label>{/each}
+				</fieldset>
+			{:else}
+				<p class="muted">No tags yet (Settings → Groups & tags).</p>
+			{/if}
+			{#if eError}<p class="form-error" role="alert">{eError}</p>{/if}
+		</form>
+	{/if}
+	{#snippet actions()}
+		<button class="btn" type="button" onclick={() => (editOpen = false)}>Cancel</button>
+		<button class="btn primary" type="submit" form="env-edit">Save</button>
+	{/snippet}
+</Modal>
+
 <style>
+	.tags {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin: 0;
+	}
+	.tag {
+		padding: 0 8px;
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		font-size: 12px;
+		background: var(--bg-muted);
+	}
 	.grid {
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));

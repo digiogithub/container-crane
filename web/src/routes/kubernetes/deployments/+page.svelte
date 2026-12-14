@@ -5,7 +5,7 @@
 	import Icon from '#lib/components/Icon.svelte';
 	import { ICONS } from '#lib/components/icons.ts';
 	import type { Column } from '#lib/components/table.ts';
-	import { age, kube, type Deployment } from '#lib/api/kube.ts';
+	import { age, kube, yamlHref, type Deployment } from '#lib/api/kube.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { kubeNs } from '#lib/stores/kube-namespace.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
@@ -52,7 +52,9 @@
 
 <ResourceList bind:this={list} title="Deployments" load={() => api.deployments(ns)} {columns} key={(d) => d.metadata.uid} interval={5000}>
 	{#snippet cell(d, column)}
-		{#if column.id === 'ready'}
+		{#if column.id === 'name'}
+			<a href={yamlHref('deployments', d.metadata)}>{d.metadata.name}</a>
+		{:else if column.id === 'ready'}
 			<Badge tone={ready(d) >= desired(d) ? (desired(d) === 0 ? 'muted' : 'ok') : 'warn'}>{ready(d)}/{desired(d)}</Badge>
 		{:else if column.id === 'actions'}
 			<button class="icon-btn" type="button" title="Scale" aria-label="Scale {d.metadata.name}" onclick={() => openScale(d)}><Icon path={ICONS.scale} size={15} /></button>

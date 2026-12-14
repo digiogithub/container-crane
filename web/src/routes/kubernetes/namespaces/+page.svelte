@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ResourceList from '#lib/components/ResourceList.svelte';
 	import type { Column } from '#lib/components/table.ts';
-	import { age, kube, type Namespace } from '#lib/api/kube.ts';
+	import { age, kube, yamlHref, type Namespace } from '#lib/api/kube.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 
 	const api = kube(envs.selectedId!);
@@ -12,4 +12,8 @@
 	];
 </script>
 
-<ResourceList title="Namespaces" load={() => api.namespaces()} {columns} key={(n) => n.metadata.uid} />
+<ResourceList title="Namespaces" load={() => api.namespaces()} {columns} key={(n) => n.metadata.uid}>
+	{#snippet cell(n, column)}
+		{#if column.id === 'name'}<a href={yamlHref('namespaces', n.metadata)}>{n.metadata.name}</a>{:else}{column.format ? column.format(n) : String(column.value(n) ?? '')}{/if}
+	{/snippet}
+</ResourceList>

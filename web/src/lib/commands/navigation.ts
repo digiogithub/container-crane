@@ -24,6 +24,10 @@ export const kubeNav: NavItem[] = [
 	{ id: 'pods', label: 'Pods', href: '/kubernetes/pods', keys: 'g p', icon: DOT },
 	{ id: 'deployments', label: 'Deployments', href: '/kubernetes/deployments', keys: 'g d', icon: DOT },
 	{ id: 'services', label: 'Services', href: '/kubernetes/services', icon: DOT },
+	{ id: 'ingresses', label: 'Ingresses', href: '/kubernetes/ingresses', icon: DOT },
+	{ id: 'configmaps', label: 'ConfigMaps', href: '/kubernetes/configmaps', icon: DOT },
+	{ id: 'secrets', label: 'Secrets', href: '/kubernetes/secrets', icon: DOT },
+	{ id: 'pvcs', label: 'Volume claims', href: '/kubernetes/pvcs', icon: DOT },
 	{ id: 'namespaces', label: 'Namespaces', href: '/kubernetes/namespaces', icon: DOT },
 	{ id: 'nodes', label: 'Nodes', href: '/kubernetes/nodes', icon: DOT },
 	{ id: 'kube-events', label: 'Events', href: '/kubernetes/events', icon: DOT }

@@ -27,7 +27,10 @@
 
 <ResourceList title="Nodes" load={() => api.nodes()} {columns} key={(n) => n.metadata.uid}>
 	{#snippet cell(n, column)}
-		{#if column.id === 'status'}
+		{#if column.id === 'name'}
+			<a href="/kubernetes/nodes/{encodeURIComponent(n.metadata.name)}">{n.metadata.name}</a>
+			{#if n.spec?.unschedulable}<Badge tone="warn">cordoned</Badge>{/if}
+		{:else if column.id === 'status'}
 			<Badge tone={nodeReady(n) ? 'ok' : 'danger'}>{nodeReady(n) ? 'Ready' : 'NotReady'}</Badge>
 		{:else}
 			{column.format ? column.format(n) : String(column.value(n) ?? '')}

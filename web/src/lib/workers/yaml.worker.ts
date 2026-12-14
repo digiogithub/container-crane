@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 // YAML validation worker (ADR 0004): runs the crane-wasm validator off the main thread.
 import * as Comlink from 'comlink';
-import init, { yamlValidate } from '#lib/wasm/pkg/crane_wasm.js';
+import init, { jsonToYaml, yamlValidate } from '#lib/wasm/pkg/crane_wasm.js';
 
 export interface YamlDiagnostic {
 	document: number;
@@ -23,6 +23,11 @@ const api = {
 	async validate(text: string): Promise<YamlReport> {
 		await ready;
 		return JSON.parse(yamlValidate(text)) as YamlReport;
+	},
+	/** YAML rendering of a JSON-serialisable value (keys sorted). */
+	async toYaml(json: string): Promise<string> {
+		await ready;
+		return jsonToYaml(json);
 	}
 };
 

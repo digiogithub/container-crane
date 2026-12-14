@@ -1,6 +1,16 @@
 // Session, users, environments and access control endpoints.
 import { http, request, type RequestOptions } from './client';
 import type {
+	ActivityEntry,
+	DrainReport,
+	EndpointGroup,
+	EndpointUpdate,
+	NamespaceAccess,
+	Stack,
+	StackEnvVar,
+	Tag,
+	Team,
+	TeamMembership,
 	ApiKey,
 	ApiKeyCreated,
 	AuthProvider,
@@ -49,7 +59,65 @@ export const sso = {
 };
 
 export const teams = {
-	create: (name: string, members: number[]) => http.post<{ id: number }>('/api/crane/teams', { name, members })
+	list: () => http.get<Team[]>('/api/teams'),
+	create: (Name: string, TeamLeaders: number[]) => http.post<Team>('/api/teams', { Name, TeamLeaders }),
+	rename: (id: number, Name: string) => http.put<Team>(`/api/teams/${id}`, { Name }),
+	remove: (id: number) => http.delete(`/api/teams/${id}`),
+	memberships: (id: number) => http.get<TeamMembership[]>(`/api/teams/${id}/memberships`),
+	addMember: (TeamID: number, UserID: number, Role: 1 | 2) => http.post<TeamMembership>('/api/team_memberships', { UserID, TeamID, Role }),
+	setRole: (membershipId: number, m: Pick<TeamMembership, 'UserID' | 'TeamID' | 'Role'>) => http.put<TeamMembership>(`/api/team_memberships/${membershipId}`, m),
+	removeMember: (membershipId: number) => http.delete(`/api/team_memberships/${membershipId}`)
+};
+
+export const groups = {
+	list: () => http.get<EndpointGroup[]>('/api/endpoint_groups'),
+	create: (Name: string, Description: string, TagIDs: number[] = []) => http.post<EndpointGroup>('/api/endpoint_groups', { Name, Description, TagIDs }),
+	update: (id: number, g: { Name?: string; Description?: string; TagIDs?: number[] }) => http.put<EndpointGroup>(`/api/endpoint_groups/${id}`, g),
+	remove: (id: number) => http.delete(`/api/endpoint_groups/${id}`)
+};
+
+export const tags = {
+	list: () => http.get<Tag[]>('/api/tags'),
+	create: (Name: string) => http.post<Tag>('/api/tags', { Name }),
+	remove: (id: number) => http.delete(`/api/tags/${id}`)
+};
+
+export const activity = {
+	list: (before?: number, limit = 100) => http.get<ActivityEntry[]>('/api/crane/activity', { query: { before, limit } })
+};
+
+export const namespaceAccess = {
+	get: (env: number, ns: string) => http.get<NamespaceAccess>(`/api/crane/environments/${env}/namespaces/${encodeURIComponent(ns)}/access`),
+	put: (env: number, ns: string, access: NamespaceAccess) =>
+		http.put<NamespaceAccess>(`/api/crane/environments/${env}/namespaces/${encodeURIComponent(ns)}/access`, access)
+};
+
+export type NodeAction = 'cordon' | 'uncordon' | 'drain';
+
+export const nodes = {
+	action: (env: number, node: string, action: NodeAction) =>
+		http.post<DrainReport>(`/api/crane/environments/${env}/nodes/${encodeURIComponent(node)}/${action}`, undefined, { timeout: action === 'drain' ? 180_000 : 30_000 })
+};
+
+export interface StackUpdate {
+	StackFileContent: string;
+	Env: StackEnvVar[];
+	Prune: boolean;
+	PullImage: boolean;
+}
+
+export const stacks = {
+	list: (options?: RequestOptions) => http.get<Stack[]>('/api/stacks', options),
+	get: (id: number, options?: RequestOptions) => http.get<Stack>(`/api/stacks/${id}`, options),
+	file: (id: number) => http.get<{ StackFileContent: string }>(`/api/stacks/${id}/file`),
+	createCompose: (env: number, Name: string, StackFileContent: string, Env: StackEnvVar[]) =>
+		http.post<Stack>('/api/stacks/create/standalone/string', { Name, StackFileContent, Env }, { query: { endpointId: env }, timeout: 60_000 }),
+	createKube: (env: number, StackName: string, Namespace: string, StackFileContent: string) =>
+		http.post<Stack>('/api/stacks/create/kubernetes/string', { StackName, Namespace, StackFileContent }, { query: { endpointId: env }, timeout: 120_000 }),
+	update: (id: number, env: number, body: StackUpdate) => http.put<Stack>(`/api/stacks/${id}`, body, { query: { endpointId: env }, timeout: 120_000 }),
+	start: (id: number, env: number) => http.post<Stack>(`/api/stacks/${id}/start`, undefined, { query: { endpointId: env }, timeout: 120_000 }),
+	stop: (id: number, env: number) => http.post<Stack>(`/api/stacks/${id}/stop`, undefined, { query: { endpointId: env }, timeout: 120_000 }),
+	remove: (id: number, env: number) => http.delete(`/api/stacks/${id}`, { query: { endpointId: env }, timeout: 120_000 })
 };
 
 export const roleBindings = {
@@ -63,5 +131,6 @@ export const environments = {
 	create: (env: EnvironmentCreate) => http.post<Environment>('/api/crane/environments', env),
 	remove: (id: number) => http.delete(`/api/crane/environments/${id}`),
 	endpoints: (options?: RequestOptions) => http.get<Endpoint[]>('/api/endpoints', options),
+	update: (id: number, update: EndpointUpdate) => http.put<Endpoint>(`/api/endpoints/${id}`, update),
 	snapshot: (id: number) => http.post<null>(`/api/endpoints/${id}/snapshot`, undefined, { timeout: 30_000 })
 };

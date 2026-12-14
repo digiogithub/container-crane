@@ -5,9 +5,11 @@
 	import Badge from '#lib/components/Badge.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import StreamLogs from '#lib/components/StreamLogs.svelte';
+	import KubeYaml from '#lib/components/KubeYaml.svelte';
+	import TerminalSession from '#lib/terminal/TerminalSession.svelte';
 	import type { ApiError } from '#lib/api/client.ts';
-	import { http } from '#lib/api/client.ts';
-	import { age, kube, podReady, podRestarts, podStatus, type Pod } from '#lib/api/kube.ts';
+	import { ApiError as ApiErr, http, type ApiResult } from '#lib/api/client.ts';
+	import { age, kube, objectPath, podReady, podRestarts, podSocketUrl, podStatus, validPodCommand, type Pod } from '#lib/api/kube.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
 	import { poll } from '#lib/stores/kube-namespace.svelte.ts';
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
@@ -17,7 +19,8 @@
 	const TABS = [
 		{ id: 'overview', label: 'Overview' },
 		{ id: 'logs', label: 'Logs' },
-		{ id: 'json', label: 'JSON' }
+		{ id: 'console', label: 'Console' },
+		{ id: 'yaml', label: 'YAML' }
 	] as const;
 	type Tab = (typeof TABS)[number]['id'];
 
@@ -29,6 +32,13 @@
 	let pod = $state<Pod | null>(null);
 	let error = $state<ApiError | null>(null);
 	let container = $state('');
+	let command = $state('sh');
+	let session = $state(0);
+
+	async function connect(): Promise<ApiResult<string>> {
+		if (!validPodCommand(command)) return { ok: false, error: new ApiErr('invalid', 'The command must be one program name (letters, digits and /._-), without arguments.') };
+		return { ok: true, data: podSocketUrl(envs.selectedId!, ns, name, container, command) };
+	}
 
 	async function load() {
 		const r = await http.get<Pod>(`${api.base}/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(name)}`);
@@ -102,20 +112,33 @@
 				</dd>
 			</dl>
 		</section>
-	{:else if tab === 'logs'}
-		{#if (pod.spec?.containers.length ?? 0) > 1}
+	{:else if tab === 'logs' || tab === 'console'}
+		{#if (pod.spec?.containers.length ?? 0) > 1 || tab === 'console'}
 			<div class="container-select">
 				<label for="pod-container" class="muted">Container</label>
 				<select id="pod-container" class="input" bind:value={container}>
 					{#each pod.spec?.containers ?? [] as c (c.name)}<option value={c.name}>{c.name}</option>{/each}
 				</select>
+				{#if tab === 'console'}
+					<label for="pod-command" class="muted">Command</label>
+					<input id="pod-command" class="input mono command" bind:value={command} />
+					<button class="btn small" type="button" onclick={() => session++}>Open</button>
+				{/if}
 			</div>
 		{/if}
-		{#key container}
-			<StreamLogs framing="raw" open={(signal) => api.podLogs(ns, name, { container: container || undefined, signal })} />
-		{/key}
+		{#if tab === 'logs'}
+			{#key container}
+				<StreamLogs framing="raw" open={(signal) => api.podLogs(ns, name, { container: container || undefined, signal })} />
+			{/key}
+		{:else if podStatus(pod) !== 'Running'}
+			<div class="card"><p>The pod is not running ({podStatus(pod)}).</p></div>
+		{:else}
+			{#key `${container}:${session}`}
+				<TerminalSession {connect} />
+			{/key}
+		{/if}
 	{:else}
-		<pre class="json">{JSON.stringify(pod, null, 2)}</pre>
+		<KubeYaml env={envs.selectedId!} path={objectPath('pods', { name, namespace: ns })} />
 	{/if}
 </div>
 
@@ -144,7 +167,7 @@
 		gap: 8px;
 		margin-bottom: 8px;
 	}
-	pre.json {
-		flex: 1;
+	.command {
+		width: 140px;
 	}
 </style>
