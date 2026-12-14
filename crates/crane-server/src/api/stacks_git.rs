@@ -23,8 +23,8 @@ use serde_json::{Value, json};
 use super::super::auth::Auth;
 use super::super::error::{ApiError, ApiResult, parse_body};
 use super::{
-    COMPOSE, EndpointQuery, KUBERNETES, busy, dir, docker_env, dto, env_vars, kube_apply, load, require,
-    spawn_operation, status, stored_manifest, valid_namespace, write_env_file,
+    COMPOSE, EndpointQuery, KUBERNETES, SWARM, busy, check_swarm, dir, docker_env, dto, env_vars, kube_apply, load,
+    require, spawn_operation, status, stored_manifest, valid_namespace, write_env_file,
 };
 use crate::git::{self as g, Credentials, Remote};
 use crate::state::AppState;
@@ -182,7 +182,7 @@ async fn create_repository(
     p: StackCreateRepository,
     kind: i64,
 ) -> ApiResult<Json<Stack>> {
-    let env = if kind == COMPOSE {
+    let env = if kind != KUBERNETES {
         docker_env(&state, endpoint_id).await?
     } else {
         let env = state.store().environment(endpoint_id).await?;
@@ -195,7 +195,8 @@ async fn create_repository(
     let name = [&p.name, &p.stackname].into_iter().find(|n| !n.is_empty()).cloned().unwrap_or_default();
     project_name(&name)
         .map_err(|_| ApiError::bad_request("Invalid stack name (lowercase letters, digits, - and _)"))?;
-    let default_path = if kind == COMPOSE { "docker-compose.yml" } else { "" };
+    let default_path = if kind != KUBERNETES { "docker-compose.yml" } else { "" };
+    let swarm = check_swarm(&state, &env, kind, p.swarmid.as_deref()).await?;
     let path = [&p.composefile, &p.manifestfile, &p.repositoryfilepath]
         .into_iter()
         .find(|f| !f.trim().is_empty())
@@ -231,7 +232,7 @@ async fn create_repository(
             entry_point: format!("{REPO_PREFIX}{path}"),
             env: vars.clone(),
             namespace,
-            swarm_id: None,
+            swarm_id: swarm,
             created_by: auth.user.username.clone(),
         })
         .await
@@ -247,7 +248,7 @@ async fn create_repository(
     let result = async {
         super::claim_stack(&state, &auth, &env, &rec).await?;
         cfg.commit = fetch(&state, rec.id, &cfg).await?;
-        if kind == COMPOSE {
+        if kind != KUBERNETES {
             check_repo_compose(&state, &auth, &env, rec.id, &cfg).await?;
         }
         state.store().set_stack_git(rec.id, Some(&cfg), webhook.as_deref()).await?;
@@ -381,7 +382,7 @@ async fn redeploy(
         };
         let mut cfg = cfg;
         cfg.commit = fetch(state, s.id, &cfg).await?;
-        if s.stack_type == COMPOSE {
+        if s.stack_type != KUBERNETES {
             check_repo_compose(state, auth, env, s.id, &cfg).await?;
         }
         state.store().set_stack_git(s.id, Some(&cfg), webhook.as_deref()).await?;
@@ -400,14 +401,9 @@ async fn redeploy(
     }
     .await;
     match result {
-        Ok((rec, force_pull)) if rec.stack_type == COMPOSE => {
-            spawn_operation(
-                state.clone(),
-                rec.clone(),
-                env.clone(),
-                Action::Up { pull: pull || force_pull },
-                status::ACTIVE,
-            );
+        Ok((rec, force_pull)) if rec.stack_type != KUBERNETES => {
+            let action = super::up_action(rec.stack_type, pull || force_pull, prune);
+            spawn_operation(state.clone(), rec.clone(), env.clone(), action, status::ACTIVE);
             Ok(rec)
         }
         Ok((rec, _)) => {
@@ -562,4 +558,15 @@ pub async fn auto_update_tick(state: &AppState) {
             tracing::warn!(stack = s.id, error = %e, "auto-update redeploy failed");
         }
     }
+}
+
+/// `POST /api/stacks/create/swarm/repository?endpointId=`.
+pub async fn create_repository_swarm(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<EndpointQuery>,
+    body: Bytes,
+) -> ApiResult<Json<Stack>> {
+    let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
+    create_repository(state, auth, id, parse_body(&body)?, SWARM).await
 }

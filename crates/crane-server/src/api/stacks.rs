@@ -23,8 +23,39 @@ use super::auth::Auth;
 use super::error::{ApiError, ApiResult, parse_body};
 use crate::state::AppState;
 
+const SWARM: i64 = 1;
 const COMPOSE: i64 = 2;
 const KUBERNETES: i64 = 3;
+
+/// The deploy action of a Docker stack: compose `up`, or Swarm `stack deploy`.
+fn up_action(stack_type: i64, pull: bool, prune: bool) -> Action {
+    if stack_type == SWARM { Action::SwarmDeploy { pull, prune } } else { Action::Up { pull } }
+}
+
+/// The ID of the Swarm the environment manages (Swarm stacks need a manager node).
+async fn swarm_id(state: &AppState, env: &Environment) -> ApiResult<String> {
+    let (client, addr) = state.engine(env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let info = super::ownership::inspect(&client, &addr, "/info").await.unwrap_or_default();
+    if info.pointer("/Swarm/ControlAvailable").and_then(serde_json::Value::as_bool) != Some(true) {
+        return Err(ApiError::bad_request("Swarm stacks need an environment that is a Swarm manager"));
+    }
+    Ok(info.pointer("/Swarm/Cluster/ID").and_then(serde_json::Value::as_str).unwrap_or_default().to_owned())
+}
+
+/// Checks a Swarm stack's target and returns the Swarm ID to store (`None` for compose).
+async fn check_swarm(state: &AppState, env: &Environment, kind: i64, given: Option<&str>) -> ApiResult<Option<String>> {
+    if kind != SWARM {
+        return Ok(None);
+    }
+    let id = swarm_id(state, env).await?;
+    if let Some(g) = given.filter(|g| !g.is_empty())
+        && !id.is_empty()
+        && g != id
+    {
+        return Err(ApiError::bad_request("SwarmID does not match the environment's Swarm"));
+    }
+    Ok(Some(id))
+}
 const ENTRY: &str = "docker-compose.yml";
 const MANIFEST: &str = "manifest.yml";
 
@@ -151,6 +182,11 @@ async fn run(state: &AppState, stack: &StackRecord, env: &Environment, action: A
         (addr, state.engine_tls(env).await.map_err(|e| e.to_string())?, None)
     };
     let creds = crane_docker::compose::Credentials { tls: tls.as_ref(), registries: &registries };
+    let action = match (stack.stack_type, action) {
+        (SWARM, Action::Up { pull }) => Action::SwarmDeploy { pull, prune: false },
+        (SWARM, Action::Stop | Action::Down) => Action::SwarmRemove,
+        (_, a) => a,
+    };
     compose(state)
         .run(&addr, &creds, &d, &project, &d.join(&stack.entry_point), Some(&d.join("stack.env")), action)
         .await
@@ -200,10 +236,17 @@ pub(crate) async fn check_compose_stack(
     super::security::check_stack(state, &acc, env.id, compose).await
 }
 
-async fn create_compose(state: AppState, auth: Auth, endpoint_id: i64, p: StackCreateString) -> ApiResult<Json<Stack>> {
+async fn create_compose(
+    state: AppState,
+    auth: Auth,
+    endpoint_id: i64,
+    p: StackCreateString,
+    kind: i64,
+) -> ApiResult<Json<Stack>> {
     let env = docker_env(&state, endpoint_id).await?;
     require(&state, &auth, &env, Permission::StackDeploy).await?;
     check_compose_stack(&state, &auth, &env, Some(&p.stackfilecontent)).await?;
+    let swarm = check_swarm(&state, &env, kind, p.swarmid.as_deref()).await?;
     let name = if p.name.is_empty() { p.stackname.clone() } else { p.name.clone() };
     project_name(&name)
         .map_err(|_| ApiError::bad_request("Invalid stack name (lowercase letters, digits, - and _)"))?;
@@ -216,12 +259,12 @@ async fn create_compose(state: AppState, auth: Auth, endpoint_id: i64, p: StackC
         .create_stack(NewStack {
             id: None,
             name: name.to_lowercase(),
-            stack_type: COMPOSE,
+            stack_type: kind,
             environment_id: env.id,
             entry_point: ENTRY.into(),
             env: vars.clone(),
             namespace: None,
-            swarm_id: None,
+            swarm_id: swarm,
             created_by: auth.user.username.clone(),
         })
         .await?;
@@ -244,7 +287,7 @@ pub async fn create_standalone_string(
     body: Bytes,
 ) -> ApiResult<Json<Stack>> {
     let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
-    create_compose(state, auth, id, parse_body(&body)?).await
+    create_compose(state, auth, id, parse_body(&body)?, COMPOSE).await
 }
 
 /// `POST /api/stacks/create/standalone/file?endpointId=`: multipart with `Name`, `Env`
@@ -253,7 +296,40 @@ pub async fn create_standalone_file(
     State(state): State<AppState>,
     auth: Auth,
     Query(q): Query<EndpointQuery>,
+    form: axum::extract::Multipart,
+) -> ApiResult<Json<Stack>> {
+    create_from_file(state, auth, q, form, COMPOSE).await
+}
+
+/// `POST /api/stacks/create/swarm/file?endpointId=`: as the standalone variant, plus
+/// an optional `SwarmID` part.
+pub async fn create_swarm_file(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<EndpointQuery>,
+    form: axum::extract::Multipart,
+) -> ApiResult<Json<Stack>> {
+    create_from_file(state, auth, q, form, SWARM).await
+}
+
+/// `POST /api/stacks/create/swarm/string?endpointId=` (`SwarmID` optional: checked
+/// against the environment's Swarm when given).
+pub async fn create_swarm_string(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<EndpointQuery>,
+    body: Bytes,
+) -> ApiResult<Json<Stack>> {
+    let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
+    create_compose(state, auth, id, parse_body(&body)?, SWARM).await
+}
+
+async fn create_from_file(
+    state: AppState,
+    auth: Auth,
+    q: EndpointQuery,
     mut form: axum::extract::Multipart,
+    kind: i64,
 ) -> ApiResult<Json<Stack>> {
     let id = q.endpoint_id.ok_or_else(|| ApiError::bad_request("endpointId is required"))?;
     let mut p = StackCreateString {
@@ -274,13 +350,14 @@ pub async fn create_standalone_file(
                     .map_err(|_| ApiError::bad_request("Env must be a JSON array of {name, value}"))?;
             }
             "file" => p.stackfilecontent = value,
+            "swarmid" => p.swarmid = Some(value.trim().to_owned()),
             _ => {}
         }
     }
     if p.stackfilecontent.trim().is_empty() {
         return Err(ApiError::bad_request("The stack file (part \"file\") is required"));
     }
-    create_compose(state, auth, id, p).await
+    create_compose(state, auth, id, p, kind).await
 }
 
 /// Legacy `POST /api/stacks?type=&method=&endpointId=` (removed upstream in 2.27, still
@@ -292,9 +369,9 @@ pub async fn create_legacy(
     body: Bytes,
 ) -> ApiResult<Json<Stack>> {
     match (q.kind, q.method.as_str()) {
-        (COMPOSE, "string") => create_compose(state, auth, q.endpoint_id, parse_body(&body)?).await,
+        (COMPOSE | SWARM, "string") => create_compose(state, auth, q.endpoint_id, parse_body(&body)?, q.kind).await,
         (KUBERNETES, "string") => create_kubernetes(state, auth, q.endpoint_id, parse_body(&body)?).await,
-        (COMPOSE | KUBERNETES, "repository") => {
+        (SWARM | COMPOSE | KUBERNETES, "repository") => {
             git::create_legacy_repository(state, auth, q.endpoint_id, q.kind, &body).await
         }
         _ => Err(ApiError::bad_request(
@@ -424,14 +501,15 @@ pub async fn update(
     }
     let rec = state.store().stack(id).await?;
     let out = dto(&state, &rec);
-    spawn_operation(state, rec, env, Action::Up { pull: p.pullimage || p.repullimageandredeploy }, status::ACTIVE);
+    let action = up_action(rec.stack_type, p.pullimage || p.repullimageandredeploy, p.prune);
+    spawn_operation(state, rec, env, action, status::ACTIVE);
     Ok(Json(out))
 }
 
 async fn start_stop(state: AppState, auth: Auth, id: i64, start: bool) -> ApiResult<Json<Stack>> {
     let (s, env) = load(&state, &auth, id, Permission::StackDeploy).await?;
-    if s.stack_type != COMPOSE {
-        return Err(ApiError::bad_request("Only compose stacks can be started or stopped"));
+    if s.stack_type == KUBERNETES {
+        return Err(ApiError::bad_request("Kubernetes stacks cannot be started or stopped"));
     }
     if !state.try_lock_stack(id) {
         return Err(busy());
@@ -458,7 +536,7 @@ pub async fn stop(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>
 /// `DELETE /api/stacks/{id}`: `compose down`, then remove files and record.
 pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let (s, env) = load(&state, &auth, id, Permission::Delete).await?;
-    if s.stack_type == COMPOSE {
+    if s.stack_type != KUBERNETES {
         check_compose_stack(&state, &auth, &env, None).await?;
     }
     if !state.try_lock_stack(id) {
@@ -488,7 +566,8 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
 #[path = "stacks_git.rs"]
 pub(crate) mod git;
 pub use git::{
-    auto_update_tick, create_repository_kubernetes, create_repository_standalone, git_redeploy, git_update, webhook,
+    auto_update_tick, create_repository_kubernetes, create_repository_standalone, create_repository_swarm,
+    git_redeploy, git_update, webhook,
 };
 
 // ---------------------------------------------------------------------------------

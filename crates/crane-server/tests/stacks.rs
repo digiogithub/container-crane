@@ -16,17 +16,23 @@ struct Srv {
 }
 
 async fn serve() -> Srv {
+    serve_with(&[]).await
+}
+
+async fn serve_with(extra: &[&str]) -> Srv {
     let dir = tempfile::tempdir().unwrap();
     let pw = dir.path().join("pw");
     std::fs::write(&pw, "admin-password-123").unwrap();
     let data = dir.path().join("data");
-    let config = Config::parse_from([
-        "container-crane",
-        "--data",
-        data.to_str().unwrap(),
-        "--admin-password-file",
-        pw.to_str().unwrap(),
-    ]);
+    let mut args = vec![
+        "container-crane".to_owned(),
+        "--data".into(),
+        data.to_str().unwrap().into(),
+        "--admin-password-file".into(),
+        pw.to_str().unwrap().into(),
+    ];
+    args.extend(extra.iter().map(|a| a.to_string()));
+    let config = Config::parse_from(args);
     let store = crane_store::Store::in_memory().await.unwrap();
     let secrets = crane_store::crypto::SecretBox::new(&[5u8; 32]).unwrap();
     let state = AppState::from_parts(config, store, secrets).await.unwrap();
@@ -254,4 +260,74 @@ async fn private_registry_pulls_and_compose_deploys() {
     let (st, _) = s.req(reqwest::Method::DELETE, &format!("/api/stacks/{id}?endpointId={env}"), None).await;
     assert_eq!(st, 204);
     let _ = s.req(reqwest::Method::DELETE, &remove, None).await;
+}
+
+/// A fake engine that is a Swarm manager (only `/info` is needed).
+async fn swarm_engine(dir: &std::path::Path, manager: bool) -> String {
+    let sock = dir.join(if manager { "swarm.sock" } else { "plain.sock" });
+    let info = json!({"Swarm": {"ControlAvailable": manager, "Cluster": {"ID": "swarm-1"}}});
+    let app = axum::Router::new().route("/info", axum::routing::get(move || async move { axum::Json(info.clone()) }));
+    let l = tokio::net::UnixListener::bind(&sock).unwrap();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    format!("unix://{}", sock.display())
+}
+
+/// Swarm stacks run `docker stack deploy/rm` with the variables in the environment; a
+/// fake `docker` binary records what it was given.
+#[tokio::test]
+#[cfg(unix)]
+async fn swarm_stacks_run_stack_deploy() {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::tempdir().unwrap();
+    let log = tools.path().join("calls.log");
+    let bin = tools.path().join("docker");
+    std::fs::write(&bin, format!("#!/bin/sh\necho \"$* GREETING=$GREETING HOST=$DOCKER_HOST\" >> {}\n", log.display()))
+        .unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let s = serve_with(&["--docker-bin", bin.to_str().unwrap()]).await;
+    let env = s.env(&swarm_engine(tools.path(), true).await).await;
+    let plain = s.env(&swarm_engine(tools.path(), false).await).await;
+    let file = "services:\n  web:\n    image: nginx:alpine\n";
+    let body = json!({"Name": "web", "SwarmID": "swarm-1", "StackFileContent": file,
+        "Env": [{"name": "GREETING", "value": "hi"}, {"name": "DOCKER_HOST", "value": "tcp://evil:2375"}]});
+
+    let (st, e) = s
+        .req(reqwest::Method::POST, &format!("/api/stacks/create/swarm/string?endpointId={plain}"), Some(body.clone()))
+        .await;
+    assert_eq!(st, 400, "not a manager: {e}");
+    let mut wrong = body.clone();
+    wrong["SwarmID"] = json!("other");
+    let (st, _) =
+        s.req(reqwest::Method::POST, &format!("/api/stacks/create/swarm/string?endpointId={env}"), Some(wrong)).await;
+    assert_eq!(st, 400, "SwarmID mismatch");
+
+    let (st, created) =
+        s.req(reqwest::Method::POST, &format!("/api/stacks/create/swarm/string?endpointId={env}"), Some(body)).await;
+    assert_eq!(st, 200, "{created}");
+    assert_eq!((created["Type"].as_i64(), created["SwarmId"].as_str()), (Some(1), Some("swarm-1")));
+    let id = created["Id"].as_i64().unwrap();
+    s.wait_status(id, 1).await;
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.contains("stack deploy --compose-file"), "{calls}");
+    assert!(calls.contains("--with-registry-auth") && calls.contains(" web GREETING=hi"), "{calls}");
+    assert!(!calls.contains("evil"), "DOCKER_* variables are not overridable: {calls}");
+
+    // Update with prune, stop (stack rm), delete.
+    let (st, _) = s
+        .req(
+            reqwest::Method::PUT,
+            &format!("/api/stacks/{id}?endpointId={env}"),
+            Some(json!({"Prune": true, "PullImage": true})),
+        )
+        .await;
+    assert_eq!(st, 200);
+    s.wait_status(id, 1).await;
+    let (st, _) = s.req(reqwest::Method::POST, &format!("/api/stacks/{id}/stop?endpointId={env}"), None).await;
+    assert_eq!(st, 200);
+    s.wait_status(id, 2).await;
+    let (st, _) = s.req(reqwest::Method::DELETE, &format!("/api/stacks/{id}?endpointId={env}"), None).await;
+    assert_eq!(st, 204);
+    let calls = std::fs::read_to_string(&log).unwrap();
+    assert!(calls.contains("--prune --resolve-image always web"), "{calls}");
+    assert_eq!(calls.matches("stack rm web").count(), 2, "{calls}");
 }

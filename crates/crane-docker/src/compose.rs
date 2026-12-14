@@ -33,6 +33,17 @@ pub enum Action {
     Stop,
     /// `down --remove-orphans`
     Down,
+    /// Swarm: `stack deploy --with-registry-auth` (`--prune` removes services no longer
+    /// in the file; `pull` re-resolves image digests).
+    SwarmDeploy { pull: bool, prune: bool },
+    /// Swarm: `stack rm`.
+    SwarmRemove,
+}
+
+impl Action {
+    fn swarm(self) -> bool {
+        matches!(self, Action::SwarmDeploy { .. } | Action::SwarmRemove)
+    }
 }
 
 /// Compose project names: lowercase alphanumerics, `-` and `_`, starting with a letter
@@ -77,6 +88,20 @@ pub struct Compose {
 impl Compose {
     /// Builds the argument list (exposed for tests).
     pub fn args(project: &str, file: &Path, env_file: Option<&Path>, action: Action) -> Vec<String> {
+        match action {
+            Action::SwarmDeploy { pull, prune } => {
+                let mut a = vec!["stack".into(), "deploy".into(), "--compose-file".into(), file.display().to_string()];
+                a.extend(["--with-registry-auth".into(), "--detach=true".into()]);
+                if prune {
+                    a.push("--prune".into());
+                }
+                a.extend(["--resolve-image".into(), if pull { "always" } else { "changed" }.into()]);
+                a.push(project.into());
+                return a;
+            }
+            Action::SwarmRemove => return vec!["stack".into(), "rm".into(), project.into()],
+            _ => {}
+        }
         let mut a = vec!["compose".into(), "-p".into(), project.into(), "-f".into(), file.display().to_string()];
         if let Some(e) = env_file {
             a.push("--env-file".into());
@@ -91,6 +116,7 @@ impl Compose {
             }
             Action::Stop => a.push("stop".into()),
             Action::Down => a.extend(["down".into(), "--remove-orphans".into()]),
+            Action::SwarmDeploy { .. } | Action::SwarmRemove => {}
         }
         a
     }
@@ -155,6 +181,15 @@ impl Compose {
             .env("HOME", workdir)
             .env("DOCKER_HOST", host)
             .env("DOCKER_CONFIG", workdir.join(".docker"));
+        // `stack deploy` has no --env-file: variables come from the process environment.
+        if action.swarm()
+            && let Some(f) = env_file
+        {
+            let text = std::fs::read_to_string(f).map_err(|e| ComposeError::Spawn("stack variables".into(), e))?;
+            for (k, v) in env_pairs(&text) {
+                cmd.env(k, v);
+            }
+        }
         if let Some(m) = tls {
             cmd.env("DOCKER_CERT_PATH", tls_dir);
             if m.skip_verify {
@@ -181,6 +216,19 @@ impl Compose {
             Err(e) => Err(ComposeError::Spawn(self.docker_bin.display().to_string(), e)),
         }
     }
+}
+
+/// `KEY=VALUE` lines of an env file, skipping variables the CLI itself relies on.
+fn env_pairs(text: &str) -> Vec<(&str, &str)> {
+    text.lines()
+        .filter_map(|l| l.split_once('='))
+        .filter(|(k, _)| {
+            !k.is_empty()
+                && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && !matches!(*k, "PATH" | "HOME")
+                && !k.starts_with("DOCKER_")
+        })
+        .collect()
 }
 
 /// Writes `ca.pem`, `cert.pem`, `key.pem` as the docker CLI expects them.
@@ -219,6 +267,18 @@ async fn read_capped<R: tokio::io::AsyncRead + Unpin>(r: &mut R) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn swarm_args_and_vars() {
+        let f = Path::new("/d/docker-compose.yml");
+        assert_eq!(
+            Compose::args("web", f, Some(Path::new("/d/stack.env")), Action::SwarmDeploy { pull: true, prune: true })
+                .join(" "),
+            "stack deploy --compose-file /d/docker-compose.yml --with-registry-auth --detach=true --prune --resolve-image always web"
+        );
+        assert_eq!(Compose::args("web", f, None, Action::SwarmRemove).join(" "), "stack rm web");
+        assert_eq!(env_pairs("A=1\nPATH=/x\nDOCKER_HOST=tcp://evil\nB=x=y\nbad line\n"), [("A", "1"), ("B", "x=y")]);
+    }
 
     #[test]
     fn project_names() {

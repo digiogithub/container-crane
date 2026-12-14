@@ -90,6 +90,9 @@ pub struct AutoUpdatePayload {
 pub struct StackCreateRepository {
     #[serde(default)]
     pub name: String,
+    /// Swarm stacks: checked against the environment's Swarm when given.
+    #[serde(default)]
+    pub swarmid: Option<String>,
     #[serde(default)]
     pub stackname: String,
     #[serde(default)]

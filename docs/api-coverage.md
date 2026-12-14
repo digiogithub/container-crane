@@ -127,6 +127,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | Method | Path | Status | Notes | Test |
 |---|---|---|---|---|
 | POST | `/api/stacks/create/standalone/string` | ✅ | async (Status 3), 409 on concurrent operation | `stacks.rs::*` |
+| POST | `/api/stacks/create/swarm/{string,file,repository}`, legacy `type=1` | ✅ | `docker stack deploy --with-registry-auth` against a Swarm manager; `SwarmID` checked when given; variables passed through the environment (`DOCKER_*`, `PATH`, `HOME` refused); update `Prune` → `--prune`; stop/delete → `stack rm` | `stacks.rs::swarm_stacks_run_stack_deploy` |
 | POST | `/api/stacks?type=2&method=string` | ✅ | legacy alias (compose only) | `stacks.rs::compose_lifecycle_against_local_docker` |
 | GET | `/api/stacks`, `/api/stacks/{id}`, `/api/stacks/{id}/file` | ✅ | filtered by environment access | `stacks.rs::*` |
 | PUT | `/api/stacks/{id}` | ✅ | file, env, `PullImage`/`RepullImageAndRedeploy` | `stacks.rs::compose_lifecycle_against_local_docker` |
