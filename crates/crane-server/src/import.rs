@@ -207,7 +207,10 @@ async fn apply(
         store.set_setting("instance_id", id).await?;
     }
     // Keep the agent key so agents that pinned the old server keep trusting us.
-    let has_agents = plan.environments.iter().any(|e| e.kind == EnvironmentKind::DockerAgent);
+    let has_agents = plan
+        .environments
+        .iter()
+        .any(|e| matches!(e.kind, EnvironmentKind::DockerAgent | EnvironmentKind::KubernetesAgent));
     let Some(dir) = dir else {
         if has_agents {
             r.warnings.push(

@@ -21,6 +21,59 @@ pub const DEFAULT_MESSAGE: &str = "Portainer-App";
 pub const HEADER_PUBLIC_KEY: &str = "X-PortainerAgent-PublicKey";
 pub const HEADER_SIGNATURE: &str = "X-PortainerAgent-Signature";
 pub const HEADER_TARGET: &str = "X-PortainerAgent-Target";
+/// Response header carrying the agent version (every response, `/ping` included).
+pub const HEADER_VERSION: &str = "Portainer-Agent";
+/// Response header carrying the platform the agent runs on (`1` Docker, `2` Kubernetes).
+pub const HEADER_PLATFORM: &str = "Portainer-Agent-Platform";
+/// Path prefix under which the agent proxies the Kubernetes API (with its own service
+/// account) when it runs on Kubernetes.
+pub const KUBERNETES_PREFIX: &str = "/kubernetes";
+
+/// Platform an agent reports in [`HEADER_PLATFORM`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentPlatform {
+    Docker,
+    Kubernetes,
+}
+
+/// What an agent's unauthenticated `GET /ping` (204) tells about it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AgentInfo {
+    pub version: Option<String>,
+    /// `None` when the header is missing or has an unknown value.
+    pub platform: Option<AgentPlatform>,
+}
+
+impl AgentInfo {
+    pub fn from_headers(h: &http::HeaderMap) -> Self {
+        let get = |k: &str| h.get(k).and_then(|v| v.to_str().ok()).map(|v| v.trim().to_owned());
+        let platform = match get(HEADER_PLATFORM).as_deref() {
+            Some("1") => Some(AgentPlatform::Docker),
+            Some("2") => Some(AgentPlatform::Kubernetes),
+            _ => None,
+        };
+        Self { version: get(HEADER_VERSION).filter(|v| !v.is_empty()), platform }
+    }
+}
+
+/// `GET /ping` over the pinned TLS connection.
+pub async fn ping(host: &str, port: u16, pin_sha256: &str) -> Result<AgentInfo, AgentError> {
+    use http_body_util::Empty;
+    let addr = crate::engine::EngineAddr::Tcp { host: host.to_owned(), port };
+    let tls = crate::engine::EngineTls::pinned(pin_sha256, host).map_err(|e| AgentError::Connect(e.to_string()))?;
+    let client = crate::engine::client::<Empty<bytes::Bytes>>(&addr, Some(tls));
+    let req = http::Request::get(format!("{}/ping", addr.base()))
+        .body(Empty::new())
+        .map_err(|e| AgentError::Connect(e.to_string()))?;
+    let res = tokio::time::timeout(std::time::Duration::from_secs(10), client.request(req))
+        .await
+        .map_err(|_| AgentError::Connect("timed out".into()))?
+        .map_err(|e| AgentError::Connect(e.to_string()))?;
+    if !res.status().is_success() {
+        return Err(AgentError::Connect(format!("ping answered {}", res.status())));
+    }
+    Ok(AgentInfo::from_headers(res.headers()))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -184,6 +237,21 @@ mod tests {
         vk.verify_prehash(&Md5::digest(b"Portainer-App"), &sig).unwrap();
         assert!(vk.verify_prehash(&Md5::digest(b"other"), &sig).is_err());
         assert!(!sig_b64.ends_with('='));
+    }
+
+    #[test]
+    fn platform_from_ping_headers() {
+        let mut h = http::HeaderMap::new();
+        assert_eq!(AgentInfo::from_headers(&h), AgentInfo::default());
+        h.insert("portainer-agent", "2.27.9".parse().unwrap());
+        h.insert("portainer-agent-platform", "2".parse().unwrap());
+        let i = AgentInfo::from_headers(&h);
+        assert_eq!(i.version.as_deref(), Some("2.27.9"));
+        assert_eq!(i.platform, Some(AgentPlatform::Kubernetes));
+        h.insert("portainer-agent-platform", "1".parse().unwrap());
+        assert_eq!(AgentInfo::from_headers(&h).platform, Some(AgentPlatform::Docker));
+        h.insert("portainer-agent-platform", "9".parse().unwrap());
+        assert_eq!(AgentInfo::from_headers(&h).platform, None);
     }
 
     #[test]

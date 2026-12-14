@@ -62,7 +62,7 @@ regenerate them instead of editing the binary files.
 
 Ignored tests that need an environment variable run with cargo directly (local
 throwaway targets only): `CRANE_TEST_KUBECONFIG` (k3s/kind: `kube_stacks`, `kube_compat`, `pod_ws`,
-`git_stacks`, `kubeconfig`, `kubectl_shell`, `helm` with `helm` on PATH), `CRANE_TEST_AGENT` (agent container: `agent`),
+`git_stacks`, `kubeconfig`, `kubectl_shell`, `helm` with `helm` on PATH), `CRANE_TEST_AGENT` (agent container: `agent`), `CRANE_TEST_KUBE_AGENT` (agent deployed on k3s: `kube_agent`),
 `CRANE_TEST_REGISTRY` + `_USER`/`_PASS` (htpasswd registry: `stacks`), `CRANE_TEST_SWARM` (docker:27-dind swarm: `stacks`). Each test's doc
 comment says how to start its target.
 

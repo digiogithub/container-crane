@@ -10,8 +10,8 @@ data compatibility to replace an existing Portainer installation in place.
 > What works today:
 > - Local users, teams, sessions and API keys; GitHub/Google SSO with an allow-list;
 >   RBAC with per-environment roles and Kubernetes namespace access.
-> - Environments: Docker socket/TCP/TLS, existing standard agents, Kubernetes
->   in-cluster/kubeconfig; Docker and Kubernetes API proxies; per-user kubeconfig.
+> - Environments: Docker socket/TCP/TLS, existing standard agents (Docker and
+>   Kubernetes), Kubernetes in-cluster/kubeconfig; Docker and Kubernetes API proxies; per-user kubeconfig.
 > - Container exec/attach and pod exec over websocket; compose and manifest stacks
 >   from the editor or from git (webhooks, auto-update); registries with pull
 >   credentials; node cordon/drain; snapshots; activity log.

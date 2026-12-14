@@ -629,12 +629,6 @@ fn build<R: Records>(records: &R, p: &mut Plan) -> Result<(), ImportError> {
                     .push(format!("environment {} ({}): type {} is not supported, skipped", e.id, e.name, e.kind));
                 continue;
             };
-            if kind == EnvironmentKind::KubernetesAgent {
-                p.warnings.push(format!(
-                    "environment {} ({}): Kubernetes agent environments are imported but stay offline until that connector lands",
-                    e.id, e.name
-                ));
-            }
             if matches!(kind, EnvironmentKind::DockerEdgeAgent | EnvironmentKind::KubernetesEdgeAgent) {
                 p.warnings.push(format!(
                     "environment {} ({}): Edge environments are imported but stay offline until Edge support lands",

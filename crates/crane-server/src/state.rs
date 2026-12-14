@@ -281,31 +281,7 @@ impl AppState {
             return Ok((c.clone(), addr));
         }
         let c = if env.kind == EnvironmentKind::DockerAgent {
-            let EngineAddr::Tcp { host, port } = &addr else { anyhow::bail!("agent URL must be tcp://host:port") };
-            let pin = match config["agent_cert_sha256"].as_str() {
-                Some(p) => p.to_owned(),
-                None => {
-                    // Imported agent environment: pin on first contact.
-                    let p = crane_docker::agent::fetch_certificate_sha256(host, *port).await?;
-                    if !config.is_object() {
-                        config = serde_json::json!({});
-                    }
-                    config["agent_cert_sha256"] = p.clone().into();
-                    self.store().set_environment_config(env.id, &config).await?;
-                    tracing::info!(environment = env.id, sha256 = %p, "pinned agent certificate");
-                    p
-                }
-            };
-            let headers = self
-                .inner
-                .agent
-                .headers(self.config().agent_secret.as_deref())?
-                .into_iter()
-                .map(|(k, v)| {
-                    Ok((axum::http::HeaderName::from_bytes(k.as_bytes())?, axum::http::HeaderValue::try_from(v)?))
-                })
-                .collect::<anyhow::Result<Vec<_>>>()?;
-            crane_docker::engine::client(&addr, Some(EngineTls::pinned(&pin, host)?)).with_headers(headers)
+            self.agent_engine(env, &addr, &mut config).await?
         } else {
             let tls = match (&addr, self.engine_tls(env).await?) {
                 (EngineAddr::Tcp { host, .. }, Some(m)) => Some(EngineTls::new(&m, host)?),
@@ -316,6 +292,59 @@ impl AppState {
         let key = format!("{}|{}", env.url, config);
         self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).insert(env.id, (key, c.clone()));
         Ok((c, addr))
+    }
+
+    /// Signed client to an agent, pinning its certificate on first contact when the
+    /// environment has no pin yet (imported environments). Updates `config` in place.
+    async fn agent_engine<B>(
+        &self,
+        env: &Environment,
+        addr: &EngineAddr,
+        config: &mut serde_json::Value,
+    ) -> anyhow::Result<EngineClient<B>>
+    where
+        B: hyper::body::Body + Send + 'static + Unpin,
+        B::Data: Send,
+        B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+    {
+        let EngineAddr::Tcp { host, port } = addr else { anyhow::bail!("agent URL must be tcp://host:port") };
+        let pin = match config["agent_cert_sha256"].as_str() {
+            Some(p) => p.to_owned(),
+            None => {
+                let p = crane_docker::agent::fetch_certificate_sha256(host, *port).await?;
+                if !config.is_object() {
+                    *config = serde_json::json!({});
+                }
+                config["agent_cert_sha256"] = p.clone().into();
+                self.store().set_environment_config(env.id, config).await?;
+                tracing::info!(environment = env.id, sha256 = %p, "pinned agent certificate");
+                p
+            }
+        };
+        let headers = self
+            .inner
+            .agent
+            .headers(self.config().agent_secret.as_deref())?
+            .into_iter()
+            .map(|(k, v)| {
+                Ok((axum::http::HeaderName::from_bytes(k.as_bytes())?, axum::http::HeaderValue::try_from(v)?))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        Ok(crane_docker::engine::client(addr, Some(EngineTls::pinned(&pin, host)?)).with_headers(headers))
+    }
+
+    /// Kubernetes client that reaches the API server through a standard agent: requests
+    /// go to `<agent>/kubernetes/...`, signed and over the pinned TLS connection; the
+    /// agent authenticates to the API server with its own service account.
+    async fn agent_kube_client(&self, env: &Environment) -> anyhow::Result<kube::Client> {
+        let addr = EngineAddr::parse(&agent_url(&env.url))?;
+        let mut config = self.store().environment_config(env.id).await?;
+        let engine: EngineClient<kube::client::Body> = self.agent_engine(env, &addr, &mut config).await?;
+        let base: axum::http::Uri = format!("{}{}", addr.base(), crane_docker::agent::KUBERNETES_PREFIX).parse()?;
+        let service = tower::ServiceBuilder::new()
+            .layer(kube::client::middleware::BaseUriLayer::new(base))
+            .service(tower::service_fn(move |req| engine.request(req)));
+        Ok(kube::Client::new(service, "default"))
     }
 
     pub fn forget_engine(&self, id: i64) {
@@ -331,7 +360,11 @@ impl AppState {
         if let Some(c) = map.get(&env.id) {
             return Ok(c.clone());
         }
-        let client = crane_kube::cluster::client(self.kube_config(env).await?)?;
+        let client = if env.kind == EnvironmentKind::KubernetesAgent {
+            self.agent_kube_client(env).await?
+        } else {
+            crane_kube::cluster::client(self.kube_config(env).await?)?
+        };
         map.insert(env.id, client.clone());
         Ok(client)
     }
@@ -345,6 +378,9 @@ impl AppState {
                 let sid = cfg["kubeconfig_secret"].as_i64().context("environment has no kubeconfig")?;
                 let yaml = String::from_utf8(self.secrets().decrypt(&self.store().secret(sid).await?)?)?;
                 crane_kube::cluster::kubeconfig_config(&yaml).await?
+            }
+            EnvironmentKind::KubernetesAgent => {
+                anyhow::bail!("Kubernetes agent environments have no direct API access (Helm needs one)")
             }
             _ => anyhow::bail!("not a Kubernetes environment reachable directly"),
         })
@@ -409,6 +445,14 @@ impl AppState {
     pub fn mono_secs(&self) -> f64 {
         self.inner.started.elapsed().as_secs_f64()
     }
+}
+
+/// Agent URL in the `tcp://host:port` form the engine client expects (accepts
+/// `https://`, `tcp://` or a bare `host:port`, as stored by imports and the compatible
+/// API).
+pub fn agent_url(url: &str) -> String {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("tcp://")).unwrap_or(url);
+    format!("tcp://{}", rest.trim_end_matches('/'))
 }
 
 /// Wall-clock seconds since the Unix epoch.
@@ -546,6 +590,13 @@ async fn bootstrap_admin(config: &Config, store: &Store) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[test]
+    fn agent_urls_are_normalised() {
+        assert_eq!(agent_url("10.0.0.1:9001"), "tcp://10.0.0.1:9001");
+        assert_eq!(agent_url("tcp://agent:9001"), "tcp://agent:9001");
+        assert_eq!(agent_url("https://agent:9001/"), "tcp://agent:9001");
+    }
 
     #[tokio::test]
     async fn open_is_idempotent_and_keeps_ids_and_keys() {

@@ -1,6 +1,6 @@
-//! Docker environments behind a standard agent: certificate pinning on creation, signed
-//! requests, and refusal when the agent's certificate changes. The agent is a local fake
-//! that checks the authentication headers.
+//! Docker and Kubernetes environments behind a standard agent: platform detection and
+//! certificate pinning on creation, signed requests, and refusal when the agent's
+//! certificate changes. The agent is a local fake that checks the authentication headers.
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
@@ -32,7 +32,8 @@ async fn call(
 }
 
 /// Fake agent on 127.0.0.1 with a fresh self-signed certificate; accepts only `key`.
-async fn fake_agent(key: String) -> u16 {
+/// `platform` is what its `/ping` reports (`1` Docker, `2` Kubernetes).
+async fn fake_agent(key: String, platform: &'static str) -> u16 {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into()]).unwrap();
     let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
@@ -44,16 +45,33 @@ async fn fake_agent(key: String) -> u16 {
     let app = axum::Router::new().fallback(move |headers: HeaderMap, uri: axum::http::Uri| {
         let key = key.clone();
         async move {
+            let platform_header = [("Portainer-Agent", "2.27.9"), ("Portainer-Agent-Platform", platform)];
+            if uri.path() == "/ping" {
+                return (StatusCode::NO_CONTENT, platform_header, axum::Json(Value::Null));
+            }
             let pk = headers.get("x-portaineragent-publickey").and_then(|v| v.to_str().ok());
             let sig = headers.get("x-portaineragent-signature").and_then(|v| v.to_str().ok());
             if pk != Some(key.as_str()) || sig.is_none_or(str::is_empty) {
-                return (StatusCode::FORBIDDEN, axum::Json(json!({"message": "Unauthorized"})));
+                return (StatusCode::FORBIDDEN, platform_header, axum::Json(json!({"message": "Unauthorized"})));
             }
-            match uri.path() {
-                "/info" => (StatusCode::OK, axum::Json(json!({"ID": "agent-engine", "Name": "behind-agent"}))),
-                "/containers/json" => (StatusCode::OK, axum::Json(json!([]))),
-                _ => (StatusCode::NOT_FOUND, axum::Json(json!({"message": "not found"}))),
-            }
+            let (status, body) = match (platform, uri.path()) {
+                ("1", "/info") => (StatusCode::OK, json!({"ID": "agent-engine", "Name": "behind-agent"})),
+                ("1", "/containers/json") => (StatusCode::OK, json!([])),
+                ("2", "/kubernetes/version") => (
+                    StatusCode::OK,
+                    json!({"major": "1", "minor": "33", "gitVersion": "v1.33.6+fake", "gitCommit": "", "gitTreeState": "",
+                           "buildDate": "", "goVersion": "", "compiler": "", "platform": "linux/amd64"}),
+                ),
+                ("2", "/kubernetes/api/v1/nodes") => {
+                    (StatusCode::OK, json!({"kind": "NodeList", "apiVersion": "v1", "metadata": {}, "items": [{"metadata": {"name": "n1"}}]}))
+                }
+                ("2", "/kubernetes/api/v1/namespaces") => (
+                    StatusCode::OK,
+                    json!({"kind": "NamespaceList", "apiVersion": "v1", "metadata": {}, "items": [{"metadata": {"name": "behind-agent"}}]}),
+                ),
+                _ => (StatusCode::NOT_FOUND, json!({"message": "not found"})),
+            };
+            (status, platform_header, axum::Json(body))
         }
     });
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -95,7 +113,7 @@ async fn agent_environment_is_pinned_and_signed() {
             .await;
     let admin = jwt["jwt"].as_str().unwrap().to_owned();
 
-    let port = fake_agent(state.agent_public_key()).await;
+    let port = fake_agent(state.agent_public_key(), "1").await;
     let (s, env) = call(
         &app,
         "POST",
@@ -147,6 +165,84 @@ async fn agent_environment_is_pinned_and_signed() {
     state.forget_engine(id);
     let (s, _) = call(&app, "GET", &format!("/api/endpoints/{id}/docker/info"), Some(&admin), None).await;
     assert!(s.is_server_error() || s.is_client_error(), "{s}");
+    assert_ne!(s, StatusCode::OK);
+}
+
+fn multipart(fields: &[(&str, &str)]) -> (String, String) {
+    let boundary = "crane-test-boundary";
+    let mut body = String::new();
+    for (k, v) in fields {
+        body.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"));
+    }
+    body.push_str(&format!("--{boundary}--\r\n"));
+    (format!("multipart/form-data; boundary={boundary}"), body)
+}
+
+#[tokio::test]
+async fn kubernetes_agent_is_detected_and_proxied() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pw = tmp.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let state = AppState::open(Config::parse_from([
+        "container-crane",
+        "--data",
+        tmp.path().join("data").to_str().unwrap(),
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+    ]))
+    .await
+    .unwrap();
+    let app = crane_server::api::router(state.clone());
+    let (_, jwt) =
+        call(&app, "POST", "/api/auth", None, Some(json!({"Username": "admin", "Password": "admin-password-123"})))
+            .await;
+    let admin = jwt["jwt"].as_str().unwrap().to_owned();
+    let port = fake_agent(state.agent_public_key(), "2").await;
+
+    // Compatible creation: type 2 is "an agent"; the ping says it runs on Kubernetes.
+    let url = format!("127.0.0.1:{port}");
+    let (ct, body) = multipart(&[("Name", "k8s-agent"), ("EndpointCreationType", "2"), ("URL", &url)]);
+    let req = Request::post("/api/endpoints")
+        .header("content-type", ct)
+        .header("Authorization", format!("Bearer {admin}"))
+        .body(Body::from(body))
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let status = res.status();
+    let endpoint: Value =
+        serde_json::from_slice(&axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(status, StatusCode::OK, "{endpoint}");
+    assert_eq!(endpoint["Type"], 6, "{endpoint}");
+    let id = endpoint["Id"].as_i64().unwrap();
+    let config = state.store().environment_config(id).await.unwrap();
+    assert_eq!(config["agent_cert_sha256"].as_str().map(str::len), Some(64));
+    assert_eq!(config["agent_version"], "2.27.9");
+
+    // The Kubernetes API goes through `<agent>/kubernetes`, signed.
+    let (s, list) =
+        call(&app, "GET", &format!("/api/endpoints/{id}/kubernetes/api/v1/namespaces"), Some(&admin), None).await;
+    assert_eq!(s, StatusCode::OK, "{list}");
+    assert_eq!(list["items"][0]["metadata"]["name"], "behind-agent");
+    let (s, snap) = call(&app, "POST", &format!("/api/endpoints/{id}/snapshot"), Some(&admin), None).await;
+    assert!(s.is_success(), "{snap}");
+    let (_, endpoint) = call(&app, "GET", &format!("/api/endpoints/{id}"), Some(&admin), None).await;
+    assert_eq!(endpoint["Status"], 1, "{endpoint}");
+
+    // The native API with kind docker_agent also follows the agent's platform.
+    let (s, env) = call(
+        &app,
+        "POST",
+        "/api/crane/environments",
+        Some(&admin),
+        Some(json!({"name": "native", "kind": "docker_agent", "url": format!("https://127.0.0.1:{port}")})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{env}");
+    assert_eq!(env["kind"], "kubernetes_agent");
+    assert_eq!(env["url"], format!("tcp://127.0.0.1:{port}"));
+
+    // Helm needs direct API access, which agents do not give.
+    let (s, _) = call(&app, "GET", &format!("/api/endpoints/{id}/kubernetes/helm"), Some(&admin), None).await;
     assert_ne!(s, StatusCode::OK);
 }
 

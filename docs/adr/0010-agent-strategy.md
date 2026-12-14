@@ -67,3 +67,22 @@ repository (zlib, `develop`, 2.45.0):
   signed, pinned client and is removed when the operation ends. Upgrades (attach,
   BuildKit sessions) are not relayed, so compose `build:` sections do not work on
   agents yet.
+- Kubernetes agents (amended 2026-12-14, verified against agent 2.27.9 on k3s): the
+  unauthenticated `GET /ping` answers 204 with `Portainer-Agent` (version) and
+  `Portainer-Agent-Platform` (`1` Docker, `2` Kubernetes); creation (native kinds
+  `docker_agent`/`kubernetes_agent` and compatible `EndpointCreationType` 2) pins the
+  certificate, pings over the pinned connection and stores the kind the agent reports
+  (and its version). The agent proxies the Kubernetes API under `/kubernetes/*` with the
+  usual signature headers and authenticates to the API server with its own service
+  account (cluster-admin in the documented manifest); without `X-PortainerAgent-SA-Token`
+  it does not impersonate anyone, so we send none and keep enforcing RBAC ourselves, as
+  for kubeconfig environments. The agent also passes the Kubernetes exec upgrade
+  (`v4.channel.k8s.io`) through `/kubernetes`, so pod exec and the kubectl shell use the
+  same kube-rs client instead of the agent's own `/websocket/pod` (pod exec verified; the
+  kubectl shell was not run, its image is not available offline). 2.27 needs no
+  per-request signature for any of this. Our `kube::Client` for these environments is
+  the signed, pinned engine client under kube's base-URI layer. Not supported: Helm (the
+  `helm` CLI would need direct API access or a relay that signs, not built), and
+  `X-PortainerAgent-Target` routing. The agent pins the first public key it sees, so an
+  agent already used by another server must be restarted (or share `AGENT_SECRET`, or
+  the imported key) before we can use it.

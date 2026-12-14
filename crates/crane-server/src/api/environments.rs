@@ -362,6 +362,7 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
         return Err(ApiError::bad_request("Name is required"));
     }
     let mut url = p.url.clone();
+    let mut kind = p.kind;
     let mut config = serde_json::Map::new();
     match p.kind {
         EnvironmentKind::Docker => {
@@ -376,10 +377,10 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
                 config.insert("tls_secret".into(), state.store().put_secret("docker_tls", &ct).await?.into());
             }
         }
-        EnvironmentKind::DockerAgent => {
-            // Agents always speak TLS; accept https:// as an alias of tcp://.
-            let raw = p.url.strip_prefix("https://").map(|r| format!("tcp://{r}")).unwrap_or_else(|| p.url.clone());
-            let addr = EngineAddr::parse(&raw).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        EnvironmentKind::DockerAgent | EnvironmentKind::KubernetesAgent => {
+            // Agents always speak TLS; accept https:// (or no scheme) as an alias of tcp://.
+            let addr = EngineAddr::parse(&crate::state::agent_url(&p.url))
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
             let EngineAddr::Tcp { host, port } = &addr else {
                 return Err(ApiError::bad_request("Agent URL must be tcp://host:9001"));
             };
@@ -387,8 +388,17 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
             let pin = crane_docker::agent::fetch_certificate_sha256(host, *port)
                 .await
                 .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            // The agent says which platform it runs on; that decides the kind (an
+            // agent without the header keeps the requested kind).
+            let info = crane_docker::agent::ping(host, *port, &pin)
+                .await
+                .map_err(|e| ApiError::bad_request(format!("The agent did not answer its ping: {e}")))?;
+            kind = agent_kind(info.platform, kind);
             url = format!("tcp://{host}:{port}");
             config.insert("agent_cert_sha256".into(), pin.into());
+            if let Some(v) = info.version {
+                config.insert("agent_version".into(), v.into());
+            }
         }
         EnvironmentKind::KubernetesLocal => url = "https://kubernetes.default.svc".into(),
         EnvironmentKind::KubernetesKubeconfig => {
@@ -404,7 +414,7 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
         .create_environment(NewEnvironment {
             id: None,
             name: p.name.trim().into(),
-            kind: p.kind,
+            kind,
             url,
             public_url: p.public_url,
             group_id: p.group_id.unwrap_or(UNASSIGNED_GROUP_ID),
@@ -418,8 +428,17 @@ pub(crate) async fn create_environment(state: &AppState, p: EnvironmentDto) -> A
     Ok(EnvironmentDto { tls_enabled, ..EnvironmentDto::from(env) })
 }
 
+/// Environment kind of an agent from the platform it reports.
+fn agent_kind(platform: Option<crane_docker::agent::AgentPlatform>, requested: EnvironmentKind) -> EnvironmentKind {
+    match platform {
+        Some(crane_docker::agent::AgentPlatform::Docker) => EnvironmentKind::DockerAgent,
+        Some(crane_docker::agent::AgentPlatform::Kubernetes) => EnvironmentKind::KubernetesAgent,
+        None => requested,
+    }
+}
+
 /// `POST /api/endpoints` (admin): compatible creation from multipart/form-data
-/// (`EndpointCreationType` 1 Docker API, 2 agent, 5 local Kubernetes).
+/// (`EndpointCreationType` 1 Docker API, 2 agent on Docker or Kubernetes, 5 local Kubernetes).
 pub async fn compat_create(
     State(state): State<AppState>,
     auth: Auth,
@@ -446,6 +465,7 @@ pub async fn compat_create(
     let (kind, url) = match creation {
         1 if raw_url.is_empty() => (EnvironmentKind::Docker, "unix:///var/run/docker.sock".to_owned()),
         1 => (EnvironmentKind::Docker, with_scheme(&raw_url)),
+        // Docker or Kubernetes: decided by the agent's ping.
         2 if !raw_url.is_empty() => (EnvironmentKind::DockerAgent, with_scheme(&raw_url)),
         5 => (EnvironmentKind::KubernetesLocal, String::new()),
         2 => return Err(ApiError::bad_request("URL is required for agent environments")),
