@@ -44,6 +44,16 @@ from the reference product should need only an image change plus, at most, a few
 - Swap guide: stop the old container, start ours with the old volume mounted at `/data`;
   first start imports (ADR 0009).
 
+### Publishing (2026-12-14)
+- Public repository `github.com/digiogithub/container-crane`. A tag `vX.Y.Z` runs
+  `.github/workflows/release.yml`: it checks that the tag, the workspace version
+  (`Cargo.toml`) and the chart `version`/`appVersion` agree; builds the image natively
+  on amd64 and arm64 runners and joins them in one manifest
+  `ghcr.io/digiogithub/container-crane:{X.Y.Z, X.Y, latest}`; lints and packages the
+  chart and pushes it as `oci://ghcr.io/digiogithub/charts/container-crane:X.Y.Z`; and
+  creates a GitHub release with the chart `.tgz` and install notes. Releases are cut
+  only when the owner asks.
+
 ## Consequences
 
 - Chart and compose are part of every milestone's definition of done when they change.

@@ -80,6 +80,35 @@ deploy/compose/    compose install for standalone Docker hosts
 docs/              analysis, architecture, roadmap; docs/adr/ holds the ADRs
 ```
 
+## Install
+
+Releases publish a multi-arch image (linux/amd64, linux/arm64) and a Helm chart to
+GHCR; see [Releases](https://github.com/digiogithub/container-crane/releases).
+
+Docker (standalone host):
+
+```sh
+docker run -d --name container-crane --restart=always \
+  --group-add "$(stat -c %g /var/run/docker.sock)" \
+  -p 9443:9443 -p 8000:8000 \
+  -v /var/run/docker.sock:/var/run/docker.sock -v crane_data:/data \
+  ghcr.io/digiogithub/container-crane:latest
+```
+
+The image runs as a non-root user; `--group-add` gives it the Docker socket's group.
+
+or `docker compose -f deploy/compose/compose.yaml up -d`. Kubernetes (k3s defaults:
+Traefik ingress, local-path storage; see `charts/container-crane/values.yaml`):
+
+```sh
+helm install crane oci://ghcr.io/digiogithub/charts/container-crane \
+  --namespace container-crane --create-namespace
+```
+
+Open `https://<host>:9443` and create the first administrator within five minutes, with
+the setup token the server prints in its log (`docker logs container-crane`), or start
+it with `--admin-password-file`.
+
 ## Requirements
 
 - Rust stable (pinned by `rust-toolchain.toml`) with the `wasm32-unknown-unknown` target

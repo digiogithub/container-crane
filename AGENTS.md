@@ -74,8 +74,9 @@ Docker-dependent tests are `#[ignore]`: run them with Sluice `verify` gate `test
 ## Conventions
 
 - Everything in the repository is in English: code, comments, docs, commits.
-- Commits: imperative subject (≤ 72 chars), body explains why. Commit locally on
-  `main`; never push, never create remotes.
+- Commits: imperative subject (≤ 72 chars), body explains why. Commit on `main`.
+  The repository is public at `github.com/digiogithub/container-crane` (remote `origin`):
+  push and tag only when José asks for it.
 - Rust: edition 2024, `thiserror` in libraries, `anyhow` only in the binary; no
   `unwrap()` outside tests; `tracing` for logs. Async only where I/O happens.
 - Portainer-compatible JSON lives in `crane-compat` only (PascalCase via serde
@@ -95,7 +96,11 @@ Docker-dependent tests are `#[ignore]`: run them with Sluice `verify` gate `test
   except where describing compatibility/migration.
 - Do not edit other repositories (e.g. `/www/MCP/Pando`): read-only reference.
 - Do not deploy to or contact real clusters or servers. Local throwaway envs only.
-- Do not push, do not create GitHub repositories, do not publish images/charts.
+- Do not push, tag or publish images/charts unless José asks. Releases: bump
+  `version` in `Cargo.toml` and `charts/container-crane/Chart.yaml` (`version` and
+  `appVersion`), commit, push, then push tag `vX.Y.Z`; `.github/workflows/release.yml`
+  checks the three agree and publishes the image (amd64 + arm64) and the OCI chart to
+  GHCR plus a GitHub release with the chart. Never create other GitHub repositories.
 - `docs/.pmngr/` is written by gintrack: edit it through gintrack (CLI or MCP), not by hand.
 - `.pando.toml` holds an encrypted token: never commit it (it is gitignored).
 - `docs/00-brief.md` is the owner's brief: do not rewrite it.

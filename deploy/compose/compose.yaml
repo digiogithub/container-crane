@@ -6,7 +6,7 @@ name: container-crane
 
 services:
   container-crane:
-    image: ${CRANE_IMAGE:-ghcr.io/digiogithub/container-crane:latest}  # placeholder until publishing is decided
+    image: ${CRANE_IMAGE:-ghcr.io/digiogithub/container-crane:latest}
     restart: unless-stopped
     # Root is needed to use the host's Docker socket on most hosts. To harden, run as
     # 1000 and add the socket's group instead:  user: "1000"  group_add: ["<docker gid>"]

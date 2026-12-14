@@ -2,7 +2,7 @@
 # local-path storage class. See docs/adr/0011-packaging-install.md.
 
 image:
-  repository: ghcr.io/digiogithub/container-crane  # placeholder until publishing is decided
+  repository: ghcr.io/digiogithub/container-crane
   tag: ""          # defaults to the chart appVersion
   pullPolicy: IfNotPresent
 
