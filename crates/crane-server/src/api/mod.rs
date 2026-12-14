@@ -137,6 +137,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/webhooks", get(webhooks::list).post(webhooks::create))
         .route("/api/webhooks/{id}", put(webhooks::update).delete(webhooks::delete).post(webhooks::execute))
         .route("/api/docker/{id}/containers/{container}/recreate", post(docker_extra::recreate))
+        .route("/api/docker/{id}/containers/{container}/gpus", get(docker_extra::gpus))
         .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
         .route("/api/endpoints/{id}/kubernetes/helm", get(helm::releases).post(helm::install))
         .route("/api/endpoints/{id}/kubernetes/helm/{release}", get(helm::release).delete(helm::uninstall))

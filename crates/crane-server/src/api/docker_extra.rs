@@ -220,6 +220,53 @@ fn with_usage(images: Vec<Value>, containers: &[Value]) -> Vec<Value> {
 /// stops, renames, creates a container with the same configuration (optionally pulling
 /// the image first), starts it and removes the old one; on failure the old container is
 /// put back.
+/// `GET /api/docker/{id}/containers/{container}/gpus`: `{"gpus": "..."}` from the
+/// container's GPU device requests: `all`, the device ids comma separated, a count, or
+/// empty when it asks for none.
+pub async fn gpus(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, cid)): Path<(i64, String)>,
+) -> ApiResult<Json<Value>> {
+    let env = state.store().environment(id).await?;
+    if !env.kind.is_docker() {
+        return Err(ApiError::bad_request("Not a Docker environment"));
+    }
+    let acc = access(&state, &auth, &env).await?;
+    if !acc.allows(Permission::ResourceRead) {
+        return Err(ApiError::forbidden("Missing permission to read containers"));
+    }
+    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if acc.ownership_restricted && !acc.admin {
+        let viewer = own::Viewer::load(&state, &auth, &env).await?;
+        own::check_item(&viewer, &client, &addr, kind::CONTAINER, &cid).await?;
+    }
+    let c = own::inspect(&client, &addr, &own::inspect_path(kind::CONTAINER, &cid))
+        .await
+        .ok_or_else(|| ApiError::not_found("No such container"))?;
+    Ok(Json(serde_json::json!({"gpus": gpu_text(&c["HostConfig"]["DeviceRequests"])})))
+}
+
+/// Summary of the GPU entries of `HostConfig.DeviceRequests`.
+fn gpu_text(requests: &Value) -> String {
+    let is_gpu = |r: &&Value| {
+        r["Capabilities"].as_array().is_some_and(|sets| {
+            sets.iter().any(|set| set.as_array().is_some_and(|caps| caps.iter().any(|c| c == "gpu")))
+        }) || r["Driver"] == "nvidia"
+    };
+    let gpus: Vec<&Value> = requests.as_array().map(|a| a.iter().filter(is_gpu).collect()).unwrap_or_default();
+    if gpus.iter().any(|r| r["Count"].as_i64() == Some(-1)) {
+        return "all".into();
+    }
+    let ids: Vec<&str> =
+        gpus.iter().flat_map(|r| r["DeviceIDs"].as_array().into_iter().flatten()).filter_map(Value::as_str).collect();
+    if !ids.is_empty() {
+        return ids.join(",");
+    }
+    let count: i64 = gpus.iter().filter_map(|r| r["Count"].as_i64()).filter(|n| *n > 0).sum();
+    if count > 0 { count.to_string() } else { String::new() }
+}
+
 pub async fn recreate(
     State(state): State<AppState>,
     auth: Auth,
@@ -352,4 +399,21 @@ pub async fn recreate(
     }
     let new = own::inspect(&client, &addr, &own::inspect_path(kind::CONTAINER, &new_id)).await.unwrap_or(Value::Null);
     Ok(Json(new))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    #[test]
+    fn gpu_requests_are_summarised() {
+        let gpu =
+            |count: i64, ids: &[&str]| json!({"Count": count, "DeviceIDs": ids, "Capabilities": [["gpu", "utility"]]});
+        assert_eq!(super::gpu_text(&json!([gpu(-1, &[])])), "all");
+        assert_eq!(super::gpu_text(&json!([gpu(0, &["GPU-1"]), gpu(0, &["GPU-2"])])), "GPU-1,GPU-2");
+        assert_eq!(super::gpu_text(&json!([gpu(2, &[])])), "2");
+        assert_eq!(super::gpu_text(&json!([{"Driver": "nvidia", "Count": 1}])), "1");
+        assert_eq!(super::gpu_text(&json!([{"Count": -1, "Capabilities": [["tpu"]]}])), "", "not a GPU");
+        assert_eq!(super::gpu_text(&json!(null)), "");
+    }
 }

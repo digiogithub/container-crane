@@ -47,7 +47,12 @@ async fn mock_engine(dir: &std::path::Path) -> String {
                     _ => return (StatusCode::NOT_FOUND, axum::Json(json!({"message": "No such container"}))),
                 };
                 let labels = if full == "b" { json!({"io.portainer.accesscontrol.users": "dev"}) } else { json!({}) };
-                (StatusCode::OK, axum::Json(json!({"Id": full, "Config": {"Labels": labels}})))
+                let host = if full == "b" {
+                    json!({"DeviceRequests": [{"Driver": "", "Count": 0, "DeviceIDs": ["0", "1"], "Capabilities": [["gpu"]]}]})
+                } else {
+                    json!({})
+                };
+                (StatusCode::OK, axum::Json(json!({"Id": full, "Config": {"Labels": labels}, "HostConfig": host})))
             }),
         )
         .route("/containers/{id}", axum::routing::delete(|| async { StatusCode::NO_CONTENT }))
@@ -1203,6 +1208,14 @@ async fn docker_dashboard_and_recreate() {
     let (s, _) =
         call(&t.router, Method::POST, &format!("/api/docker/{id}/containers/zzz/recreate"), &t.admin, None).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
+
+    // GPU requests of a container.
+    let gpus = |c: &str| format!("/api/docker/{id}/containers/{c}/gpus");
+    assert_eq!(call(&t.router, Method::GET, &gpus("b"), &t.admin, None).await.1, json!({"gpus": "0,1"}));
+    assert_eq!(call(&t.router, Method::GET, &gpus("a"), &t.admin, None).await.1, json!({"gpus": ""}));
+    assert_eq!(call(&t.router, Method::GET, &gpus("zzz"), &t.admin, None).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&t.router, Method::GET, &gpus("b"), &dev, None).await.1, json!({"gpus": "0,1"}), "dev's container");
+    assert_eq!(call(&t.router, Method::GET, &gpus("a"), &dev, None).await.0, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
