@@ -1,5 +1,7 @@
 //! Websocket bridges for interactive streams (ADR 0005).
 //!
+//! `GET /api/websocket/pod` does the same for a Kubernetes pod container.
+//!
 //! `GET /api/websocket/exec?endpointId=<env>&id=<execId>` upgrades to a websocket and
 //! bridges it to `POST /exec/{id}/start` on the engine (hijacked TCP stream), the same
 //! contract as the reference product: the client first creates the exec instance
@@ -81,10 +83,14 @@ pub async fn exec(
     let upgraded = hyper::upgrade::on(res)
         .await
         .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Exec stream not available", e.to_string()))?;
-    let stream = TokioIo::new(upgraded);
+    let (rd, wr) = tokio::io::split(TokioIo::new(upgraded));
     let exec_id = q.id.clone();
-    let st = state.clone();
-    Ok(ws.on_upgrade(move |socket| bridge(socket, stream, st, env, exec_id)))
+    Ok(ws.on_upgrade(move |socket| {
+        bridge(socket, rd, wr, move |c, r| {
+            let (state, env, exec_id) = (state.clone(), env.clone(), exec_id.clone());
+            async move { resize(&state, &env, &exec_id, c, r).await }
+        })
+    }))
 }
 
 #[derive(Debug, Deserialize)]
@@ -108,12 +114,16 @@ async fn resize(state: &AppState, env: &Environment, exec_id: &str, cols: u16, r
     }
 }
 
-async fn bridge<S>(socket: WebSocket, stream: S, state: AppState, env: Environment, exec_id: String)
+/// Pumps bytes between the websocket and a process: binary/text frames to `wr`, `rd` to
+/// binary frames; resize control frames go to `on_resize`.
+async fn bridge<R, W, F, Fut>(socket: WebSocket, mut rd: R, mut wr: W, on_resize: F)
 where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    R: tokio::io::AsyncRead + Unpin + Send,
+    W: tokio::io::AsyncWrite + Unpin + Send,
+    F: Fn(u16, u16) -> Fut + Send,
+    Fut: std::future::Future<Output = ()> + Send,
 {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (mut rd, mut wr) = tokio::io::split(stream);
 
     let to_client = async move {
         let mut buf = vec![0u8; 16 * 1024];
@@ -136,7 +146,7 @@ where
                     if let Ok(c) = serde_json::from_str::<Control>(t.as_str())
                         && c.kind == "resize"
                     {
-                        resize(&state, &env, &exec_id, c.cols, c.rows).await;
+                        on_resize(c.cols, c.rows).await;
                         continue;
                     }
                     t.as_str().as_bytes().to_vec()
@@ -145,13 +155,85 @@ where
                 Message::Close(_) => break,
                 _ => continue,
             };
-            if wr.write_all(&data).await.is_err() {
+            if wr.write_all(&data).await.is_err() || wr.flush().await.is_err() {
                 break;
             }
         }
         let _ = wr.shutdown().await;
     };
     tokio::select! { _ = to_client => {}, _ = from_client => {} }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PodQuery {
+    #[serde(rename = "endpointId")]
+    endpoint_id: i64,
+    namespace: String,
+    #[serde(rename = "podName")]
+    pod_name: String,
+    #[serde(rename = "containerName")]
+    container_name: Option<String>,
+    command: Option<String>,
+}
+
+/// `GET /api/websocket/pod?endpointId=&namespace=&podName=&containerName=&command=`.
+/// `command` is a single program (default `sh`); arguments are not accepted, as in the
+/// reference product.
+pub async fn pod(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<PodQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let env = state.store().environment(q.endpoint_id).await?;
+    if !env.kind.is_kubernetes() {
+        return Err(ApiError::bad_request("Not a Kubernetes environment"));
+    }
+    let acc = {
+        let b = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
+        effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &b)
+    };
+    if !acc.allows(Permission::Exec) {
+        return Err(ApiError::forbidden("Missing permission resource.exec"));
+    }
+    if !acc.admin && acc.ownership_restricted && q.namespace != "default" {
+        let allowed = state.store().namespaces_for(env.id, auth.user.id, &auth.principal.teams).await?;
+        if !allowed.contains(&q.namespace) {
+            return Err(ApiError::forbidden(format!("No access to namespace {}", q.namespace)));
+        }
+    }
+    let command = q.command.unwrap_or_else(|| "sh".into());
+    if command.is_empty() || !command.chars().all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c)) {
+        return Err(ApiError::bad_request("Invalid command"));
+    }
+    let client = state.kube_client(&env).await.map_err(|e| {
+        ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Kubernetes environment", e.to_string())
+    })?;
+    let mut exec = crane_kube::exec::PodExec::start(
+        client,
+        &q.namespace,
+        &q.pod_name,
+        q.container_name.as_deref().filter(|c| !c.is_empty()),
+        vec![command],
+    )
+    .await
+    .map_err(|e| match e {
+        crane_kube::exec::ExecError::Invalid(what) => ApiError::bad_request(format!("Invalid {what}")),
+        crane_kube::exec::ExecError::Kube(d) => ApiError::new(StatusCode::BAD_GATEWAY, "Exec failed", d),
+    })?;
+    let Some((stdin, stdout)) = exec.io() else {
+        exec.abort();
+        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Exec stream not available", ""));
+    };
+    let resizer = exec.resizer();
+    Ok(ws.on_upgrade(move |socket| async move {
+        bridge(socket, stdout, stdin, move |c, r| {
+            let resizer = resizer.clone();
+            async move { resizer.resize(c, r).await }
+        })
+        .await;
+        exec.abort();
+    }))
 }
 
 #[cfg(test)]

@@ -233,7 +233,18 @@ async fn real_docker_ping() {
 async fn mock_kube_api() -> String {
     let app = axum::Router::new()
         .route("/api/v1/namespaces", get(|| async { axum::Json(json!({"kind": "NamespaceList", "items": []})) }))
-        .route("/api/v1/namespaces/default/secrets", get(|| async { axum::Json(json!({"kind": "SecretList"})) }));
+        .route("/api/v1/namespaces/default/secrets", get(|| async { axum::Json(json!({"kind": "SecretList"})) }))
+        .route(
+            "/api/v1/pods",
+            get(|| async {
+                axum::Json(json!({"kind": "PodList", "items": [
+                    {"metadata": {"name": "a1", "namespace": "team-a"}},
+                    {"metadata": {"name": "b1", "namespace": "team-b"}},
+                    {"metadata": {"name": "d1", "namespace": "default"}}
+                ]}))
+            }),
+        )
+        .route("/api/v1/namespaces/team-a/pods", get(|| async { axum::Json(json!({"kind": "PodList", "items": []})) }));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap();
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
@@ -330,4 +341,81 @@ async fn snapshots_feed_compatible_status() {
     let (_, e) = call(&t.router, Method::GET, &format!("/api/endpoints/{}", down["id"]), &t.admin, None).await;
     assert_eq!(e["Status"], 2);
     assert_eq!(e["Snapshots"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn kubernetes_namespace_access_for_standard_users() {
+    let t = setup().await;
+    let kc = mock_kube_api().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "k", "kind": "kubernetes_kubeconfig", "url": "", "kubeconfig": kc})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let uid = u["Id"].as_i64().unwrap();
+    call(
+        &t.router,
+        Method::POST,
+        "/api/crane/role-bindings",
+        &t.admin,
+        Some(json!({"subject": {"kind": "user", "id": uid}, "scope": {"kind": "environment", "id": id}, "role": "standard_user"})),
+    )
+    .await;
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    let k = |p: &str| format!("/api/endpoints/{id}/kubernetes{p}");
+
+    // Before any grant: only `default`.
+    assert_eq!(
+        call(&t.router, Method::GET, &k("/api/v1/namespaces/team-a/pods"), &dev, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (s, pods) = call(&t.router, Method::GET, &k("/api/v1/pods"), &dev, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(pods["items"].as_array().unwrap().len(), 1, "{pods}");
+
+    let access = format!("/api/crane/environments/{id}/namespaces/team-a/access");
+    assert_eq!(
+        call(&t.router, Method::PUT, &access, &dev, Some(json!({"users": [uid]}))).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (s, a) = call(&t.router, Method::PUT, &access, &t.admin, Some(json!({"users": [uid], "teams": []}))).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(a["users"], json!([uid]));
+
+    assert_eq!(call(&t.router, Method::GET, &k("/api/v1/namespaces/team-a/pods"), &dev, None).await.0, StatusCode::OK);
+    let (_, pods) = call(&t.router, Method::GET, &k("/api/v1/pods"), &dev, None).await;
+    let names: Vec<&str> =
+        pods["items"].as_array().unwrap().iter().map(|p| p["metadata"]["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["a1", "d1"]);
+    // Cluster-scoped writes and other namespaces stay closed; admins are unaffected.
+    assert_eq!(
+        call(&t.router, Method::GET, &k("/api/v1/persistentvolumes"), &dev, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, pods) = call(&t.router, Method::GET, &k("/api/v1/pods"), &t.admin, None).await;
+    assert_eq!(pods["items"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        call(
+            &t.router,
+            Method::PUT,
+            &format!("/api/crane/environments/{id}/namespaces/Bad_NS/access"),
+            &t.admin,
+            Some(json!({}))
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
 }

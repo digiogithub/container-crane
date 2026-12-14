@@ -5,8 +5,13 @@ standalone, Docker Swarm and Kubernetes. It aims at feature parity with the comm
 container-management UIs, a faster and friendlier interface, and enough API and
 data compatibility to replace an existing Portainer installation in place.
 
-> Status: early development (Phase 1: analysis and architecture; Phase 2: MVP).
-> Nothing here is production-ready yet.
+> Status: early development (MVP in progress). Nothing here is production-ready yet.
+> What works today: local users, sessions and API keys, GitHub/Google SSO with an
+> allow-list, environments (Docker socket/TCP, Kubernetes in-cluster/kubeconfig), RBAC
+> with per-environment roles and Kubernetes namespace access, Docker and Kubernetes API
+> proxies, container exec over websocket, compose stacks, snapshots, activity log,
+> HTTPS with a self-signed certificate, and the web UI shell. See
+> `docs/api-coverage.md` for the compatible API.
 
 ## Highlights (planned)
 
@@ -45,17 +50,36 @@ docs/              analysis, architecture, roadmap; docs/adr/ holds the ADRs
 ## Requirements
 
 - Rust stable (pinned by `rust-toolchain.toml`) with the `wasm32-unknown-unknown` target
-- Node 22+ and pnpm (web UI) — TODO once the UI is scaffolded
+- Node 24+ and pnpm (web UI), wasm-pack (WASM workers)
 - Docker (local testing), optionally k3d/kind for Kubernetes testing
 
 ## Build and run
 
 ```sh
-cargo build --release            # builds target/release/container-crane
-./target/release/container-crane # TODO: flags and defaults (ports 9000/9443, /data)
+(cd web && pnpm install && pnpm build)   # web UI + WASM into web/build (embedded)
+cargo build --release -p crane-server    # target/release/container-crane
+echo 'a-long-admin-password' > /tmp/admin-pw
+./target/release/container-crane --data ./data --admin-password-file /tmp/admin-pw
 ```
 
-TODO: web UI build, Docker image, Helm install instructions.
+Defaults: HTTP on `:9000`, HTTPS on `:9443` (self-signed certificate under
+`<data>/certs/` unless `--tls-cert`/`--tls-key` are given), data in `--data`.
+Without `--admin-password-file`, the first administrator is created from the UI or
+`POST /api/users/admin/init` with the setup token printed in the log (valid for 5
+minutes). `container-crane --help` lists every flag; each has a `CRANE_*`
+environment variable. SSO: `--github-client-id/--github-client-secret`,
+`--google-client-id/--google-client-secret` and `--public-url`.
+
+Other installs:
+
+- Docker image: `docker build -t container-crane:dev .`
+- Compose on a Docker host: `deploy/compose/` (see its README).
+- Kubernetes (k3s by default): `helm install crane charts/container-crane`
+  (values documented in `charts/container-crane/values.yaml`).
+
+Development: `cd web && pnpm dev` serves the UI with `/api` proxied to
+`127.0.0.1:9000`. Checks run through Sluice gates (`fmt`, `clippy`, `test`,
+`chart`, `web`); see `AGENTS.md`.
 
 ## Documentation
 

@@ -234,3 +234,27 @@ async fn users_list_and_last_admin_protection() {
     let del = Request::delete("/api/users/1").header("Authorization", &bearer).body(Body::empty()).unwrap();
     assert_eq!(a.call(del).await.status, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn mutations_are_recorded_in_the_activity_log() {
+    let a = app().await;
+    let jwt = a.admin_jwt().await;
+    let bearer = format!("Bearer {jwt}");
+    let del = Request::delete("/api/users/1").header("Authorization", &bearer).body(Body::empty()).unwrap();
+    assert_eq!(a.call(del).await.status, StatusCode::CONFLICT);
+    // The log is written in the background.
+    let mut entries = serde_json::Value::Null;
+    for _ in 0..50 {
+        entries = a.get("/api/crane/activity", Some(("Authorization", &bearer))).await.body;
+        if entries.as_array().is_some_and(|e| !e.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let e = &entries[0];
+    assert_eq!(
+        (e["username"].as_str(), e["action"].as_str(), e["target"].as_str(), e["result"].as_str()),
+        (Some("admin"), Some("DELETE"), Some("/api/users/1"), Some("409")),
+        "{entries}"
+    );
+}

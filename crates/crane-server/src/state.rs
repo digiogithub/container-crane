@@ -1,6 +1,6 @@
 //! Shared application state.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,6 +33,7 @@ struct Inner {
     http: reqwest::Client,
     engines: Mutex<HashMap<i64, (String, EngineClient<axum::body::Body>)>>,
     kube_clients: tokio::sync::Mutex<HashMap<i64, kube::Client>>,
+    busy_stacks: Mutex<HashSet<i64>>,
     instance_id: String,
     started: Instant,
 }
@@ -77,6 +78,7 @@ impl AppState {
                 http,
                 engines: Mutex::new(HashMap::new()),
                 kube_clients: tokio::sync::Mutex::new(HashMap::new()),
+                busy_stacks: Mutex::new(HashSet::new()),
                 instance_id,
                 started: Instant::now(),
             }),
@@ -171,6 +173,15 @@ impl AppState {
         };
         map.insert(env.id, client.clone());
         Ok(client)
+    }
+
+    /// Marks a stack as having an operation in progress; false if it already had one.
+    pub fn try_lock_stack(&self, id: i64) -> bool {
+        self.inner.busy_stacks.lock().unwrap_or_else(|e| e.into_inner()).insert(id)
+    }
+
+    pub fn unlock_stack(&self, id: i64) {
+        self.inner.busy_stacks.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
 
     /// Outbound HTTP client (identity providers).

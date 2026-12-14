@@ -49,13 +49,14 @@ Rust toolchain lives in `~/.cargo/bin` (prepend it to PATH if `cargo` is not fou
 | Test | `cargo test --workspace` (only when Sluice is unavailable) |
 | Lint | `cargo clippy --workspace --all-targets -- -D warnings` |
 | Format | `cargo fmt --all` |
-| Run server | `cargo run -p crane-server -- --data ./data --bind 127.0.0.1:9000` (`--help` lists flags) |
+| Run server | `cargo run -p crane-server -- --data ./data --bind 127.0.0.1:9000 --bind-https 127.0.0.1:9443` (`--help` lists flags; `--https-disabled`, `--admin-password-file`) |
 | WASM | `cd web && pnpm wasm` (wasm-pack, profile `release-wasm`, output `web/src/lib/wasm/pkg`, gitignored) |
 | Web UI | `cd web && pnpm install && pnpm dev` (proxies `/api` to 127.0.0.1:9000); `pnpm build` → `web/build`, embedded by crane-server; `pnpm check`, `pnpm test` |
 | Helm | `scripts/chart-test.sh` (lint + render matrix; Sluice gate `chart`) |
 | Image | `docker build -t container-crane:dev .` |
 
-TODO entries become real as Phase 2 lands; update this table when they do.
+Docker-dependent tests are `#[ignore]`: run them with Sluice `verify` gate `test` and
+`extra_args ["--", "--include-ignored"]` (needs local Docker with compose and `alpine:latest`).
 
 ## Conventions
 

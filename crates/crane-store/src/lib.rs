@@ -1,14 +1,17 @@
 //! Persistence layer: embedded SQLite database (ADR 0002), migrations, repositories and
 //! encryption of secrets at rest.
 
+mod activity;
 mod apikeys;
 pub mod crypto;
 mod environments;
+mod namespaces;
 mod rbac;
 mod secrets;
 mod settings;
 mod snapshots;
 mod sso;
+mod stacks;
 mod users;
 
 use std::path::Path;
@@ -17,10 +20,13 @@ use std::str::FromStr;
 use sqlx::SqlitePool;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 
+pub use activity::{ActivityEntry, NewActivity};
 pub use apikeys::ApiKeyRecord;
 pub use environments::NewEnvironment;
+pub use namespaces::NamespaceAccess;
 pub use snapshots::Snapshot;
 pub use sso::SsoIdentity;
+pub use stacks::{EnvVar, NewStack, StackRecord};
 pub use users::{NewUser, UserRecord};
 
 /// Store errors.

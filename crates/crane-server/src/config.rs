@@ -32,9 +32,22 @@ pub struct Config {
     #[arg(long, env = "CRANE_BIND", default_value = "0.0.0.0:9000")]
     pub bind: SocketAddr,
 
-    /// HTTPS listen address (TODO: TLS listener, CRANE-US-0001 follow-up).
+    /// HTTPS listen address. Uses `--tls-cert`/`--tls-key`, or a self-signed
+    /// certificate generated under `<data>/certs/` on first start.
     #[arg(long, env = "CRANE_BIND_HTTPS", default_value = "0.0.0.0:9443")]
     pub bind_https: SocketAddr,
+
+    /// Disable the HTTPS listener (e.g. behind a TLS-terminating ingress).
+    #[arg(long, env = "CRANE_HTTPS_DISABLED", default_value_t = false)]
+    pub https_disabled: bool,
+
+    /// PEM certificate chain for the HTTPS listener.
+    #[arg(long, env = "CRANE_TLS_CERT", requires = "tls_key")]
+    pub tls_cert: Option<PathBuf>,
+
+    /// PEM private key for the HTTPS listener.
+    #[arg(long, env = "CRANE_TLS_KEY", requires = "tls_cert")]
+    pub tls_key: Option<PathBuf>,
 
     /// Disable the plain HTTP listener.
     #[arg(long, env = "CRANE_HTTP_DISABLED", default_value_t = false)]
@@ -98,6 +111,14 @@ pub struct Config {
     /// Seconds between environment snapshots (0 disables the job).
     #[arg(long, env = "CRANE_SNAPSHOT_INTERVAL", default_value_t = 300)]
     pub snapshot_interval: u64,
+
+    /// `docker` CLI used for compose stacks (needs the compose plugin).
+    #[arg(long, env = "CRANE_DOCKER_BIN", default_value = "docker")]
+    pub docker_bin: PathBuf,
+
+    /// Timeout of one compose operation, in seconds.
+    #[arg(long, env = "CRANE_COMPOSE_TIMEOUT", default_value_t = 900)]
+    pub compose_timeout: u64,
 
     /// Log format.
     #[arg(long, env = "CRANE_LOG_FORMAT", value_enum, default_value = "pretty")]

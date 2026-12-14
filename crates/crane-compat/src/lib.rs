@@ -7,5 +7,6 @@
 
 pub mod endpoints;
 pub mod input;
+pub mod stacks;
 pub mod system;
 pub mod users;

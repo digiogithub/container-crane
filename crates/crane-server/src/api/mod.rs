@@ -4,10 +4,12 @@
 //! - `/api/crane/*`: the native API.
 //! - `/healthz`: liveness probe.
 
-pub mod auth;
+pub mod activity;
+mod auth;
 mod environments;
 pub mod error;
 mod sso;
+mod stacks;
 mod system;
 mod users;
 mod ws;
@@ -38,7 +40,19 @@ pub fn router(state: AppState) -> Router {
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/endpoints/{id}/kubernetes/{*path}", any(environments::kubernetes_proxy))
+        .route("/api/crane/activity", get(activity::list))
+        .route(
+            "/api/crane/environments/{id}/namespaces/{ns}/access",
+            get(environments::get_namespace_access).put(environments::put_namespace_access),
+        )
+        .route("/api/stacks", get(stacks::list).post(stacks::create_legacy))
+        .route("/api/stacks/create/standalone/string", post(stacks::create_standalone_string))
+        .route("/api/stacks/{id}", get(stacks::get).put(stacks::update).delete(stacks::delete))
+        .route("/api/stacks/{id}/file", get(stacks::file))
+        .route("/api/stacks/{id}/start", post(stacks::start))
+        .route("/api/stacks/{id}/stop", post(stacks::stop))
         .route("/api/websocket/exec", get(ws::exec))
+        .route("/api/websocket/pod", get(ws::pod))
         .route("/api/crane/environments", get(environments::list).post(environments::create))
         .route("/api/crane/environments/{id}", delete(environments::delete))
         .route("/api/crane/role-bindings", get(environments::list_bindings).post(environments::put_binding))
@@ -53,6 +67,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/crane/sso/identities/{id}", delete(sso::delete_identity))
         .route("/api/crane/system/info", get(system::info))
         .fallback(system::not_found)
+        .layer(axum::middleware::from_fn_with_state(state.clone(), activity::record))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

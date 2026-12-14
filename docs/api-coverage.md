@@ -28,7 +28,9 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/users/admin/init` | ✅ | `X-Setup-Token`, setup window, password policy | `http.rs::admin_init_*`, `closed_setup_window_refuses_init` |
 | GET | `/api/users/me` | ✅ | | `http.rs::login_me_logout_revokes_token` |
 | POST | `/api/users` | ✅ | admin only; empty password = SSO-only user | `docker_proxy.rs::rbac_limits_standard_users` |
-| GET/PUT/DELETE | `/api/users`, `/api/users/{id}` | ⬜ M2 | | |
+| GET | `/api/users` | ✅ | non-admins see only themselves | `http.rs::users_list_and_last_admin_protection` |
+| DELETE | `/api/users/{id}` | ✅ | 409 for the last administrator | `http.rs::users_list_and_last_admin_protection` |
+| GET/PUT | `/api/users/{id}` | ⬜ M2 | | |
 | PUT | `/api/users/{id}/passwd` | ⬜ M2 | | |
 | GET/POST | `/api/users/{id}/tokens` | ✅ | create only for oneself, not with an API key, password re-check | `http.rs::api_key_lifecycle` |
 | DELETE | `/api/users/{id}/tokens/{keyID}` | ✅ | | `http.rs::api_key_lifecycle` |
@@ -44,9 +46,42 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT/DELETE | `/api/endpoints/{id}` | ⬜ M2 | | |
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; no resource-control filtering, no hijacked attach | `docker_proxy.rs::*` |
-| ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; namespace access lists pending | `docker_proxy.rs::kubernetes_proxy_with_kubeconfig_and_rbac` |
+| ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
 | * | `/api/endpoint_groups`, `/api/tags` | ⬜ M2 | | |
 
-## Stacks, registries, settings, templates, websockets
+## Stacks
+
+| Method | Path | Status | Notes | Test |
+|---|---|---|---|---|
+| POST | `/api/stacks/create/standalone/string` | ✅ | async (Status 3), 409 on concurrent operation | `stacks.rs::*` |
+| POST | `/api/stacks?type=2&method=string` | ✅ | legacy alias (compose only) | `stacks.rs::compose_lifecycle_against_local_docker` |
+| GET | `/api/stacks`, `/api/stacks/{id}`, `/api/stacks/{id}/file` | ✅ | filtered by environment access | `stacks.rs::*` |
+| PUT | `/api/stacks/{id}` | ✅ | file, env, `PullImage`/`RepullImageAndRedeploy` | `stacks.rs::compose_lifecycle_against_local_docker` |
+| POST | `/api/stacks/{id}/start`, `/stop` | ✅ | | `stacks.rs::compose_lifecycle_against_local_docker` |
+| DELETE | `/api/stacks/{id}` | ✅ | `compose down`, then files and record | `stacks.rs::compose_lifecycle_against_local_docker` |
+| POST | `/api/stacks/create/standalone/file`, `/repository` | ⬜ M2 | | |
+| * | swarm and kubernetes stacks, git redeploy, webhooks, migrate | ⬜ M2/M3 | | |
+
+## Native API (`/api/crane/*`, not part of the compatible surface)
+
+| Method | Path | Notes | Test |
+|---|---|---|---|
+| GET/POST/DELETE | `/api/crane/environments[/{id}]` | | `docker_proxy.rs::*` |
+| GET/PUT | `/api/crane/environments/{id}/namespaces/{ns}/access` | admin | `docker_proxy.rs::kubernetes_namespace_access_for_standard_users` |
+| GET/POST/DELETE | `/api/crane/role-bindings[/{id}]` | admin | `docker_proxy.rs::rbac_limits_standard_users` |
+| POST | `/api/crane/teams` | admin | |
+| GET/POST/DELETE | `/api/crane/sso/identities[/{id}]` | admin allow-list | `sso.rs::*` |
+| GET | `/api/crane/auth/providers` | public | `sso.rs::*` |
+| GET | `/api/crane/activity?before=&limit=` | admin | `http.rs::mutations_are_recorded_in_the_activity_log` |
+| GET | `/api/crane/system/info` | | |
+
+## Websockets
+
+| Method | Path | Status | Notes | Test |
+|---|---|---|---|---|
+| GET | `/api/websocket/exec?endpointId=&id=` | ✅ | binary frames; `{"type":"resize"}` control frame | `exec_ws.rs::exec_round_trip_over_websocket` |
+| GET | `/api/websocket/attach`, `/pod` | ⬜ M2 | | |
+
+## Registries, settings, templates
 
 All ⬜ (M2 for tier 1, M3 for tier 2); see the roadmap.

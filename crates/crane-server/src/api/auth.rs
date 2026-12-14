@@ -89,6 +89,9 @@ impl FromRequestParts<AppState> for Auth {
         } else {
             return Err(ApiError::unauthorized());
         };
+        if let Some(slot) = parts.extensions.get::<super::activity::ActorSlot>() {
+            slot.set(user.id, &user.username);
+        }
         let teams = state.store().teams_of(user.id).await?;
         let principal = Principal { user_id: user.id, role: user.role, teams };
         Ok(Auth { user, principal, method })

@@ -22,14 +22,64 @@ async fn main() -> anyhow::Result<()> {
     }
     let app = crane_server::api::router(state);
 
-    if config.http_disabled {
-        anyhow::bail!("HTTPS listener not implemented yet; --http-disabled leaves nothing to serve");
+    if config.http_disabled && config.https_disabled {
+        anyhow::bail!("--http-disabled and --https-disabled together leave nothing to serve");
     }
-    let listener =
-        tokio::net::TcpListener::bind(config.bind).await.with_context(|| format!("binding {}", config.bind))?;
-    tracing::info!(addr = %config.bind, version = env!("CARGO_PKG_VERSION"), "container-crane listening");
-    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+    let mut servers = tokio::task::JoinSet::new();
+
+    if !config.https_disabled {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let m = crane_server::tls::load_or_create(&config.data, config.tls_cert.as_deref(), config.tls_key.as_deref())
+            .context("preparing the HTTPS certificate")?;
+        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(m.cert_pem, m.key_pem)
+            .await
+            .context("loading the HTTPS certificate")?;
+        let handle = axum_server::Handle::new();
+        let mut stop = stop_tx.subscribe();
+        let h = handle.clone();
+        tokio::spawn(async move {
+            let _ = stop.recv().await;
+            h.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
+        });
+        let addr = config.bind_https;
+        let app = app.clone();
+        tracing::info!(%addr, self_signed = m.self_signed, "HTTPS listening");
+        servers.spawn(async move {
+            axum_server::bind_rustls(addr, tls)
+                .handle(handle)
+                .serve(app.into_make_service())
+                .await
+                .with_context(|| format!("HTTPS listener on {addr}"))
+        });
+    }
+    if !config.http_disabled {
+        let listener =
+            tokio::net::TcpListener::bind(config.bind).await.with_context(|| format!("binding {}", config.bind))?;
+        tracing::info!(addr = %config.bind, "HTTP listening");
+        let mut stop = stop_tx.subscribe();
+        servers.spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async move {
+                    let _ = stop.recv().await;
+                })
+                .await
+                .context("HTTP listener")
+        });
+    }
+    tracing::info!(version = env!("CARGO_PKG_VERSION"), "container-crane started");
+
+    let mut result = Ok(());
+    tokio::select! {
+        _ = shutdown_signal() => {}
+        Some(r) = servers.join_next() => {
+            result = r.context("listener task").and_then(|r| r);
+        }
+    }
+    let _ = stop_tx.send(());
+    while servers.join_next().await.is_some() {}
     let _ = shutdown_tx.send(true);
+    result?;
     tracing::info!("shut down");
     Ok(())
 }

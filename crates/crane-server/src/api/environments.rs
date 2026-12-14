@@ -4,7 +4,7 @@
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, Request, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use crane_compat::endpoints::{Endpoint, endpoint_status, endpoint_type};
 use crane_compat::users::{User as UserDto, UserCreatePayload};
@@ -312,7 +312,25 @@ pub async fn kubernetes_proxy(
     if !acc.allows(permission) {
         return Err(ApiError::forbidden(format!("Missing permission {}", permission.as_str())));
     }
-    // TODO(CRANE-US-0019): namespace access lists for non-administrators.
+    // Namespace access (ADR 0007): users whose access comes only from ownership-bound
+    // roles (standard user) are limited to granted namespaces plus `default`.
+    let mut list_filter: Option<(std::collections::BTreeSet<String>, bool)> = None;
+    if !acc.admin && acc.ownership_restricted {
+        use crane_kube::scope::{Reach, classify};
+        let mut allowed = state.store().namespaces_for(env.id, auth.user.id, &auth.principal.teams).await?;
+        allowed.insert("default".to_owned());
+        match classify(req.method(), &api_path, req.uri().query()) {
+            None | Some(Reach::Cluster) => {
+                return Err(ApiError::forbidden("Cluster-wide access is limited to environment administrators"));
+            }
+            Some(Reach::Namespace(ns)) if !allowed.contains(&ns) => {
+                return Err(ApiError::forbidden(format!("No access to namespace {ns}")));
+            }
+            Some(Reach::Namespace(_) | Reach::Discovery | Reach::ClusterInfo) => {}
+            Some(Reach::NamespaceList) => list_filter = Some((allowed, true)),
+            Some(Reach::ClusterList) => list_filter = Some((allowed, false)),
+        }
+    }
     let client = state.kube_client(&env).await.map_err(|e| {
         ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Kubernetes environment", e.to_string())
     })?;
@@ -323,6 +341,11 @@ pub async fn kubernetes_proxy(
     }
     .parse()
     .map_err(|_| ApiError::bad_request("Invalid path"))?;
+    if list_filter.is_some() {
+        // The response is rewritten: ask for plain, uncompressed JSON.
+        parts.headers.insert(header::ACCEPT, header::HeaderValue::from_static("application/json"));
+        parts.headers.remove(header::ACCEPT_ENCODING);
+    }
     let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
     let res = crane_kube::proxy::forward(&client, axum::http::Request::from_parts(parts, bytes)).await.map_err(
         |e| match e {
@@ -332,6 +355,19 @@ pub async fn kubernetes_proxy(
             }
         },
     )?;
+    if let Some((allowed, by_name)) = list_filter
+        && res.status().is_success()
+    {
+        let (mut parts, body) = res.into_parts();
+        let bytes = axum::body::to_bytes(Body::new(body), 64 * 1024 * 1024)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Kubernetes response too large", e.to_string()))?;
+        let filtered = crane_kube::scope::filter_list(&bytes, &allowed, by_name)
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "Unexpected Kubernetes response", ""))?;
+        parts.headers.remove(header::CONTENT_LENGTH);
+        parts.headers.remove(header::CONTENT_ENCODING);
+        return Ok(Response::from_parts(parts, Body::from(filtered)));
+    }
     Ok(res.map(Body::new))
 }
 
@@ -348,4 +384,46 @@ pub async fn compat_snapshot_all(State(state): State<AppState>, auth: Auth) -> A
     auth.require_admin()?;
     crate::jobs::snapshot_all(&state).await;
     Ok(StatusCode::NO_CONTENT)
+}
+
+fn valid_namespace(ns: &str) -> bool {
+    !ns.is_empty()
+        && ns.len() <= 63
+        && ns.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !ns.starts_with('-')
+        && !ns.ends_with('-')
+}
+
+async fn kube_env(state: &AppState, auth: &Auth, id: i64, ns: &str) -> ApiResult<Environment> {
+    auth.require_admin()?;
+    if !valid_namespace(ns) {
+        return Err(ApiError::bad_request("Invalid namespace name"));
+    }
+    let env = state.store().environment(id).await?;
+    if !env.kind.is_kubernetes() {
+        return Err(ApiError::bad_request("Not a Kubernetes environment"));
+    }
+    Ok(env)
+}
+
+/// `GET /api/crane/environments/{id}/namespaces/{ns}/access` (admin).
+pub async fn get_namespace_access(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, ns)): Path<(i64, String)>,
+) -> ApiResult<Json<crane_store::NamespaceAccess>> {
+    let env = kube_env(&state, &auth, id, &ns).await?;
+    Ok(Json(state.store().namespace_access(env.id, &ns).await?))
+}
+
+/// `PUT /api/crane/environments/{id}/namespaces/{ns}/access` (admin): replaces the list.
+pub async fn put_namespace_access(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path((id, ns)): Path<(i64, String)>,
+    Json(body): Json<crane_store::NamespaceAccess>,
+) -> ApiResult<Json<crane_store::NamespaceAccess>> {
+    let env = kube_env(&state, &auth, id, &ns).await?;
+    state.store().set_namespace_access(env.id, &ns, &body).await?;
+    Ok(Json(state.store().namespace_access(env.id, &ns).await?))
 }

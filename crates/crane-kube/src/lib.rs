@@ -5,5 +5,7 @@
 //! - [`permissions`]: which RBAC permission a Kubernetes API call needs.
 
 pub mod cluster;
+pub mod exec;
 pub mod permissions;
 pub mod proxy;
+pub mod scope;

@@ -21,6 +21,7 @@ crane-docker.workspace = true
 crane-kube.workspace = true
 crane-store.workspace = true
 anyhow.workspace = true
+thiserror.workspace = true
 axum.workspace = true
 http-body-util.workspace = true
 base64 = "0.23"
@@ -39,6 +40,9 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
+rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
+axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 
 [dev-dependencies]
 tower.workspace = true
