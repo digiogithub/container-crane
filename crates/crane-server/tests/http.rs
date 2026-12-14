@@ -377,6 +377,36 @@ async fn public_settings_and_system_info() {
     let r = a.get("/api/system/info", Some(("Authorization", &admin))).await;
     assert_eq!((r.body["Agents"].as_i64(), r.body["EdgeAgents"].as_i64()), (Some(0), Some(0)));
     assert!(r.body["Platform"].is_string());
+
+    // Nodes across environments: snapshot counts, one for an environment never snapshotted.
+    let auth = Some(("Authorization", admin.as_str()));
+    assert_eq!(a.get("/api/system/nodes", None).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(a.get("/api/system/nodes", auth).await.body, json!({"nodes": 0}));
+    let store = a.state.store();
+    let env = |name: &str| crane_store::NewEnvironment {
+        id: None,
+        name: name.into(),
+        kind: crane_core::model::EnvironmentKind::KubernetesLocal,
+        url: String::new(),
+        public_url: None,
+        group_id: 1,
+        tag_ids: vec![],
+    };
+    let k = store.create_environment(env("k")).await.unwrap();
+    store.create_environment(env("never")).await.unwrap();
+    let snap = crane_store::Snapshot {
+        environment_id: k.id,
+        status: 1,
+        taken_at: 1,
+        data: json!({"NodeCount": 3}),
+        error: String::new(),
+    };
+    store.put_snapshot(&snap).await.unwrap();
+    assert_eq!(a.get("/api/system/nodes", auth).await.body, json!({"nodes": 4}));
+
+    let r = a.get("/api/motd", auth).await;
+    assert_eq!((r.status, &r.body["Message"], &r.body["Hash"]), (StatusCode::OK, &json!(""), &json!([])));
+    assert_eq!(a.get("/api/motd", None).await.status, StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

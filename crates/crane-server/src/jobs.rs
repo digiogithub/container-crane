@@ -32,6 +32,8 @@ async fn docker_snapshot(state: &AppState, env: &Environment) -> anyhow::Result<
         "Time": now_unix(),
         "DockerVersion": info["ServerVersion"],
         "Swarm": info["Swarm"]["LocalNodeState"] == "active",
+        // A swarm manager reports the swarm's nodes; a standalone engine is one node.
+        "NodeCount": info["Swarm"]["Nodes"].as_u64().filter(|n| *n > 0).unwrap_or(1),
         "TotalCPU": info["NCPU"],
         "TotalMemory": info["MemTotal"],
         "ContainerCount": list.len(),

@@ -14,9 +14,12 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/system/status` | ✅ | | `http.rs::status_is_compatible` |
 | GET | `/api/system/version` | ✅ | `--compat-version` sets the reported version | `http.rs::status_is_compatible` |
 | GET | `/api/system/info` | ✅ | Platform from the runtime; agent counts from environments | `http.rs::public_settings_and_system_info` |
+| GET | `/api/system/nodes` | ✅ | `{nodes}`: sum of the last snapshots' node counts (swarm nodes, Kubernetes nodes; 1 for a standalone engine or an environment never snapshotted) | `http.rs::public_settings_and_system_info` |
+| GET | `/api/motd` | ✅ | always empty (`Message: ""`): the reference fetches it from its vendor, this server contacts no one | `http.rs::public_settings_and_system_info` |
+| POST | `/api/system/upgrade` | ⛔ | upgrades the reference to its commercial edition; nothing to upgrade to | |
 | POST | `/api/auth` | ✅ | `{"jwt"}` + httpOnly cookie; case-insensitive body; rate limited; with `AuthenticationMethod` 2 every account except administrators that have a local password signs in against LDAP (search with the reader, bind as the user; empty passwords refused; 503 when the directory is unreachable) | `http.rs::login_*`, `ldap.rs::local_admin_still_signs_in_when_the_directory_is_down`, `ldap.rs::real_directory` (ignored, `CRANE_TEST_LDAP`) |
 | POST | `/api/auth/logout` | ✅ | revokes all sessions of the user (token version) | `http.rs::login_me_logout_revokes_token` |
-| POST | `/api/auth/oauth/validate` | ⬜ M2 | our SSO uses `/api/auth/oauth/{provider}/login|callback` | |
+| POST | `/api/auth/oauth/validate` | ⛔ | by design: it trades a bare code for a session with one implicit provider, without state or PKCE; our SSO (several providers, state + PKCE checked) runs through `/api/auth/oauth/{provider}/login|callback` | |
 | POST | `/api/resource_controls` | 🟡 | administrators; types 1-7 (container, service, volume, network, secret, stack `{env}_{name}`, config); 409 when one exists | `docker_proxy.rs::standard_users_only_reach_their_own_resources`, `git_stacks.rs` |
 | PUT/DELETE | `/api/resource_controls/{id}` | 🟡 | PUT by administrators or a listed owner (owners cannot restrict to administrators or drop themselves); DELETE administrators | `docker_proxy.rs::standard_users_only_reach_their_own_resources` |
 | POST | `/api/backup` | 🟡 | administrators; `{"password"}` → tar.gz (sealed when a password is given); own format (ADR 0013) | `backup.rs::backup_restores_on_a_fresh_instance_with_another_key` |

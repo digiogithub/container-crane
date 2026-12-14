@@ -59,6 +59,8 @@ fn api_router(state: AppState) -> Router {
         .route("/api/system/status", get(system::status))
         .route("/api/system/version", get(system::version))
         .route("/api/system/info", get(system::compat_info))
+        .route("/api/system/nodes", get(system::nodes))
+        .route("/api/motd", get(system::motd))
         .route("/api/kubernetes/config", get(kubeconfig::kubeconfig))
         .route("/api/registries", get(registries::list).post(registries::create))
         .route("/api/registries/ping", post(registries::ping))

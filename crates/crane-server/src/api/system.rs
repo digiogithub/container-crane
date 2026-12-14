@@ -56,6 +56,26 @@ pub async fn compat_info(State(state): State<AppState>, _auth: Auth) -> ApiResul
     }))
 }
 
+/// `GET /api/system/nodes` (authenticated): nodes across every environment, from their
+/// last snapshots (an environment never snapshotted counts as one node).
+pub async fn nodes(State(state): State<AppState>, _auth: Auth) -> ApiResult<Json<serde_json::Value>> {
+    let envs = state.store().environments().await?;
+    let snaps = state.store().snapshots().await?;
+    let nodes: u64 = envs
+        .iter()
+        .map(|e| {
+            snaps.iter().find(|s| s.environment_id == e.id).and_then(|s| s.data["NodeCount"].as_u64()).unwrap_or(1)
+        })
+        .sum();
+    Ok(Json(serde_json::json!({"nodes": nodes})))
+}
+
+/// `GET /api/motd` (authenticated). The reference fetches its message of the day from
+/// its vendor; this server contacts no one, so the message is always empty.
+pub async fn motd(_auth: Auth) -> Json<serde_json::Value> {
+    Json(serde_json::json!({"Title": "", "Message": "", "ContentLayout": {}, "Style": "", "Hash": []}))
+}
+
 /// `GET /api/settings/public` (public). Our SSO buttons come from
 /// `/api/crane/auth/providers`; this reports internal authentication.
 /// `GET /api/settings` (administrators).
