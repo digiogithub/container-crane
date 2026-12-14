@@ -108,6 +108,21 @@ pub struct Config {
     #[arg(long, hide = true)]
     pub oauth_test_base: Option<String>,
 
+    /// Import a reference-product data directory (holding `portainer.db` or
+    /// `portainer.edb`, `compose/`, `tls/`) on first start. Refused when our database
+    /// already has users that did not come from this import; skipped once imported.
+    #[arg(long, env = "CRANE_IMPORT_PORTAINER")]
+    pub import_portainer: Option<PathBuf>,
+
+    /// Key file of an encrypted source database (`/run/secrets/portainer` upstream).
+    #[arg(long, env = "CRANE_IMPORT_KEY_FILE")]
+    pub import_key_file: Option<PathBuf>,
+
+    /// Shared secret configured on the agents (`AGENT_SECRET`); without it agents pin
+    /// the first server key they see.
+    #[arg(long, env = "AGENT_SECRET", hide_env_values = true)]
+    pub agent_secret: Option<String>,
+
     /// Seconds between environment snapshots (0 disables the job).
     #[arg(long, env = "CRANE_SNAPSHOT_INTERVAL", default_value_t = 300)]
     pub snapshot_interval: u64,

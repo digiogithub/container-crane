@@ -8,6 +8,7 @@
 //! like with the reference product, so this crate stays small; typed calls (bollard)
 //! are added where the server itself needs them (ADR 0001).
 
+pub mod agent;
 pub mod compose;
 pub mod engine;
 pub mod permissions;

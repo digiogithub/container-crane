@@ -6,6 +6,7 @@ mod apikeys;
 pub mod crypto;
 mod environments;
 mod groups;
+mod import;
 mod namespaces;
 mod rbac;
 mod secrets;

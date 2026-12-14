@@ -69,6 +69,11 @@ pub enum EnvironmentKind {
 }
 
 impl EnvironmentKind {
+    /// Environments that expose the Docker Engine API (directly or through an agent).
+    pub fn is_docker(self) -> bool {
+        matches!(self, Self::Docker | Self::DockerAgent)
+    }
+
     pub fn is_kubernetes(self) -> bool {
         matches!(
             self,

@@ -107,7 +107,73 @@ fn tls_err(e: impl std::fmt::Display) -> EngineError {
     EngineError::Tls(e.to_string())
 }
 
+/// Accepts exactly one certificate, by SHA-256 of its DER (agents' self-signed certs).
+#[derive(Debug)]
+struct Pinned {
+    sha256: [u8; 32],
+    provider: Arc<rustls::crypto::CryptoProvider>,
+}
+
+impl rustls::client::danger::ServerCertVerifier for Pinned {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls_pki_types::CertificateDer<'_>,
+        _intermediates: &[rustls_pki_types::CertificateDer<'_>],
+        _server_name: &rustls_pki_types::ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: rustls_pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::Digest;
+        if sha2::Sha256::digest(end_entity.as_ref()).as_slice() == self.sha256 {
+            Ok(rustls::client::danger::ServerCertVerified::assertion())
+        } else {
+            Err(rustls::Error::General("certificate does not match the pinned fingerprint".into()))
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls_pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.provider.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
 impl EngineTls {
+    /// TLS that trusts only the certificate with this hex SHA-256 fingerprint.
+    pub fn pinned(sha256_hex: &str, host: &str) -> Result<Self, EngineError> {
+        let bytes: Vec<u8> = (0..sha256_hex.len())
+            .step_by(2)
+            .map(|i| sha256_hex.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok()))
+            .collect::<Option<_>>()
+            .ok_or_else(|| EngineError::Tls("invalid fingerprint".into()))?;
+        let sha256: [u8; 32] = bytes.try_into().map_err(|_| EngineError::Tls("invalid fingerprint".into()))?;
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(tls_err)?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(Pinned { sha256, provider }))
+            .with_no_client_auth();
+        let server_name = rustls_pki_types::ServerName::try_from(host.to_owned()).map_err(tls_err)?;
+        Ok(Self { config: Arc::new(config), server_name })
+    }
+
     pub fn new(m: &TlsMaterial, host: &str) -> Result<Self, EngineError> {
         use rustls_pki_types::pem::PemObject;
         use rustls_pki_types::{CertificateDer, PrivateKeyDer};
@@ -275,8 +341,45 @@ impl tower_service::Service<Uri> for EngineConnector {
     }
 }
 
-/// HTTP client bound to one engine.
-pub type EngineClient<B> = Client<EngineConnector, B>;
+/// HTTP client bound to one engine; adds fixed headers (agent authentication) to every
+/// request.
+pub struct EngineClient<B> {
+    inner: Client<EngineConnector, B>,
+    headers: Arc<Vec<(http::HeaderName, http::HeaderValue)>>,
+}
+
+impl<B> Clone for EngineClient<B> {
+    fn clone(&self) -> Self {
+        Self { inner: self.inner.clone(), headers: self.headers.clone() }
+    }
+}
+
+impl<B> std::fmt::Debug for EngineClient<B> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EngineClient").field("extra_headers", &self.headers.len()).finish_non_exhaustive()
+    }
+}
+
+impl<B> EngineClient<B>
+where
+    B: hyper::body::Body + Send + 'static + Unpin,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
+    /// Sends a request (any header with the same name as a fixed one is replaced).
+    pub fn request(&self, mut req: http::Request<B>) -> hyper_util::client::legacy::ResponseFuture {
+        for (k, v) in self.headers.iter() {
+            req.headers_mut().insert(k.clone(), v.clone());
+        }
+        self.inner.request(req)
+    }
+
+    /// Same client with fixed headers added to every request.
+    pub fn with_headers(mut self, headers: Vec<(http::HeaderName, http::HeaderValue)>) -> Self {
+        self.headers = Arc::new(headers);
+        self
+    }
+}
 
 /// Builds a pooled client for an engine (`tls` only applies to TCP engines).
 pub fn client<B>(addr: &EngineAddr, tls: Option<EngineTls>) -> EngineClient<B>
@@ -285,7 +388,10 @@ where
     B::Data: Send,
     B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
-    Client::builder(TokioExecutor::new()).build(EngineConnector { addr: addr.clone(), tls })
+    EngineClient {
+        inner: Client::builder(TokioExecutor::new()).build(EngineConnector { addr: addr.clone(), tls }),
+        headers: Arc::new(Vec::new()),
+    }
 }
 
 #[cfg(test)]

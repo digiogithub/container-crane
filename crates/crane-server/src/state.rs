@@ -10,6 +10,7 @@ use crane_auth::jwt::JwtKeys;
 use crane_auth::oauth::{Endpoints, Provider, ProviderKind};
 use crane_auth::ratelimit::RateLimiter;
 use crane_core::model::{Environment, EnvironmentKind, GlobalRole};
+use crane_docker::agent::AgentSigner;
 use crane_docker::engine::{EngineAddr, EngineClient, EngineTls, TlsMaterial};
 use crane_store::crypto::SecretBox;
 use crane_store::{NewUser, Store};
@@ -35,6 +36,7 @@ struct Inner {
     kube_clients: tokio::sync::Mutex<HashMap<i64, kube::Client>>,
     busy_stacks: Mutex<HashSet<i64>>,
     instance_id: String,
+    agent: AgentSigner,
     started: Instant,
 }
 
@@ -48,6 +50,7 @@ impl AppState {
     /// Builds the state from already opened parts (also used by tests).
     pub async fn from_parts(config: Config, store: Store, secrets: SecretBox) -> anyhow::Result<Self> {
         let instance_id = instance_id(&store).await?;
+        let agent = agent_signer(&store, &secrets).await?;
         let jwt = JwtKeys::new(&jwt_key(&store, &secrets).await?, config.session_timeout)?;
         bootstrap_admin(&config, &store).await?;
         let setup_token = if config.no_setup_token || store.count_admins().await? > 0 {
@@ -80,6 +83,7 @@ impl AppState {
                 kube_clients: tokio::sync::Mutex::new(HashMap::new()),
                 busy_stacks: Mutex::new(HashSet::new()),
                 instance_id,
+                agent,
                 started: Instant::now(),
             }),
         })
@@ -93,6 +97,11 @@ impl AppState {
         let key_path = config.secret_key_file.clone().unwrap_or_else(|| data.join("secret.key"));
         let secrets = SecretBox::load_or_create(&key_path)
             .with_context(|| format!("loading secret key {}", key_path.display()))?;
+        if let Some(dir) = &config.import_portainer {
+            crate::import::run(&store, &secrets, data, dir, config.import_key_file.as_deref())
+                .await
+                .context("importing the existing data store")?;
+        }
         Self::from_parts(config, store, secrets).await
     }
 
@@ -147,17 +156,47 @@ impl AppState {
     /// settings change).
     pub async fn engine(&self, env: &Environment) -> anyhow::Result<(EngineClient<axum::body::Body>, EngineAddr)> {
         let addr = EngineAddr::parse(&env.url)?;
-        let key = format!("{}|{}", env.url, self.store().environment_config(env.id).await?);
+        let mut config = self.store().environment_config(env.id).await?;
+        let key = format!("{}|{}", env.url, config);
         if let Some((k, c)) = self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).get(&env.id)
             && *k == key
         {
             return Ok((c.clone(), addr));
         }
-        let tls = match (&addr, self.engine_tls(env).await?) {
-            (EngineAddr::Tcp { host, .. }, Some(m)) => Some(EngineTls::new(&m, host)?),
-            _ => None,
+        let c = if env.kind == EnvironmentKind::DockerAgent {
+            let EngineAddr::Tcp { host, port } = &addr else { anyhow::bail!("agent URL must be tcp://host:port") };
+            let pin = match config["agent_cert_sha256"].as_str() {
+                Some(p) => p.to_owned(),
+                None => {
+                    // Imported agent environment: pin on first contact.
+                    let p = crane_docker::agent::fetch_certificate_sha256(host, *port).await?;
+                    if !config.is_object() {
+                        config = serde_json::json!({});
+                    }
+                    config["agent_cert_sha256"] = p.clone().into();
+                    self.store().set_environment_config(env.id, &config).await?;
+                    tracing::info!(environment = env.id, sha256 = %p, "pinned agent certificate");
+                    p
+                }
+            };
+            let headers = self
+                .inner
+                .agent
+                .headers(self.config().agent_secret.as_deref())?
+                .into_iter()
+                .map(|(k, v)| {
+                    Ok((axum::http::HeaderName::from_bytes(k.as_bytes())?, axum::http::HeaderValue::try_from(v)?))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            crane_docker::engine::client(&addr, Some(EngineTls::pinned(&pin, host)?)).with_headers(headers)
+        } else {
+            let tls = match (&addr, self.engine_tls(env).await?) {
+                (EngineAddr::Tcp { host, .. }, Some(m)) => Some(EngineTls::new(&m, host)?),
+                _ => None,
+            };
+            crane_docker::engine::client(&addr, tls)
         };
-        let c = crane_docker::engine::client(&addr, tls);
+        let key = format!("{}|{}", env.url, config);
         self.inner.engines.lock().unwrap_or_else(|e| e.into_inner()).insert(env.id, (key, c.clone()));
         Ok((c, addr))
     }
@@ -201,6 +240,11 @@ impl AppState {
     /// Outbound HTTP client (identity providers).
     pub fn http(&self) -> &reqwest::Client {
         &self.inner.http
+    }
+
+    /// Public key presented to agents (hex DER).
+    pub fn agent_public_key(&self) -> String {
+        self.inner.agent.public_key_hex()
     }
 
     pub fn instance_id(&self) -> &str {
@@ -265,6 +309,30 @@ fn providers(config: &Config) -> Vec<Provider> {
 }
 
 /// Reads the instance id from the settings, creating it on first start.
+/// Key pair presented to agents: imported or generated once, stored encrypted.
+async fn agent_signer(store: &Store, secrets: &SecretBox) -> anyhow::Result<AgentSigner> {
+    if let Some(sid) = store.setting::<i64>(AGENT_KEY_SETTING).await? {
+        let pem = String::from_utf8(secrets.decrypt(&store.secret(sid).await?)?)?;
+        return Ok(AgentSigner::from_pem(&pem)?);
+    }
+    let signer = AgentSigner::generate()?;
+    store_agent_key(store, secrets, &signer.to_pem()?).await?;
+    Ok(signer)
+}
+
+pub(crate) const AGENT_KEY_SETTING: &str = "agent_key_secret";
+
+/// Stores (replacing any previous one) the agent private key PEM.
+pub(crate) async fn store_agent_key(store: &Store, secrets: &SecretBox, pem: &str) -> anyhow::Result<()> {
+    let old = store.setting::<i64>(AGENT_KEY_SETTING).await?;
+    let sid = store.put_secret("agent_key", &secrets.encrypt(pem.as_bytes())?).await?;
+    store.set_setting(AGENT_KEY_SETTING, &sid).await?;
+    if let Some(old) = old {
+        store.delete_secret(old).await?;
+    }
+    Ok(())
+}
+
 async fn instance_id(store: &Store) -> anyhow::Result<String> {
     if let Some(id) = store.setting::<String>("instance_id").await? {
         return Ok(id);

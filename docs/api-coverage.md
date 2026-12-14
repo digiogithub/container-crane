@@ -52,6 +52,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; no resource-control filtering, no hijacked attach | `docker_proxy.rs::*` |
 | ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
+| — | Docker environments through a standard agent | 🟡 | ECDSA P-256 signature (`AGENT_SECRET` supported), agent certificate pinned on creation/first contact; proxy, snapshots, exec; no compose stacks, no multi-node `X-PortainerAgent-Target` yet | `agent.rs::*` (contract test against a real agent: `real_agent_accepts_our_signature`, ignored) |
 | GET/POST | `/api/endpoint_groups` | ✅ | `AssociatedEndpoints` moves environments; access policies via role bindings | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | GET/PUT/DELETE | `/api/endpoint_groups/{id}` | ✅ | Unassigned (1) cannot be deleted; members go back to it | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | PUT/DELETE | `/api/endpoint_groups/{id}/endpoints/{endpointId}` | ✅ | | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
@@ -69,13 +70,15 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/stacks/{id}/start`, `/stop` | ✅ | | `stacks.rs::compose_lifecycle_against_local_docker` |
 | DELETE | `/api/stacks/{id}` | ✅ | `compose down`, then files and record | `stacks.rs::compose_lifecycle_against_local_docker` |
 | POST | `/api/stacks/create/standalone/file`, `/repository` | ⬜ M2 | | |
-| * | swarm and kubernetes stacks, git redeploy, webhooks, migrate | ⬜ M2/M3 | | |
+| POST | `/api/stacks/create/kubernetes/string`, `/api/stacks?type=3&method=string` | ✅ | server-side apply, prune on update | `kube_stacks.rs` (ignored, needs k3s) |
+| * | swarm stacks, git redeploy, webhooks, migrate | ⬜ M2/M3 | | |
 
 ## Native API (`/api/crane/*`, not part of the compatible surface)
 
 | Method | Path | Notes | Test |
 |---|---|---|---|
 | GET/POST/DELETE | `/api/crane/environments[/{id}]` | | `docker_proxy.rs::*` |
+| POST | `/api/crane/environments/{id}/nodes/{node}/{cordon,uncordon,drain}` | environment manage | |
 | GET/PUT | `/api/crane/environments/{id}/namespaces/{ns}/access` | admin | `docker_proxy.rs::kubernetes_namespace_access_for_standard_users` |
 | GET/POST/DELETE | `/api/crane/role-bindings[/{id}]` | admin | `docker_proxy.rs::rbac_limits_standard_users` |
 | POST | `/api/crane/teams` | admin | |
@@ -89,8 +92,17 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | Method | Path | Status | Notes | Test |
 |---|---|---|---|---|
 | GET | `/api/websocket/exec?endpointId=&id=` | ✅ | binary frames; `{"type":"resize"}` control frame | `exec_ws.rs::exec_round_trip_over_websocket` |
-| GET | `/api/websocket/attach`, `/pod` | ⬜ M2 | | |
+| GET | `/api/websocket/pod?endpointId=&namespace=&podName=&container=&command=` | ✅ | same framing as exec | `pod_ws.rs` (ignored, needs k3s) |
+| GET | `/api/websocket/attach` | ⬜ M2 | | |
 
 ## Registries, settings, templates
 
 All ⬜ (M2 for tier 1, M3 for tier 2); see the roadmap.
+
+## Data import (not an endpoint)
+
+`--import-portainer <dir>` (`--import-key-file` for `portainer.edb`) imports schema
+2.19–2.45 data on first start into an empty database: users (bcrypt hashes kept), teams,
+memberships, groups, tags, environments (same ids; TLS files re-encrypted), access
+policies, API keys (digests kept), compose and Kubernetes stacks (files copied), instance
+id and the agent signing key. Test: `import.rs::*`, `crates/crane-migrate/tests/*`.

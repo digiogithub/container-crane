@@ -7,3 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+crane-core.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+aes-gcm = "0.11"
+sha2 = "0.11"
+
+[dev-dependencies]

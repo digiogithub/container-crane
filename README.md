@@ -70,6 +70,13 @@ minutes). `container-crane --help` lists every flag; each has a `CRANE_*`
 environment variable. SSO: `--github-client-id/--github-client-secret`,
 `--google-client-id/--google-client-secret` and `--public-url`.
 
+Replacing an existing installation: stop it, then start container-crane with
+`--import-portainer <its data directory>` (plus `--import-key-file` for an encrypted
+`portainer.edb`). Users keep their passwords and API keys; environments, groups, tags,
+teams, access policies and compose/manifest stacks keep their ids. The import runs once
+on an empty database and writes `<data>/import-report.json`. Ports stay the same
+(9000/9443/8000).
+
 Other installs:
 
 - Docker image: `docker build -t container-crane:dev .`

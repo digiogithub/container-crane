@@ -1,0 +1,243 @@
+//! Applies an import plan (crane-migrate) to our store: same ids, bcrypt hashes and API
+//! key digests kept, TLS material and secrets re-encrypted with our key, stack files
+//! copied. Writes a report to `<data>/import-report.json`.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, bail};
+use crane_core::model::{EnvironmentKind, GlobalRole};
+use crane_docker::engine::TlsMaterial;
+use crane_migrate::portainer::{Plan, Source};
+use crane_store::crypto::SecretBox;
+use crane_store::{EnvVar, NewEnvironment, NewStack, NewUser, Store};
+use serde::Serialize;
+
+const MARKER: &str = "imported_from";
+
+#[derive(Debug, Default, Serialize)]
+pub struct Report {
+    pub source: String,
+    pub schema_version: String,
+    pub users: usize,
+    pub teams: usize,
+    pub environments: usize,
+    pub groups: usize,
+    pub tags: usize,
+    pub role_bindings: usize,
+    pub api_keys: usize,
+    pub stacks: usize,
+    pub warnings: Vec<String>,
+}
+
+/// Maps a path recorded by the source (absolute, under its `/data`) into `dir`.
+fn source_path(dir: &Path, recorded: &str) -> PathBuf {
+    let rel = recorded.strip_prefix("/data/").or_else(|| recorded.strip_prefix("/data")).unwrap_or(recorded);
+    dir.join(rel.trim_start_matches('/'))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the import if configured. Returns the report when something was imported.
+pub async fn run(
+    store: &Store,
+    secrets: &SecretBox,
+    data: &Path,
+    dir: &Path,
+    key_file: Option<&Path>,
+) -> anyhow::Result<Option<Report>> {
+    if let Some(from) = store.setting::<String>(MARKER).await? {
+        tracing::info!(%from, "data already imported; skipping --import-portainer");
+        return Ok(None);
+    }
+    if store.count_users().await? > 0 {
+        bail!("--import-portainer needs an empty container-crane database, but this one already has users");
+    }
+    let (db_path, encrypted) = match (dir.join("portainer.edb"), dir.join("portainer.db")) {
+        (edb, _) if edb.exists() => (edb, true),
+        (_, db) if db.exists() => (db, false),
+        _ => bail!("no portainer.db or portainer.edb in {}", dir.display()),
+    };
+    let key = match (encrypted, key_file) {
+        (true, Some(k)) => Some(std::fs::read(k).with_context(|| format!("reading key file {}", k.display()))?),
+        (true, None) => bail!("{} is encrypted: pass --import-key-file", db_path.display()),
+        (false, _) => None,
+    };
+    let bytes = std::fs::read(&db_path).with_context(|| format!("reading {}", db_path.display()))?;
+    let plan = Source::open(bytes, key.as_deref())?.plan()?;
+    let mut report = apply(store, secrets, data, dir, plan).await?;
+    report.source = db_path.display().to_string();
+    store.set_setting(MARKER, &report.source).await?;
+    std::fs::write(data.join("import-report.json"), serde_json::to_vec_pretty(&report)?)?;
+    for w in &report.warnings {
+        tracing::warn!(warning = %w, "import");
+    }
+    tracing::info!(
+        users = report.users,
+        environments = report.environments,
+        stacks = report.stacks,
+        "import finished; report in import-report.json"
+    );
+    Ok(Some(report))
+}
+
+async fn apply(store: &Store, secrets: &SecretBox, data: &Path, dir: &Path, plan: Plan) -> anyhow::Result<Report> {
+    let mut r =
+        Report { schema_version: plan.schema_version.clone(), warnings: plan.warnings.clone(), ..Default::default() };
+    if let Some(id) = &plan.instance_id {
+        store.set_setting("instance_id", id).await?;
+    }
+    // Keep the agent key so agents that pinned the old server keep trusting us.
+    match std::fs::read_to_string(dir.join("portainer.key")) {
+        Ok(pem) => match crane_docker::agent::AgentSigner::from_pem(&pem) {
+            Ok(_) => crate::state::store_agent_key(store, secrets, &pem).await?,
+            Err(e) => r.warnings.push(format!("portainer.key not usable ({e}): agents must be re-associated")),
+        },
+        Err(_) if plan.environments.iter().any(|e| e.kind == EnvironmentKind::DockerAgent) => {
+            r.warnings.push("no portainer.key: agent environments must be re-associated".into());
+        }
+        Err(_) => {}
+    }
+    for u in &plan.users {
+        let role = if u.admin { GlobalRole::Admin } else { GlobalRole::User };
+        store
+            .create_user(NewUser {
+                id: Some(u.id),
+                username: u.username.clone(),
+                password_hash: u.password_hash.clone(),
+                role,
+            })
+            .await
+            .with_context(|| format!("user {}", u.username))?;
+        r.users += 1;
+    }
+    for (id, name) in &plan.teams {
+        store.import_team(*id, name).await.with_context(|| format!("team {name}"))?;
+        r.teams += 1;
+    }
+    for (team, user, leader) in &plan.memberships {
+        if let Err(e) = store.add_team_member(*team, *user, *leader).await {
+            r.warnings.push(format!("membership team {team} user {user}: {e}"));
+        }
+    }
+    for (id, name) in &plan.tags {
+        store.import_tag(*id, name).await.with_context(|| format!("tag {name}"))?;
+        r.tags += 1;
+    }
+    for g in &plan.groups {
+        store
+            .import_group(g.id, &g.name, &g.description, &g.tag_ids)
+            .await
+            .with_context(|| format!("group {}", g.name))?;
+        r.groups += 1;
+    }
+    for e in &plan.environments {
+        let env = store
+            .create_environment(NewEnvironment {
+                id: Some(e.id),
+                name: e.name.clone(),
+                kind: e.kind,
+                url: e.url.clone(),
+                public_url: e.public_url.clone(),
+                group_id: e.group_id,
+                tag_ids: e.tag_ids.clone(),
+            })
+            .await
+            .with_context(|| format!("environment {}", e.name))?;
+        if let (Some(t), EnvironmentKind::Docker) = (&e.tls, e.kind) {
+            let read = |p: &Option<String>| -> Option<String> {
+                let path = source_path(dir, p.as_deref()?);
+                match std::fs::read_to_string(&path) {
+                    Ok(s) => Some(s),
+                    Err(err) => {
+                        tracing::warn!(path = %path.display(), error = %err, "TLS file not readable");
+                        None
+                    }
+                }
+            };
+            let m = TlsMaterial {
+                ca_pem: read(&t.ca_path),
+                cert_pem: read(&t.cert_path),
+                key_pem: read(&t.key_path),
+                skip_verify: t.skip_verify,
+            };
+            if (t.ca_path.is_some() && m.ca_pem.is_none()) || (t.cert_path.is_some() && m.cert_pem.is_none()) {
+                r.warnings.push(format!("environment {} ({}): TLS files missing; fix its TLS settings", e.id, e.name));
+            }
+            let ct = secrets.encrypt(&serde_json::to_vec(&m)?)?;
+            let sid = store.put_secret("docker_tls", &ct).await?;
+            store.set_environment_config(env.id, &serde_json::json!({ "tls_secret": sid })).await?;
+        }
+        r.environments += 1;
+    }
+    for b in &plan.bindings {
+        match store.put_role_binding(*b).await {
+            Ok(_) => r.role_bindings += 1,
+            Err(e) => r.warnings.push(format!("role binding {b:?}: {e}")),
+        }
+    }
+    for k in &plan.api_keys {
+        match store.import_api_key(k.user_id, &k.description, &k.prefix, &k.digest, k.created_at, k.last_used).await {
+            Ok(()) => r.api_keys += 1,
+            Err(e) => r.warnings.push(format!("API key {} of user {}: {e}", k.prefix, k.user_id)),
+        }
+    }
+    for s in &plan.stacks {
+        if s.stack_type == 1 {
+            r.warnings.push(format!("stack {} ({}): Swarm stacks are not supported yet, skipped", s.id, s.name));
+            continue;
+        }
+        if !plan.environments.iter().any(|e| e.id == s.environment_id) {
+            r.warnings.push(format!("stack {} ({}): its environment was not imported, skipped", s.id, s.name));
+            continue;
+        }
+        let rec = store
+            .create_stack(NewStack {
+                id: Some(s.id),
+                name: s.name.to_lowercase(),
+                stack_type: s.stack_type,
+                environment_id: s.environment_id,
+                entry_point: s.entry_point.clone(),
+                env: s.env.iter().map(|(n, v)| EnvVar { name: n.clone(), value: v.clone() }).collect(),
+                namespace: s.namespace.clone(),
+                swarm_id: s.swarm_id.clone(),
+                created_by: s.created_by.clone(),
+            })
+            .await
+            .with_context(|| format!("stack {}", s.name))?;
+        store.set_stack_origin(rec.id, &s.created_by, s.created_at).await?;
+        store.set_stack_status(rec.id, 1, "").await?;
+        let from = source_path(dir, &s.project_path);
+        let to = data.join("compose").join(rec.id.to_string());
+        if let Err(e) = copy_dir(&from, &to) {
+            r.warnings.push(format!("stack {} ({}): files not copied from {}: {e}", s.id, s.name, from.display()));
+        }
+        r.stacks += 1;
+    }
+    Ok(r)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_paths_map_into_the_source_dir() {
+        let d = Path::new("/import");
+        assert_eq!(source_path(d, "/data/tls/3/ca.pem"), Path::new("/import/tls/3/ca.pem"));
+        assert_eq!(source_path(d, "/data/compose/1"), Path::new("/import/compose/1"));
+        assert_eq!(source_path(d, "compose/1"), Path::new("/import/compose/1"));
+    }
+}

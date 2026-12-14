@@ -16,7 +16,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use crane_core::model::{Environment, EnvironmentKind};
+use crane_core::model::Environment;
 use crane_core::rbac::{Permission, Target, effective_access};
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
@@ -58,7 +58,7 @@ pub async fn exec(
         return Err(ApiError::bad_request("Invalid exec id"));
     }
     let env = state.store().environment(q.endpoint_id).await?;
-    if env.kind != EnvironmentKind::Docker {
+    if !env.kind.is_docker() {
         return Err(ApiError::bad_request("Not a Docker environment"));
     }
     authorize_exec(&state, &auth, &env).await?;

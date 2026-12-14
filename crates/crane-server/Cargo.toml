@@ -20,6 +20,7 @@ crane-core.workspace = true
 crane-docker.workspace = true
 crane-kube.workspace = true
 crane-store.workspace = true
+crane-migrate.workspace = true
 anyhow.workspace = true
 thiserror.workspace = true
 axum.workspace = true

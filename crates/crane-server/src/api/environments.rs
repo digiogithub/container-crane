@@ -162,6 +162,20 @@ pub async fn create(
                 config.insert("tls_secret".into(), state.store().put_secret("docker_tls", &ct).await?.into());
             }
         }
+        EnvironmentKind::DockerAgent => {
+            // Agents always speak TLS; accept https:// as an alias of tcp://.
+            let raw = p.url.strip_prefix("https://").map(|r| format!("tcp://{r}")).unwrap_or_else(|| p.url.clone());
+            let addr = EngineAddr::parse(&raw).map_err(|e| ApiError::bad_request(e.to_string()))?;
+            let EngineAddr::Tcp { host, port } = &addr else {
+                return Err(ApiError::bad_request("Agent URL must be tcp://host:9001"));
+            };
+            // Trust on first use: pin the agent's self-signed certificate now.
+            let pin = crane_docker::agent::fetch_certificate_sha256(host, *port)
+                .await
+                .map_err(|e| ApiError::bad_request(e.to_string()))?;
+            url = format!("tcp://{host}:{port}");
+            config.insert("agent_cert_sha256".into(), pin.into());
+        }
         EnvironmentKind::KubernetesLocal => url = "https://kubernetes.default.svc".into(),
         EnvironmentKind::KubernetesKubeconfig => {
             let kc = p.kubeconfig.as_deref().ok_or_else(|| ApiError::bad_request("kubeconfig is required"))?;
@@ -183,7 +197,7 @@ pub async fn create(
             tag_ids: p.tag_ids,
         })
         .await?;
-    let tls_enabled = config.contains_key("tls_secret");
+    let tls_enabled = config.contains_key("tls_secret") || config.contains_key("agent_cert_sha256");
     if !config.is_empty() {
         state.store().set_environment_config(env.id, &serde_json::Value::Object(config)).await?;
     }
@@ -288,7 +302,7 @@ pub async fn docker_proxy(
     req: Request,
 ) -> ApiResult<Response> {
     let env = state.store().environment(id).await?;
-    if env.kind != EnvironmentKind::Docker {
+    if !env.kind.is_docker() {
         return Err(ApiError::bad_request("Not a Docker environment"));
     }
     let engine_path = format!("/{path}");

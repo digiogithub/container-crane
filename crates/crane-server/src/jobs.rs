@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::body::Body;
-use crane_core::model::{Environment, EnvironmentKind};
+use crane_core::model::Environment;
 use crane_store::Snapshot;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -61,7 +61,7 @@ async fn kube_snapshot(state: &AppState, env: &Environment) -> anyhow::Result<Va
 /// Takes one snapshot of one environment and stores it.
 pub async fn snapshot_environment(state: &AppState, env: &Environment) -> Snapshot {
     let result = match env.kind {
-        EnvironmentKind::Docker => docker_snapshot(state, env).await,
+        k if k.is_docker() => docker_snapshot(state, env).await,
         k if k.is_kubernetes() => kube_snapshot(state, env).await,
         _ => Err(anyhow::anyhow!("snapshots not supported for this environment type yet")),
     };

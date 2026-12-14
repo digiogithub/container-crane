@@ -161,6 +161,9 @@ fn spawn_operation(state: AppState, stack: StackRecord, env: Environment, action
 
 async fn docker_env(state: &AppState, id: i64) -> ApiResult<Environment> {
     let env = state.store().environment(id).await?;
+    if env.kind == EnvironmentKind::DockerAgent {
+        return Err(ApiError::bad_request("Compose stacks on agent environments are not supported yet"));
+    }
     if env.kind != EnvironmentKind::Docker {
         return Err(ApiError::bad_request("Compose stacks need a Docker environment"));
     }
@@ -516,7 +519,7 @@ async fn kube_update(
             }
         }
     }
-    tokio::fs::write(dir(state, s.id).join(MANIFEST), &new_yaml).await.map_err(ApiError::internal)?;
+    tokio::fs::write(dir(state, s.id).join(&s.entry_point), &new_yaml).await.map_err(ApiError::internal)?;
     state.store().update_stack_env(s.id, &[], &auth.user.username).await?;
     state.store().set_stack_status(s.id, status::ACTIVE, "").await?;
     Ok(())

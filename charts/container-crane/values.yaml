@@ -66,12 +66,16 @@ admin:
 sso:
   existingSecret: ""
 
-# Import an existing installation's data volume on first start (ADR 0009).
-# Not implemented yet (milestone M2): enabling it makes the server refuse to start.
+# Import an existing installation's data volume on first start (ADR 0009): mount its
+# PVC (with the old deployment scaled to 0) read-only. Users keep their passwords and
+# API keys; environments, groups, tags, teams, access policies and compose/manifest
+# stacks are kept with the same ids. A report is written to /data/import-report.json.
+# Safe to leave enabled: later starts skip the import.
 importPortainer:
   enabled: false
   existingClaim: ""
-  secretName: ""   # secret holding the source encryption key file, if the store is encrypted
+  secretName: ""   # secret holding the source encryption key file (portainer.edb only)
+  secretKey: portainer
 
 # Optional agent DaemonSet (ADR 0010); disabled until the agent milestone.
 agent:

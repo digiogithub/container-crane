@@ -11,3 +11,6 @@
 *.log
 /.pando.toml
 /.pando.toml.*
+
+# Test fixtures we generate ourselves (scripts/fixtures/).
+!crates/crane-migrate/tests/fixtures/**

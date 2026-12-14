@@ -30,8 +30,10 @@ spec:
             - --admin-password-file=/run/secrets/crane-admin/{{ .Values.admin.key }}
             {{- end }}
             {{- if .Values.importPortainer.enabled }}
-            - --import-portainer=auto
-            - --import-from=/import
+            - --import-portainer=/import
+            {{- if .Values.importPortainer.secretName }}
+            - --import-key-file=/run/secrets/import-key/{{ .Values.importPortainer.secretKey }}
+            {{- end }}
             {{- end }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
@@ -71,6 +73,9 @@ spec:
             {{- end }}
             {{- if .Values.importPortainer.enabled }}
             - { name: import, mountPath: /import, readOnly: true }
+            {{- if .Values.importPortainer.secretName }}
+            - { name: import-key, mountPath: /run/secrets/import-key, readOnly: true }
+            {{- end }}
             {{- end }}
       volumes:
         - name: data
@@ -92,6 +97,11 @@ spec:
           persistentVolumeClaim:
             claimName: {{ required "importPortainer.existingClaim is required" .Values.importPortainer.existingClaim }}
             readOnly: true
+        {{- if .Values.importPortainer.secretName }}
+        - name: import-key
+          secret:
+            secretName: {{ .Values.importPortainer.secretName }}
+        {{- end }}
         {{- end }}
       {{- with .Values.nodeSelector }}
       nodeSelector: {{- toYaml . | nindent 8 }}
