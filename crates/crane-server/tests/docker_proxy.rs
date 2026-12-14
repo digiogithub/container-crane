@@ -957,6 +957,22 @@ async fn standard_users_only_reach_their_own_resources() {
             .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 
+    // An owner who makes a resource public keeps the right to change it again.
+    let (_, rc) = call(
+        &t.router,
+        Method::POST,
+        "/api/resource_controls",
+        &t.admin,
+        Some(json!({"ResourceID": "shared", "Type": 1, "Users": [u["Id"]]})),
+    )
+    .await;
+    let rc_path = format!("/api/resource_controls/{}", rc["Id"]);
+    let (s, r) = call(&t.router, Method::PUT, &rc_path, &dev, Some(json!({"Public": true, "Users": []}))).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["UserAccesses"][0]["UserId"], u["Id"], "the owner stays listed: {r}");
+    let (s, _) = call(&t.router, Method::PUT, &rc_path, &dev, Some(json!({"Public": false, "Users": [u["Id"]]}))).await;
+    assert_eq!(s, StatusCode::OK);
+
     // Deleting a resource removes its control.
     let (s, _) = call(&t.router, Method::DELETE, &d("/containers/mine"), &dev, None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);

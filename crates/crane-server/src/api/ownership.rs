@@ -313,9 +313,14 @@ pub async fn update_control(
         return Err(ApiError::forbidden("Only administrators can take a resource away from its owner"));
     }
     validate_subjects(&state, &p.users, &p.teams).await?;
+    let mut users = p.users;
+    // An owner who opens a resource to everyone stays its owner (able to edit it).
+    if !admin && !users.contains(&auth.user.id) {
+        users.push(auth.user.id);
+    }
     rc.public = p.public;
     rc.administrators_only = p.administratorsonly;
-    rc.users = p.users;
+    rc.users = users;
     rc.teams = p.teams;
     Ok(Json((&state.store().update_resource_control(&rc).await?).into()))
 }

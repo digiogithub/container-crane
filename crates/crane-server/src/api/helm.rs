@@ -434,14 +434,36 @@ pub async fn release(
         base.extend(rev.iter().cloned());
         base
     };
-    let mut status = run_json(&state, &c, with(args(&["status", &name, "--output", "json"])), None).await?;
-    let values = run_json(&state, &c, with(args(&["get", "values", &name, "--all", "--output", "json"])), None).await?;
+    // Independent helm calls run concurrently (each one takes a second or more).
     let inputs = Inputs { kubeconfig: Some(&c.kubeconfig), values: None };
-    let manifest = h::run(&state.config().helm_bin, &with(args(&["get", "manifest", &name])), inputs, RELEASE_TIMEOUT)
-        .await
-        .map_err(helm_err)?;
+    let manifest_args = with(args(&["get", "manifest", &name]));
+    let (status, values, manifest, hist) = tokio::join!(
+        run_json(&state, &c, with(args(&["status", &name, "--output", "json"])), None),
+        // The values the user supplied: what an upgrade should start from.
+        run_json(&state, &c, with(args(&["get", "values", &name, "--output", "json"])), None),
+        h::run(&state.config().helm_bin, &manifest_args, inputs, RELEASE_TIMEOUT),
+        run_json(&state, &c, args(&["history", &name, "--output", "json", "--namespace", &ns]), None),
+    );
+    let mut status = status?;
+    let values = values?;
+    let manifest = manifest.map_err(helm_err)?;
     if let Some(o) = status.as_object_mut() {
-        o.insert("values".into(), values);
+        // Helm 4's status has no chart: take it from the history row of this revision.
+        if o.get("chart").is_none_or(Value::is_null) {
+            let revision = o.get("version").and_then(Value::as_i64);
+            let row = hist.ok().and_then(|h| {
+                h.as_array().and_then(|rows| {
+                    rows.iter().find(|r| r.get("revision").and_then(Value::as_i64) == revision).cloned()
+                })
+            });
+            if let Some(chart) = row.as_ref().and_then(|r| r.get("chart")) {
+                o.insert("chart".into(), chart.clone());
+            }
+            if let Some(app) = row.as_ref().and_then(|r| r.get("app_version")) {
+                o.insert("app_version".into(), app.clone());
+            }
+        }
+        o.insert("values".into(), if values.is_null() { json!({}) } else { values });
         o.insert("manifest".into(), json!(manifest));
     }
     Ok(Json(status))
