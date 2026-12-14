@@ -4,6 +4,8 @@
 	import { page } from '$app/state';
 	import Badge from '#lib/components/Badge.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
+	import MetricsCharts from '#lib/components/MetricsCharts.svelte';
+	import MetricsStatus from '#lib/components/MetricsStatus.svelte';
 	import StreamLogs from '#lib/components/StreamLogs.svelte';
 	import KubeYaml from '#lib/components/KubeYaml.svelte';
 	import TerminalSession from '#lib/terminal/TerminalSession.svelte';
@@ -15,6 +17,8 @@
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { dateTime } from '#lib/format.ts';
+	import { seriesId } from '#lib/metrics.ts';
+	import { KubeMetrics } from '#lib/stores/kube-metrics.svelte.ts';
 
 	const TABS = [
 		{ id: 'overview', label: 'Overview' },
@@ -50,6 +54,13 @@
 	}
 
 	onMount(() => poll(() => void load(), 5000));
+
+	// Usage of this pod only (one object per poll, not the namespace listing).
+	const metrics = new KubeMetrics(envs.selectedId!, { pod: { namespace: page.params.ns ?? '', name: page.params.name ?? '' } });
+	onMount(() => metrics.start());
+	const containers = $derived((pod?.spec?.containers ?? []).map((c) => c.name));
+	const usageIds = $derived(containers.length > 1 ? [seriesId.pod(ns, name), ...containers.map((c) => seriesId.container(ns, name, c))] : [seriesId.pod(ns, name)]);
+	const usageLabel = (id: string) => (id.startsWith('container/') ? (id.split('/').at(-1) ?? id) : containers.length > 1 ? 'pod total' : name);
 
 	function selectTab(t: Tab) {
 		const url = new URL(page.url.href);
@@ -112,6 +123,11 @@
 				</dd>
 			</dl>
 		</section>
+		<section class="card usage">
+			<h2>Usage</h2>
+			<MetricsStatus {metrics} />
+			<MetricsCharts {metrics} ids={usageIds} label={usageLabel} />
+		</section>
 	{:else if tab === 'logs' || tab === 'console'}
 		{#if (pod.spec?.containers.length ?? 0) > 1 || tab === 'console'}
 			<div class="container-select">
@@ -160,6 +176,13 @@
 		min-height: 0;
 		display: flex;
 		flex-direction: column;
+	}
+	.usage {
+		margin-top: 16px;
+	}
+	.usage h2 {
+		margin: 0 0 10px;
+		font-size: 15px;
 	}
 	.container-select {
 		display: flex;

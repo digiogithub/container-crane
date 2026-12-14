@@ -1,6 +1,6 @@
 # 0004 — WebAssembly + Web Worker strategy
 
-Status: Accepted (2026-12-14)
+Status: Accepted (2026-12-14). The `metrics` module is amended by [0015](0015-metrics-aggregation-worker.md).
 
 ## Context
 
@@ -22,7 +22,8 @@ JSON (inspect outputs, Helm values).
   - `yaml`: parse + validate multi-document YAML (Kubernetes/compose schemas bundled),
     returning diagnostics with positions for the editor.
   - `diff`: line/structural diffs for manifests and compose files.
-  - `metrics`: downsampling (LTTB) and windowed aggregation for charts.
+  - `metrics`: downsampling (LTTB) and windowed aggregation for charts (done in a
+    TypeScript worker instead, see ADR 0015).
 - Workers are ES-module workers (`new Worker(new URL(...), {type: 'module'})`) that
   `await init()` the WASM module once and expose an API via `comlink`; large buffers
   are transferred (`Comlink.transfer`), not copied. A small pool (one per concern) is

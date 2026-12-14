@@ -9,7 +9,7 @@ the old one's status to `Superseded by NNNN`), never by silently editing it.
 | [0001](0001-backend-stack.md) | Backend stack: Rust, tokio, axum, single binary | Accepted |
 | [0002](0002-data-store.md) | Data store: embedded SQLite via sqlx | Accepted |
 | [0003](0003-frontend-framework.md) | Frontend framework | Accepted |
-| [0004](0004-wasm-workers.md) | WebAssembly + Web Worker strategy | Accepted |
+| [0004](0004-wasm-workers.md) | WebAssembly + Web Worker strategy | Accepted (metrics module amended by 0015) |
 | [0005](0005-terminal.md) | Terminal emulator | Accepted |
 | [0006](0006-authentication-sso.md) | Authentication, SSO and the email allow-list | Accepted |
 | [0007](0007-authorization-rbac.md) | Authorization model (RBAC) | Accepted |
@@ -20,3 +20,4 @@ the old one's status to `Superseded by NNNN`), never by silently editing it.
 | [0012](0012-stacks-helm-execution.md) | Executing compose stacks and Helm | Accepted |
 | [0013](0013-backup-restore.md) | Backup and restore | Accepted |
 | [0014](0014-mcp-server.md) | MCP server for user agents | Accepted |
+| [0015](0015-metrics-aggregation-worker.md) | Usage metrics: TypeScript aggregation in a web worker | Accepted |

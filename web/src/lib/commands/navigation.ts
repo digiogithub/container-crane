@@ -46,6 +46,7 @@ export const kubeNav: NavItem[] = [
 	{ id: 'pvcs', label: 'Volume claims', href: '/kubernetes/pvcs', icon: DOT },
 	{ id: 'namespaces', label: 'Namespaces', href: '/kubernetes/namespaces', icon: DOT },
 	{ id: 'nodes', label: 'Nodes', href: '/kubernetes/nodes', icon: DOT },
+	{ id: 'kube-metrics', label: 'Metrics', href: '/kubernetes/metrics', icon: DOT },
 	{ id: 'kube-events', label: 'Events', href: '/kubernetes/events', icon: DOT },
 	{ id: 'helm', label: 'Helm', href: '/kubernetes/helm', icon: DOT },
 	{ id: 'kube-cluster', label: 'Cluster settings', href: '/kubernetes/cluster', icon: DOT }

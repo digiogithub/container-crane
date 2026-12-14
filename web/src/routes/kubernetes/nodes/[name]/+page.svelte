@@ -3,6 +3,8 @@
 	import { page } from '$app/state';
 	import Badge from '#lib/components/Badge.svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
+	import MetricsCharts from '#lib/components/MetricsCharts.svelte';
+	import MetricsStatus from '#lib/components/MetricsStatus.svelte';
 	import type { ApiError } from '#lib/api/client.ts';
 	import { nodes as nodeApi, type NodeAction } from '#lib/api/crane.ts';
 	import type { DrainReport } from '#lib/api/types.ts';
@@ -12,6 +14,8 @@
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { dateTime } from '#lib/format.ts';
+	import { parseQuantity, seriesId } from '#lib/metrics.ts';
+	import { KubeMetrics } from '#lib/stores/kube-metrics.svelte.ts';
 
 	const env = envs.selectedId!;
 	const api = kube(env);
@@ -32,6 +36,11 @@
 	}
 
 	onMount(() => poll(() => void load(), 5000));
+
+	// Node metrics are one cluster-wide listing; the worker keeps this node's series.
+	const metrics = new KubeMetrics(env, { nodes: true });
+	onMount(() => metrics.start());
+	const allocatable = $derived({ cpu: parseQuantity(node?.status?.allocatable?.cpu), mem: parseQuantity(node?.status?.allocatable?.memory) });
 
 	async function act(action: NodeAction) {
 		if (action === 'drain') {
@@ -140,6 +149,11 @@
 			</table>
 		</section>
 	</div>
+	<section class="card usage">
+		<h2>Usage</h2>
+		<MetricsStatus {metrics} />
+		<MetricsCharts {metrics} ids={[seriesId.node(name)]} label={() => name} capacity={() => allocatable} />
+	</section>
 	<section class="card">
 		<h2>Pods on this node ({pods.length})</h2>
 		<table class="simple">
@@ -179,6 +193,9 @@
 	section h2 {
 		margin: 0 0 10px;
 		font-size: 15px;
+	}
+	.usage {
+		margin-bottom: 16px;
 	}
 	.report {
 		margin-bottom: 16px;
