@@ -20,7 +20,10 @@ same way. The protocol and its security trade-offs are described in ADR 0010.
 
 Use a shared secret. The agent's signature does not change between requests and
 can be replayed by anyone who captures it. The secret limits which servers an agent
-accepts, and a firewall should limit who can reach port 9001 at all.
+accepts, and a firewall should limit who can reach port 9001 at all. Keep every hop on
+TLS: the agent's port is HTTPS (its certificate is pinned), and edge agents should poll
+an `https://` server URL so their polls, snapshots and tunnel are encrypted; use
+`EDGE_INSECURE_POLL=1` only against a test server with a self-signed certificate.
 
 ## 1. Choose a secret (recommended)
 

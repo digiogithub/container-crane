@@ -73,7 +73,8 @@ pub async fn nodes(State(state): State<AppState>, _auth: Auth) -> ApiResult<Json
 /// `GET /api/motd` (authenticated). The reference fetches its message of the day from
 /// its vendor; this server contacts no one, so the message is always empty.
 pub async fn motd(_auth: Auth) -> Json<serde_json::Value> {
-    Json(serde_json::json!({"Title": "", "Message": "", "ContentLayout": {}, "Style": "", "Hash": []}))
+    // `Hash` is a Go byte slice, which encodes as a base64 string (the spec says array).
+    Json(serde_json::json!({"Title": "", "Message": "", "ContentLayout": {}, "Style": "", "Hash": ""}))
 }
 
 /// `GET /api/settings/public` (public). Our SSO buttons come from

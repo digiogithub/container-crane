@@ -51,7 +51,17 @@ surface and its priorities are inventoried in `docs/portainer-feature-analysis.m
     stating the endpoint is not implemented (logged, counted in metrics).
 - **Contract tests**: golden JSON fixtures we write from the public API documentation
   (not copied from the reference source) and round-trip tests per DTO; an optional
-  integration suite runs the Terraform provider against a local instance.
+  integration suite runs the Terraform provider against a local instance. Amended
+  2026-12-14 (José): the suite runs with **OpenTofu**, not Terraform
+  (`scripts/tofu-smoke.sh`, provider `portainer/portainer` 3.1 from the OpenTofu
+  registry): apply, a plan that must be empty (no drift), destroy; core resources
+  (tags, groups, teams, users, memberships, registries, custom templates, GitOps
+  sources, data sources) without Docker, plus a local Docker environment with a volume,
+  a network and a compose stack when `SMOKE_DOCKER=1`. It found two compatibility
+  bugs on its first run: `null` for empty lists (Go clients send it; the compatible
+  input parser now treats `null` as absent) and `Hash` of `/api/motd` (a Go byte
+  slice, so a base64 string, although the spec says array). TLS flags sent for
+  `unix://` Docker environments are ignored, as the reference does.
 - **Versioning**: `/api/system/version` reports a compatibility version string (the
   reference version we target) next to our own version, because some clients branch on
   it. The value is configurable.

@@ -29,6 +29,11 @@ fn fold(v: Value, extra: &[&str]) -> Value {
         Value::Object(m) => {
             let mut out = Map::with_capacity(m.len());
             for (k, v) in m {
+                // Go clients send `null` for nil slices and maps and decode it as the
+                // zero value: treat it as an absent key.
+                if v.is_null() {
+                    continue;
+                }
                 let lk = k.to_lowercase();
                 let opaque = OPAQUE_KEYS.contains(&lk.as_str()) || extra.contains(&lk.as_str());
                 let v = if opaque { v } else { fold(v, extra) };
@@ -45,6 +50,21 @@ fn fold(v: Value, extra: &[&str]) -> Value {
 mod tests {
     use super::*;
     use serde::Deserialize;
+
+    #[test]
+    fn nulls_are_absent() {
+        #[derive(Deserialize)]
+        struct T {
+            #[serde(default)]
+            teamleaders: Vec<i64>,
+            name: String,
+            #[serde(default)]
+            labels: Option<Value>,
+        }
+        let t: T = parse(br#"{"Name": "ops", "TeamLeaders": null, "Labels": {"a": null}}"#).unwrap();
+        assert!(t.teamleaders.is_empty() && t.name == "ops");
+        assert_eq!(t.labels, Some(serde_json::json!({"a": null})), "opaque values keep their nulls");
+    }
 
     #[derive(Debug, Deserialize, PartialEq)]
     #[serde(rename_all = "lowercase")]

@@ -528,11 +528,15 @@ pub async fn compat_create(
         2 => return Err(ApiError::bad_request("URL is required for agent environments")),
         _ => return Err(ApiError::bad_request("This environment creation type is not supported yet")),
     };
-    let tls = (kind == EnvironmentKind::Docker && flag("tls")).then(|| crane_docker::engine::TlsMaterial {
-        ca_pem: get("tlscacertfile"),
-        cert_pem: get("tlscertfile"),
-        key_pem: get("tlskeyfile"),
-        skip_verify: flag("tlsskipverify"),
+    // TLS only means something for tcp:// engines; clients (the Terraform provider) send
+    // `TLS=true` for sockets too, which the reference ignores.
+    let tls = (kind == EnvironmentKind::Docker && flag("tls") && url.starts_with("tcp://")).then(|| {
+        crane_docker::engine::TlsMaterial {
+            ca_pem: get("tlscacertfile"),
+            cert_pem: get("tlscertfile"),
+            key_pem: get("tlskeyfile"),
+            skip_verify: flag("tlsskipverify"),
+        }
     });
     let tag_ids: Vec<i64> = match get("tagids") {
         Some(t) => serde_json::from_str(&t).map_err(|_| ApiError::bad_request("TagIds must be a JSON array"))?,

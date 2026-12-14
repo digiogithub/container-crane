@@ -86,7 +86,8 @@ Goal: replace an existing installation in place and keep its tooling working.
 - [AGENT] Edge Agent support (tunnel on 8000, polling, async mode) — reuse vs own agent
   per ADR 0010; our own `crane-agent` if the ADR's conditions are met.
 - [PLAT] Backups (local + S3), restore; notifications; audit log UI with export;
-  registry browsing; image vulnerability info (optional integration).
+  registry browsing. Image vulnerability info (Trivy integration) is out of M4 (decided
+  2026-12-14); it may come back as an optional integration later.
 - [HELM] Agent DaemonSet option in the chart; multi-cluster agent install docs.
 
 ## Definition of done (every story)

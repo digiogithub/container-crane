@@ -426,7 +426,7 @@ async fn public_settings_and_system_info() {
     assert_eq!(a.put(&assoc(stack.id, "swarmId=0"), &admin, Value::Null).await.status, StatusCode::BAD_REQUEST);
 
     let r = a.get("/api/motd", auth).await;
-    assert_eq!((r.status, &r.body["Message"], &r.body["Hash"]), (StatusCode::OK, &json!(""), &json!([])));
+    assert_eq!((r.status, &r.body["Message"], &r.body["Hash"]), (StatusCode::OK, &json!(""), &json!("")));
     assert_eq!(a.get("/api/motd", None).await.status, StatusCode::UNAUTHORIZED);
 }
 

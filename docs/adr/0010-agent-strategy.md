@@ -63,7 +63,11 @@ repository (zlib, `develop`, 2.45.0):
   drift; release notes state supported agent versions.
 - We keep a security note: the reference agent's constant-token signature is replayable;
   we recommend `AGENT_SECRET` and network restrictions, and our own agent will not have
-  that property.
+  that property. Accepted by José on 2026-12-14: we keep the fixed-message signature
+  as is (changing it would break unmodified agents), document the risk in
+  `docs/agents.md` and recommend TLS everywhere: the agent's HTTPS port (pinned), an
+  `https://` server URL for edge agents (so polls and the tunnel run over TLS), and
+  `EDGE_INSECURE_POLL` only for self-signed test servers.
 - Compose stacks on agent environments (amended 2026-12-14): the `docker` CLI cannot
   sign requests or pin the agent certificate, so each compose operation gets a local
   relay (unix socket in a fresh 0700 temporary directory) that forwards through our
