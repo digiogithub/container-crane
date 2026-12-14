@@ -212,7 +212,9 @@ export const environments = {
 	remove: (id: number) => http.delete(`/api/crane/environments/${id}`),
 	endpoints: (options?: RequestOptions) => http.get<Endpoint[]>('/api/endpoints', options),
 	update: (id: number, update: EndpointUpdate) => http.put<Endpoint>(`/api/endpoints/${id}`, update),
-	snapshot: (id: number) => http.post<null>(`/api/endpoints/${id}/snapshot`, undefined, { timeout: 30_000 })
+	snapshot: (id: number) => http.post<null>(`/api/endpoints/${id}/snapshot`, undefined, { timeout: 30_000 }),
+	/** Edge environments (administrators): rotates the edge ID, so the current agent is refused. */
+	disassociate: (id: number) => http.put<null>(`/api/endpoints/${id}/association`, undefined)
 };
 
 /** Who may use the MCP management tools (ADR 0014): off unless granted. */

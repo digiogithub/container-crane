@@ -57,6 +57,28 @@
 		edgeOpen = true;
 	}
 
+	/** Gives the environment a new edge ID: the running agent is refused from now on. */
+	async function replaceAgent() {
+		const env = edgeEnv;
+		if (!env) return;
+		const ok = await confirmer.confirm({
+			title: 'Replace the edge agent',
+			message: `Give “${env.name}” a new edge ID? The agent running now is refused at once and its tunnel closes; start an agent with the new command to reconnect. Use this when the edge ID leaked or the agent moves to another host.`,
+			confirmLabel: 'New edge ID',
+			danger: true
+		});
+		if (!ok) return;
+		const r = await envApi.disassociate(env.id);
+		if (!r.ok) return;
+		await envs.refresh();
+		const fresh = envs.list.find((e) => e.id === env.id);
+		if (fresh) {
+			edgeEnv = fresh;
+			edgeId = fresh.edge?.edge_id ?? '';
+		}
+		toasts.success(`“${env.name}” has a new edge ID; restart its agent with the new command.`);
+	}
+
 	function heartbeatText(env: Environment): string {
 		const e = env.edge;
 		if (!e?.associated) return 'waiting for the agent';
@@ -496,6 +518,9 @@
 		</div>
 	{/if}
 	{#snippet actions()}
+		{#if edgeEnv?.edge?.edge_id}
+			<button class="btn danger" type="button" onclick={replaceAgent}>New edge ID…</button>
+		{/if}
 		<button class="btn primary" type="button" onclick={() => { edgeOpen = false; void envs.refresh(); }}>Done</button>
 	{/snippet}
 </Modal>
