@@ -212,10 +212,11 @@ impl Bucket {
         if status.is_success() {
             return Ok(res);
         }
-        if status == reqwest::StatusCode::NOT_FOUND && !key.is_empty() {
+        let body = res.text().await.unwrap_or_default();
+        // A missing bucket is a configuration problem, not a missing archive.
+        if status == reqwest::StatusCode::NOT_FOUND && !key.is_empty() && !body.contains("NoSuchBucket") {
             return Err(S3Error::NotFound(key.to_owned()));
         }
-        let body = res.text().await.unwrap_or_default();
         Err(S3Error::Status { status: status.as_u16(), message: error_message(&body) })
     }
 

@@ -76,7 +76,8 @@ Refs CRANE-US-0067.
   reduced to their `Code: Message`).
 - **Restore from S3**: `POST /api/backup/s3/restore` downloads a key and stages it
   exactly like `POST /api/restore`, then restarts. Two ways in: a fresh instance
-  (same checks as the first administrator) with the connection details in the body,
+  (same checks as the first administrator) with the connection details in the body
+  (also offered on the first-run screen next to the file upload),
   or an administrator of a running instance with the stored settings. The second
   departs from "restore only on a fresh instance": rolling back a live instance from
   the bucket is the point of keeping archives there, and the existing staging keeps

@@ -164,7 +164,9 @@ async fn mock_handler(axum::extract::State(m): axum::extract::State<Shared>, req
         );
     }
     let path = pct_decode(parts.uri.path());
-    let rest = path.strip_prefix(&format!("/{BUCKET}")).unwrap_or("");
+    let Some(rest) = path.strip_prefix(&format!("/{BUCKET}")) else {
+        return s3_error(StatusCode::NOT_FOUND, "NoSuchBucket");
+    };
     if rest.is_empty() || rest == "/" {
         if parts.method != Method::GET {
             return s3_error(StatusCode::METHOD_NOT_ALLOWED, "MethodNotAllowed");
@@ -347,6 +349,17 @@ async fn s3_backups_upload_prune_and_restore() {
             m.objects.insert(k.into(), b"old".to_vec());
         }
     }
+
+    // A missing bucket is reported as such, not as a missing archive.
+    let (s, _, _) =
+        call(&app, "PUT", "/api/backup/s3/settings", Some(&admin), &[], Some(json!({"bucketName": "nope"}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _, t) = call(&app, "POST", "/api/backup/s3/execute", Some(&admin), &[], None).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{t}");
+    assert!(t.contains("NoSuchBucket"), "{t}");
+    let (s, _, _) =
+        call(&app, "PUT", "/api/backup/s3/settings", Some(&admin), &[], Some(json!({"bucketName": BUCKET}))).await;
+    assert_eq!(s, StatusCode::OK);
 
     let (s, v, t) = call(&app, "POST", "/api/backup/s3/execute", Some(&admin), &[], None).await;
     assert_eq!(s, StatusCode::OK, "{t}");

@@ -2,6 +2,7 @@
 import { http, request, send, type RequestOptions } from './client';
 import type {
 	ActivityEntry,
+	S3FreshRestore,
 	McpGrantKind,
 	McpWriteAccess,
 	McpWriteGrants,
@@ -243,7 +244,10 @@ export const backup = {
 		execute: () => http.post<S3BackupStatus>('/api/backup/s3/execute', {}, { timeout: 3_600_000 }),
 		list: () => http.get<S3Archive[]>('/api/backup/s3/backups', quiet),
 		/** Replaces all data with the archive; the server restarts on success. */
-		restore: (key: string, password: string) => http.post<null>('/api/backup/s3/restore', { key, password }, { timeout: 3_600_000 })
+		restore: (key: string, password: string) => http.post<null>('/api/backup/s3/restore', { key, password }, { timeout: 3_600_000 }),
+		/** First run (no administrator): restore from S3 with explicit connection details. */
+		restoreFresh: (body: S3FreshRestore, setupToken: string) =>
+			http.post<null>('/api/backup/s3/restore', body, { headers: { 'X-Setup-Token': setupToken }, timeout: 3_600_000, quiet: true })
 	},
 	/** Unauthenticated liveness probe used while the server restarts. */
 	status: (options?: RequestOptions) => http.get<Status>('/api/system/status', { quiet: true, timeout: 3000, ...options })

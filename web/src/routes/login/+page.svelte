@@ -32,6 +32,9 @@
 	let setupMode = $state<'admin' | 'restore'>('admin');
 	let restoreFile = $state<FileList | null>(null);
 	let restorePassword = $state('');
+	/** Where the backup to restore comes from. */
+	let restoreSource = $state<'file' | 's3'>('file');
+	let s3 = $state({ s3CompatibleHost: '', region: 'us-east-1', bucketName: '', accessKeyID: '', secretAccessKey: '', pathStyle: true, key: '' });
 	/** `restarting` while waiting for the server to come back after a restore. */
 	let restorePhase = $state<'idle' | 'restarting' | 'done'>('idle');
 	let restoreSlow = $state(false);
@@ -90,10 +93,17 @@
 		e.preventDefault();
 		error = null;
 		const file = restoreFile?.[0];
-		if (!file) return void (error = 'Choose the backup file.');
+		if (restoreSource === 'file' && !file) return void (error = 'Choose the backup file.');
+		if (restoreSource === 's3' && (!s3.bucketName.trim() || !s3.key.trim())) return void (error = 'The bucket and the backup key are required.');
 		busy = true;
 		const before = await backup.status();
-		const r = await backup.restore(file, restorePassword, setupToken.trim());
+		const r =
+			restoreSource === 's3'
+				? await backup.s3.restoreFresh(
+						{ ...s3, s3CompatibleHost: s3.s3CompatibleHost.trim(), bucketName: s3.bucketName.trim(), key: s3.key.trim(), password: restorePassword },
+						setupToken.trim()
+					)
+				: await backup.restore(file as File, restorePassword, setupToken.trim());
 		busy = false;
 		if (!r.ok) {
 			error = setupTokenError(r.error.status, r.error.text);
@@ -119,6 +129,7 @@
 		restorePhase = 'done';
 		restorePassword = '';
 		setupToken = '';
+		s3.secretAccessKey = '';
 		await check();
 	}
 
@@ -179,11 +190,32 @@
 			{#if setupMode === 'restore'}
 				<h2>Restore from a backup</h2>
 				<p class="muted">
-					Replaces this fresh instance with a backup downloaded from Settings › Backup. Paste the one-time setup token the server printed to its log. The server
+					Replaces this fresh instance with a backup downloaded from Settings › Backup, or one stored in S3-compatible storage. Paste the one-time setup token the server printed to its log. The server
 					restarts once the backup is accepted.
 				</p>
 				<form class="form" onsubmit={restore}>
-					<label>Backup file <input class="input" type="file" required accept=".gz,.enc,.tgz,application/gzip,application/octet-stream" bind:files={restoreFile} /></label>
+					<fieldset class="source">
+						<legend>Backup source</legend>
+						<label class="inline"><input type="radio" name="restore-source" value="file" bind:group={restoreSource} /> File</label>
+						<label class="inline"><input type="radio" name="restore-source" value="s3" bind:group={restoreSource} /> S3-compatible storage</label>
+					</fieldset>
+					{#if restoreSource === 'file'}
+						<label>Backup file <input class="input" type="file" required accept=".gz,.enc,.tgz,application/gzip,application/octet-stream" bind:files={restoreFile} /></label>
+					{:else}
+						<label
+							>Endpoint <span class="hint">Empty for AWS; https, or http on this machine only.</span>
+							<input class="input mono" autocomplete="off" spellcheck="false" placeholder="https://s3.example.com" bind:value={s3.s3CompatibleHost} />
+						</label>
+						<label>Region <input class="input" autocomplete="off" bind:value={s3.region} /></label>
+						<label>Bucket <input class="input" autocomplete="off" required bind:value={s3.bucketName} /></label>
+						<label>Access key ID <input class="input mono" autocomplete="off" spellcheck="false" bind:value={s3.accessKeyID} /></label>
+						<label>Secret access key <input class="input" type="password" autocomplete="off" bind:value={s3.secretAccessKey} /></label>
+						<label class="inline"><input type="checkbox" bind:checked={s3.pathStyle} /> Path-style addressing</label>
+						<label
+							>Backup key <span class="hint">Object key, e.g. <code class="mono">crane/crane-backup-….tar.gz</code>.</span>
+							<input class="input mono" autocomplete="off" spellcheck="false" required bind:value={s3.key} />
+						</label>
+					{/if}
 					<label
 						>Backup password <span class="hint">Leave empty for an unencrypted backup.</span>
 						<input class="input" type="password" autocomplete="off" bind:value={restorePassword} />
@@ -298,5 +330,16 @@
 		justify-content: center;
 		text-decoration: none;
 		color: var(--fg);
+	}
+	.source {
+		border: 0;
+		padding: 0;
+		margin: 0;
+		display: flex;
+		gap: 16px;
+	}
+	.source legend {
+		padding: 0;
+		margin-bottom: 4px;
 	}
 </style>

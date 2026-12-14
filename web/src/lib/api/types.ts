@@ -455,3 +455,15 @@ export interface LdapSettings {
 
 /** `LDAPSettings` as written: like {@link LdapSettings}, plus the reader password (empty keeps the stored one). */
 export type LdapSettingsInput = Omit<LdapSettings, 'URL' | 'ServerType' | 'PasswordSet'> & { Password?: string };
+
+/** `POST /api/backup/s3/restore` on a fresh instance: connection details and the archive key. */
+export interface S3FreshRestore {
+	key: string;
+	password: string;
+	s3CompatibleHost: string;
+	region: string;
+	bucketName: string;
+	accessKeyID: string;
+	secretAccessKey: string;
+	pathStyle: boolean;
+}
