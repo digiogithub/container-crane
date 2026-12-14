@@ -141,3 +141,153 @@ async fn refuses_to_import_into_a_used_database() {
     let err = AppState::open(config(&data, &source, None)).await.unwrap_err();
     assert!(format!("{err:#}").contains("already has users"), "{err:#}");
 }
+
+/// `--import-from-url`: a second instance imports a running one through the
+/// compatible API (here another container-crane), with an administrator API key.
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_through_the_api_of_a_running_instance() {
+    let src_dir = tempfile::tempdir().unwrap();
+    let pw = src_dir.path().join("pw");
+    std::fs::write(&pw, "admin-password-123").unwrap();
+    let cfg = Config::parse_from([
+        "container-crane",
+        "--data",
+        src_dir.path().join("data").to_str().unwrap(),
+        "--admin-password-file",
+        pw.to_str().unwrap(),
+        "--docker-bin",
+        "/bin/true",
+    ]);
+    let state = AppState::from_parts(
+        cfg,
+        crane_store::Store::in_memory().await.unwrap(),
+        crane_store::crypto::SecretBox::new(&[3u8; 32]).unwrap(),
+    )
+    .await
+    .unwrap();
+    let source = crane_server::api::router(state);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+    let app = source.clone();
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+
+    let (_, v) =
+        call(&source, "POST", "/api/auth", None, Some(json!({"Username": "admin", "Password": "admin-password-123"})))
+            .await;
+    let admin = v["jwt"].as_str().unwrap().to_owned();
+    let a = Some(admin.as_str());
+    let (_, dev) = call(
+        &source,
+        "POST",
+        "/api/users",
+        a,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let (_, team) = call(&source, "POST", "/api/teams", a, Some(json!({"Name": "ops"}))).await;
+    let (st, _) = call(
+        &source,
+        "POST",
+        "/api/team_memberships",
+        a,
+        Some(json!({"UserID": dev["Id"], "TeamID": team["Id"], "Role": 2})),
+    )
+    .await;
+    assert!(st.is_success());
+    let (_, env) = call(
+        &source,
+        "POST",
+        "/api/crane/environments",
+        a,
+        Some(json!({"name": "local", "kind": "docker", "url": "unix:///var/run/none.sock"})),
+    )
+    .await;
+    let env_id = env["id"].as_i64().unwrap();
+    call(&source, "POST", "/api/crane/role-bindings", a, Some(json!({"subject": {"kind": "user", "id": dev["Id"]}, "scope": {"kind": "environment", "id": env_id}, "role": "standard_user"}))).await;
+    let (st, r) = call(&source, "POST", "/api/registries", a, Some(json!({"Name": "priv", "Type": 3, "URL": "registry.example:5000", "Authentication": true, "Username": "u", "Password": "p"}))).await;
+    assert!(st.is_success(), "{r}");
+    let (st, s) = call(&source, "POST", &format!("/api/stacks/create/standalone/string?endpointId={env_id}"), a, Some(json!({"Name": "web", "StackFileContent": "services:\n  web:\n    image: nginx\n", "Env": [{"name": "A", "value": "1"}]}))).await;
+    assert!(st.is_success(), "{s}");
+    let (_, key) = call(
+        &source,
+        "POST",
+        "/api/users/1/tokens",
+        a,
+        Some(json!({"description": "migrate", "password": "admin-password-123"})),
+    )
+    .await;
+
+    // A non-admin key is refused; then the real import.
+    let dst = tempfile::tempdir().unwrap();
+    let key_file = dst.path().join("key");
+    let new_pw = dst.path().join("pw");
+    std::fs::write(&new_pw, "new-admin-password-456\n").unwrap();
+    let open = |key: &str, data: &str| {
+        std::fs::write(&key_file, key).unwrap();
+        AppState::open(Config::parse_from([
+            "container-crane",
+            "--data",
+            dst.path().join(data).to_str().unwrap(),
+            "--import-from-url",
+            &base,
+            "--import-api-key-file",
+            key_file.to_str().unwrap(),
+            "--admin-password-file",
+            new_pw.to_str().unwrap(),
+        ]))
+    };
+    let (_, jwt) =
+        call(&source, "POST", "/api/auth", None, Some(json!({"Username": "dev", "Password": "dev-password-123"})))
+            .await;
+    let (_, dev_key) = call(
+        &source,
+        "POST",
+        &format!("/api/users/{}/tokens", dev["Id"]),
+        jwt["jwt"].as_str(),
+        Some(json!({"description": "x", "password": "dev-password-123"})),
+    )
+    .await;
+    let (_, eps) = call(&source, "GET", "/api/endpoints", a, None).await;
+    assert_eq!(eps[0]["UserAccessPolicies"][dev["Id"].to_string()]["RoleId"], 3, "{eps}");
+    let (_, eps) = call(&source, "GET", "/api/endpoints", jwt["jwt"].as_str(), None).await;
+    assert_eq!(eps[0]["UserAccessPolicies"], json!({}), "policies are for administrators only");
+    let Err(err) = open(dev_key["rawAPIKey"].as_str().unwrap(), "refused").await else {
+        panic!("non-admin key accepted")
+    };
+    assert!(format!("{err:#}").contains("administrator"), "{err:#}");
+
+    let state = open(key["rawAPIKey"].as_str().unwrap(), "data").await.unwrap();
+    let app = crane_server::api::router(state.clone());
+    let (st, v) =
+        call(&app, "POST", "/api/auth", None, Some(json!({"Username": "admin", "Password": "new-admin-password-456"})))
+            .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let t = v["jwt"].as_str().unwrap().to_owned();
+    let (st, _) =
+        call(&app, "POST", "/api/auth", None, Some(json!({"Username": "dev", "Password": "dev-password-123"}))).await;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "passwords cannot come through the API");
+    let (_, users) = call(&app, "GET", "/api/users", Some(&t), None).await;
+    assert_eq!(users.as_array().unwrap().len(), 2);
+    let (_, m) = call(&app, "GET", "/api/team_memberships", Some(&t), None).await;
+    assert_eq!(m.as_array().unwrap().len(), 1);
+    let (_, regs) = call(&app, "GET", "/api/registries", Some(&t), None).await;
+    assert_eq!(regs[0]["Username"], "u");
+    let (_, stacks) = call(&app, "GET", "/api/stacks", Some(&t), None).await;
+    let sid = stacks[0]["Id"].as_i64().unwrap();
+    assert_eq!(stacks[0]["Env"][0]["value"], "1");
+    let (_, f) = call(&app, "GET", &format!("/api/stacks/{sid}/file"), Some(&t), None).await;
+    assert!(f["StackFileContent"].as_str().unwrap().contains("nginx"), "{f}");
+    let (_, b) = call(&app, "GET", "/api/crane/role-bindings", Some(&t), None).await;
+    assert_eq!(b.as_array().unwrap().len(), 1, "{b}");
+
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(dst.path().join("data/import-report.json")).unwrap()).unwrap();
+    assert_eq!(report["source"], base.as_str());
+    let warnings = report["warnings"].to_string();
+    assert!(warnings.contains("through the API") && warnings.contains("registry 1"), "{warnings}");
+    drop(app);
+    drop(state);
+    // Second start: already imported, the source is not contacted again.
+    std::fs::write(&key_file, "invalid").unwrap();
+    assert!(open("invalid", "data").await.is_ok());
+}

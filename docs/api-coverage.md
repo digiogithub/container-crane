@@ -46,7 +46,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 
 | Method | Path | Status | Notes | Test |
 |---|---|---|---|---|
-| GET | `/api/endpoints` | 🟡 | filtered by access; no paging/filters yet; access policies empty | `docker_proxy.rs::*` |
+| GET | `/api/endpoints` | 🟡 | filtered by access; no paging/filters yet; `User/TeamAccessPolicies` from role bindings (admins only) | `docker_proxy.rs::*` |
 | GET | `/api/endpoints/{id}` | ✅ | | `docker_proxy.rs::snapshots_feed_compatible_status` |
 | POST | `/api/endpoints` (multipart) | 🟡 | `EndpointCreationType` 1 (socket or tcp, TLS file parts), 2 (Docker agent; Kubernetes agents not detected yet), 5; Azure/Edge refused | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | PUT | `/api/endpoints/{id}` | 🟡 | Name, URL (Docker), PublicURL, GroupID, TagIDs; TLS/credentials via the native API | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
@@ -55,6 +55,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; no resource-control filtering, no hijacked attach | `docker_proxy.rs::*` |
 | ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
 | — | Docker environments through a standard agent | 🟡 | ECDSA P-256 signature (`AGENT_SECRET` supported), agent certificate pinned on creation/first contact; proxy, snapshots, exec; no compose stacks, no multi-node `X-PortainerAgent-Target` yet | `agent.rs::*` (contract test against a real agent: `real_agent_accepts_our_signature`, ignored) |
+| GET (ws) | `/api/websocket/kubernetes-shell?endpointId=` | ✅ | kubectl shell in a per-user pod with RBAC generated from the user's access (ADR 0007) | `kubectl_shell.rs::kubectl_shell_has_the_users_rights_only` (ignored, k3s) |
 | GET | `/api/kubernetes/config?ids[]=` | ✅ | kubeconfig pointing at our Kubernetes proxy with the caller's own credential (JWT or API key; API keys also accepted as bearer); HTTPS only, since kubectl drops tokens over HTTP | `kubeconfig.rs::kubectl_through_the_proxy_with_user_rights` (ignored, real kubectl + k3s) |
 | GET/POST | `/api/endpoint_groups` | ✅ | `AssociatedEndpoints` moves environments; access policies via role bindings | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | GET/PUT/DELETE | `/api/endpoint_groups/{id}` | ✅ | Unassigned (1) cannot be deleted; members go back to it | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
@@ -110,6 +111,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/POST | `/api/registries` | 🟡 | password write-only, stored encrypted; no per-environment registry access yet (any user who may pull uses them) | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | GET/PUT/DELETE | `/api/registries/{id}` | ✅ | empty password on update keeps the stored one | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | — | pull credentials | ✅ | `images/create` gets `X-Registry-Auth` by image host, or from an upstream `{"registryId": N}` reference; compose gets a temporary `config.json` | `stacks.rs::private_registry_pulls_and_compose_deploys` (ignored, local registry) |
+| — | build credentials | ✅ | `POST /build` through the Docker proxy streams the context and gets `X-Registry-Config` with the stored credentials (unless the client sent one) | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | * | settings, templates, ECR token exchange, registry browsing | ⬜ M2/M3 | | |
 
 ## Data import (not an endpoint)
@@ -119,3 +121,12 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 memberships, groups, tags, environments (same ids; TLS files re-encrypted), access
 policies, API keys (digests kept), compose and Kubernetes stacks (files copied), instance
 id, registries (passwords re-encrypted) and the agent signing key. Test: `import.rs::*`, `crates/crane-migrate/tests/*`.
+
+`--import-from-url <url>` (`--import-api-key-file`, `--admin-password-file`,
+`--import-tls-skip-verify`) imports a running instance through this same compatible API
+when its data directory is not reachable: users, teams, memberships, tags, groups,
+environments, access policies, registries and stack files. The API does not serve
+secrets, so user passwords, API keys, TLS files, registry passwords and the agent key
+are not imported (the report lists each); the importing administrator gets the
+password from `--admin-password-file`. Test: `import.rs::imports_through_the_api_of_a_running_instance`
+(container-crane as the source).

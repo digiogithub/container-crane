@@ -34,10 +34,22 @@ while still answering CE-style API calls.
 - **Kubernetes**: namespace access lists per environment (users/teams). Users whose
   roles in the environment are all namespace-scoped (Standard user, Read-only user) see
   only granted namespaces plus `default`; Helpdesk, Operator and Environment
-  administrator act on the whole environment (amended 2026-12-14). Enforced both by
-  our API layer and, for the web kubectl shell and kubeconfig download, by a per-user
-  ServiceAccount (`crane-user-{id}`) with RoleBindings generated from our roles
-  (cluster-admin only for environment administrators).
+  administrator act on the whole environment (amended 2026-12-14). Enforced by our
+  API layer (the Kubernetes proxy, also used by the downloaded kubeconfig, which
+  carries the user's own credential) and, for the web kubectl shell, by a per-user
+  ServiceAccount (`crane-user-{id}` in namespace `crane-shell`) with bindings
+  generated from our roles on each session (amended 2026-12-14):
+  - global or environment administrator → `cluster-admin`;
+  - create + delete (Standard user) → `edit`;
+  - otherwise `view`, plus `crane-shell-secrets-read` with secret read (Helpdesk) and
+    `crane-shell-operate` (exec, pod delete, patch/scale workloads) with operate or
+    exec (Operator);
+  - namespace-restricted users get RoleBindings only in their namespaces plus
+    `default`; others get ClusterRoleBindings.
+  Bindings no longer wanted are deleted on the next session, and all of them when
+  access is gone. The shell runs in its own non-root pod with a read-only root
+  filesystem and a one-hour lifetime, deleted when the websocket closes; never in
+  the container-crane container.
 - Policy evaluation is a pure function in `crane-core::rbac` (`authorize(subject,
   action, resource) -> Decision`) so it is exhaustively unit-tested. Docker/Kubernetes
   proxy responses are filtered per item for list endpoints.

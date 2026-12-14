@@ -60,6 +60,19 @@ pub fn x_registry_auth(a: &RegistryAuth) -> String {
     base64::engine::general_purpose::URL_SAFE.encode(body.to_string())
 }
 
+/// `X-Registry-Config` for `POST /build`: base64url JSON map of registry → credentials,
+/// so private base images can be pulled.
+pub fn x_registry_config(auths: &[RegistryAuth]) -> String {
+    let mut map = serde_json::Map::new();
+    for a in auths {
+        let server = normalise_server(&a.server);
+        let server = if server == DOCKER_HUB { "https://index.docker.io/v1/".to_owned() } else { server };
+        map.entry(server.clone())
+            .or_insert_with(|| json!({"username": a.username, "password": a.password, "serveraddress": server}));
+    }
+    base64::engine::general_purpose::URL_SAFE.encode(serde_json::Value::Object(map).to_string())
+}
+
 /// Upstream clients send `X-Registry-Auth: base64({"registryId": N})` to mean "use the
 /// stored credentials of registry N". Returns N when the header has that shape.
 pub fn registry_id_reference(header: &str) -> Option<i64> {

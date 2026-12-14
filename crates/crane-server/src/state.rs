@@ -101,6 +101,8 @@ impl AppState {
             crate::import::run(&store, &secrets, data, dir, config.import_key_file.as_deref())
                 .await
                 .context("importing the existing data store")?;
+        } else if let Some(url) = &config.import_from_url {
+            crate::import::run_api(&store, &secrets, data, &config, url).await.context("importing through the API")?;
         }
         Self::from_parts(config, store, secrets).await
     }

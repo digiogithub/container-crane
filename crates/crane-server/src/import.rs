@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use crane_core::model::{EnvironmentKind, GlobalRole};
 use crane_docker::engine::TlsMaterial;
-use crane_migrate::portainer::{Plan, Source};
+use crane_migrate::portainer::{API_BUCKETS, ApiSnapshot, Plan, Source};
 use crane_store::crypto::SecretBox;
 use crane_store::{EnvVar, NewEnvironment, NewStack, NewUser, Store};
 use serde::Serialize;
@@ -78,8 +78,12 @@ pub async fn run(
     };
     let bytes = std::fs::read(&db_path).with_context(|| format!("reading {}", db_path.display()))?;
     let plan = Source::open(bytes, key.as_deref())?.plan()?;
-    let mut report = apply(store, secrets, data, dir, plan).await?;
+    let mut report = apply(store, secrets, data, Some(dir), plan).await?;
     report.source = db_path.display().to_string();
+    finish(store, data, report).await
+}
+
+async fn finish(store: &Store, data: &Path, report: Report) -> anyhow::Result<Option<Report>> {
     store.set_setting(MARKER, &report.source).await?;
     std::fs::write(data.join("import-report.json"), serde_json::to_vec_pretty(&report)?)?;
     for w in &report.warnings {
@@ -94,23 +98,146 @@ pub async fn run(
     Ok(Some(report))
 }
 
-async fn apply(store: &Store, secrets: &SecretBox, data: &Path, dir: &Path, plan: Plan) -> anyhow::Result<Report> {
+/// Fetches a snapshot through the compatible API of a running instance.
+async fn snapshot(url: &str, key: &str, skip_verify: bool) -> anyhow::Result<(ApiSnapshot, i64)> {
+    let base = url.trim_end_matches('/');
+    if !(base.starts_with("https://") || base.starts_with("http://")) {
+        bail!("--import-from-url must be an http(s) URL");
+    }
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .danger_accept_invalid_certs(skip_verify)
+        .user_agent(concat!("container-crane/", env!("CARGO_PKG_VERSION")))
+        .build()?;
+    let get = |path: String| {
+        let http = http.clone();
+        let url = format!("{base}{path}");
+        async move {
+            let res = http.get(&url).header("X-API-Key", key).send().await.with_context(|| format!("GET {path}"))?;
+            let status = res.status();
+            if !status.is_success() {
+                bail!("GET {path}: HTTP {status}");
+            }
+            res.json::<serde_json::Value>().await.with_context(|| format!("GET {path}: not JSON"))
+        }
+    };
+    let me = get("/api/users/me".into()).await?;
+    if me["Role"] != 1 {
+        bail!("the API key must belong to an administrator of the source");
+    }
+    let me_id = me["Id"].as_i64().context("GET /api/users/me: no Id")?;
+    let status = get("/api/status".into()).await?;
+    let mut snap = ApiSnapshot {
+        version: status["Version"].as_str().unwrap_or_default().to_owned(),
+        instance_id: status["InstanceID"].as_str().map(str::to_owned),
+        ..Default::default()
+    };
+    for (bucket, path) in API_BUCKETS {
+        let v = get(path.into()).await?;
+        let items = v.as_array().cloned().with_context(|| format!("GET {path}: not a list"))?;
+        snap.buckets.insert(bucket.into(), items);
+    }
+    let stacks: Vec<(i64, i64)> =
+        snap.buckets["stacks"].iter().filter_map(|s| Some((s["Id"].as_i64()?, s["Type"].as_i64()?))).collect();
+    for (id, kind) in stacks {
+        if kind == 1 {
+            continue; // Swarm stacks are skipped by the import
+        }
+        let f = get(format!("/api/stacks/{id}/file")).await?;
+        if let Some(c) = f["StackFileContent"].as_str() {
+            snap.stack_files.insert(id, c.to_owned());
+        }
+    }
+    Ok((snap, me_id))
+}
+
+/// Runs the API import if this database is still empty (see `run`).
+pub async fn run_api(
+    store: &Store,
+    secrets: &SecretBox,
+    data: &Path,
+    config: &crate::config::Config,
+    url: &str,
+) -> anyhow::Result<Option<Report>> {
+    if let Some(from) = store.setting::<String>(MARKER).await? {
+        tracing::info!(%from, "data already imported; skipping --import-from-url");
+        return Ok(None);
+    }
+    if store.count_users().await? > 0 {
+        bail!("--import-from-url needs an empty container-crane database, but this one already has users");
+    }
+    let key_path = config.import_api_key_file.as_deref().context("--import-api-key-file is required")?;
+    let key = std::fs::read_to_string(key_path).with_context(|| format!("reading {}", key_path.display()))?;
+    let pw_path = config.admin_password_file.as_deref().context("--admin-password-file is required")?;
+    let pw = std::fs::read_to_string(pw_path).with_context(|| format!("reading {}", pw_path.display()))?;
+    let (snap, me) = snapshot(url, key.trim(), config.import_tls_skip_verify).await?;
+    let plan = snap.plan()?;
+    let mut report = apply(store, secrets, data, None, plan).await?;
+    let hash = crane_auth::password::hash(pw.trim_end_matches(['\n', '\r']))?;
+    store.set_password_hash(me, &hash).await.context("setting the administrator password")?;
+    report.source = url.to_owned();
+    finish(store, data, report).await
+}
+
+/// Writes an imported stack's entry file under `<data>/compose/<id>/`.
+fn write_entry(data: &Path, id: i64, entry: &str, content: &str) -> anyhow::Result<()> {
+    let rel = Path::new(entry);
+    if rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        bail!("entry point {entry:?} is not a relative path");
+    }
+    let path = data.join("compose").join(id.to_string()).join(rel);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, content)?;
+    Ok(())
+}
+
+async fn apply(
+    store: &Store,
+    secrets: &SecretBox,
+    data: &Path,
+    dir: Option<&Path>,
+    plan: Plan,
+) -> anyhow::Result<Report> {
     let mut r =
         Report { schema_version: plan.schema_version.clone(), warnings: plan.warnings.clone(), ..Default::default() };
     if let Some(id) = &plan.instance_id {
         store.set_setting("instance_id", id).await?;
     }
     // Keep the agent key so agents that pinned the old server keep trusting us.
+    let has_agents = plan.environments.iter().any(|e| e.kind == EnvironmentKind::DockerAgent);
+    let Some(dir) = dir else {
+        if has_agents {
+            r.warnings.push(
+                "agent environments: the source's agent key is not available through the API; set --agent-secret \
+                 to the agents' AGENT_SECRET or re-associate them"
+                    .into(),
+            );
+        }
+        return apply_records(store, secrets, data, None, plan, r).await;
+    };
     match std::fs::read_to_string(dir.join("portainer.key")) {
         Ok(pem) => match crane_docker::agent::AgentSigner::from_pem(&pem) {
             Ok(_) => crate::state::store_agent_key(store, secrets, &pem).await?,
             Err(e) => r.warnings.push(format!("portainer.key not usable ({e}): agents must be re-associated")),
         },
-        Err(_) if plan.environments.iter().any(|e| e.kind == EnvironmentKind::DockerAgent) => {
+        Err(_) if has_agents => {
             r.warnings.push("no portainer.key: agent environments must be re-associated".into());
         }
         Err(_) => {}
     }
+    apply_records(store, secrets, data, Some(dir), plan, r).await
+}
+
+async fn apply_records(
+    store: &Store,
+    secrets: &SecretBox,
+    data: &Path,
+    dir: Option<&Path>,
+    plan: Plan,
+    mut r: Report,
+) -> anyhow::Result<Report> {
     for u in &plan.users {
         let role = if u.admin { GlobalRole::Admin } else { GlobalRole::User };
         store
@@ -159,7 +286,7 @@ async fn apply(store: &Store, secrets: &SecretBox, data: &Path, dir: &Path, plan
             .with_context(|| format!("environment {}", e.name))?;
         if let (Some(t), EnvironmentKind::Docker) = (&e.tls, e.kind) {
             let read = |p: &Option<String>| -> Option<String> {
-                let path = source_path(dir, p.as_deref()?);
+                let path = source_path(dir?, p.as_deref()?);
                 match std::fs::read_to_string(&path) {
                     Ok(s) => Some(s),
                     Err(err) => {
@@ -239,10 +366,18 @@ async fn apply(store: &Store, secrets: &SecretBox, data: &Path, dir: &Path, plan
             .with_context(|| format!("stack {}", s.name))?;
         store.set_stack_origin(rec.id, &s.created_by, s.created_at).await?;
         store.set_stack_status(rec.id, 1, "").await?;
-        let from = source_path(dir, &s.project_path);
-        let to = data.join("compose").join(rec.id.to_string());
-        if let Err(e) = copy_dir(&from, &to) {
-            r.warnings.push(format!("stack {} ({}): files not copied from {}: {e}", s.id, s.name, from.display()));
+        if let Some(content) = &s.content {
+            if let Err(e) = write_entry(data, rec.id, &s.entry_point, content) {
+                r.warnings.push(format!("stack {} ({}): file not written: {e}", s.id, s.name));
+            }
+        } else if let Some(dir) = dir {
+            let from = source_path(dir, &s.project_path);
+            let to = data.join("compose").join(rec.id.to_string());
+            if let Err(e) = copy_dir(&from, &to) {
+                r.warnings.push(format!("stack {} ({}): files not copied from {}: {e}", s.id, s.name, from.display()));
+            }
+        } else {
+            r.warnings.push(format!("stack {} ({}): no file content available", s.id, s.name));
         }
         r.stacks += 1;
     }

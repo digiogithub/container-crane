@@ -309,6 +309,8 @@ pub struct PlanStack {
     pub swarm_id: Option<String>,
     /// Source directory with the stack files (absolute, under the source data dir).
     pub project_path: String,
+    /// Entry file content, when the source is an API snapshot (no file tree).
+    pub content: Option<String>,
     pub created_by: String,
     pub created_at: i64,
 }
@@ -379,6 +381,92 @@ fn role_of(id: i64) -> Option<BuiltinRole> {
     if id == 0 { Some(BuiltinRole::StandardUser) } else { BuiltinRole::from_id(id) }
 }
 
+/// Where plan records come from: a database file, or an API snapshot.
+trait Records {
+    fn records<T: DeserializeOwned>(&self, bucket: &str) -> Result<Vec<T>, ImportError>;
+    fn stack_file(&self, _id: i64) -> Option<String> {
+        None
+    }
+    fn is_api(&self) -> bool {
+        false
+    }
+}
+
+impl Records for Source {
+    fn records<T: DeserializeOwned>(&self, bucket: &str) -> Result<Vec<T>, ImportError> {
+        Source::records(self, bucket)
+    }
+}
+
+/// Records read through the compatible HTTP API of a running instance. Secrets are
+/// not served by that API: passwords, API keys, TLS files and registry passwords are
+/// missing, and the plan says so in its warnings.
+#[derive(Debug, Clone, Default)]
+pub struct ApiSnapshot {
+    /// Product version reported by `/api/status`.
+    pub version: String,
+    pub instance_id: Option<String>,
+    /// Records by bucket name (`users`, `teams`, `team_membership`, `tags`,
+    /// `endpoint_groups`, `endpoints`, `registries`, `stacks`).
+    pub buckets: BTreeMap<String, Vec<serde_json::Value>>,
+    /// Entry file of each stack, by stack id.
+    pub stack_files: BTreeMap<i64, String>,
+}
+
+/// The API paths whose responses fill [`ApiSnapshot::buckets`].
+pub const API_BUCKETS: [(&str, &str); 8] = [
+    ("users", "/api/users"),
+    ("teams", "/api/teams"),
+    ("team_membership", "/api/team_memberships"),
+    ("tags", "/api/tags"),
+    ("endpoint_groups", "/api/endpoint_groups"),
+    ("endpoints", "/api/endpoints"),
+    ("registries", "/api/registries"),
+    ("stacks", "/api/stacks"),
+];
+
+impl Records for ApiSnapshot {
+    fn records<T: DeserializeOwned>(&self, bucket: &str) -> Result<Vec<T>, ImportError> {
+        let Some(items) = self.buckets.get(bucket) else { return Ok(vec![]) };
+        items
+            .iter()
+            .enumerate()
+            .map(|(i, v)| {
+                serde_json::from_value(v.clone()).map_err(|e| ImportError::Record {
+                    bucket: bucket.into(),
+                    key: i.to_string(),
+                    message: e.to_string(),
+                })
+            })
+            .collect()
+    }
+    fn stack_file(&self, id: i64) -> Option<String> {
+        self.stack_files.get(&id).cloned()
+    }
+    fn is_api(&self) -> bool {
+        true
+    }
+}
+
+impl ApiSnapshot {
+    /// Builds the plan. The version is the product version (the API does not expose
+    /// the schema version); only 2.x is accepted.
+    pub fn plan(&self) -> Result<Plan, ImportError> {
+        if parse_version(&self.version).is_none_or(|v| v.0 != 2) {
+            return Err(ImportError::Version(self.version.clone()));
+        }
+        let mut p =
+            Plan { schema_version: self.version.clone(), instance_id: self.instance_id.clone(), ..Plan::default() };
+        p.warnings.push(
+            "imported through the API: user passwords, API keys, TLS files and registry passwords are not \
+             available that way; users must get new passwords (or sign in with SSO)"
+                .into(),
+        );
+        build(self, &mut p)?;
+        Ok(p)
+    }
+}
+
 impl Source {
     /// `key_file` holds the raw bytes of the secret file for `portainer.edb`.
     pub fn open(data: Vec<u8>, key_file: Option<&[u8]>) -> Result<Self, ImportError> {
@@ -444,17 +532,25 @@ impl Source {
         p.schema_version = version.schema_version;
         p.instance_id = version.instance_id;
 
-        for u in self.records::<UserRec>("users")? {
+        build(self, &mut p)?;
+        Ok(p)
+    }
+}
+
+fn build<R: Records>(records: &R, p: &mut Plan) -> Result<(), ImportError> {
+    let api = records.is_api();
+    {
+        for u in records.records::<UserRec>("users")? {
             let hash = (!u.password.is_empty()).then_some(u.password);
             p.users.push(PlanUser { id: u.id, username: u.username, password_hash: hash, admin: u.role == 1 });
         }
-        for t in self.records::<TeamRec>("teams")? {
+        for t in records.records::<TeamRec>("teams")? {
             p.teams.push((t.id, t.name));
         }
-        for m in self.records::<MembershipRec>("team_membership")? {
+        for m in records.records::<MembershipRec>("team_membership")? {
             p.memberships.push((m.team_id, m.user_id, m.role == 1));
         }
-        for t in self.records::<TagRec>("tags")? {
+        for t in records.records::<TagRec>("tags")? {
             p.tags.push((t.id, t.name));
         }
         let mut policy = |subject_kind: &str, id: &str, pol: &Policy, scope: Scope, warnings: &mut Vec<String>| {
@@ -466,7 +562,7 @@ impl Source {
             let subject = if subject_kind == "user" { Subject::User(sid) } else { Subject::Team(sid) };
             p.bindings.push(RoleBinding { subject, scope, role });
         };
-        for g in self.records::<GroupRec>("endpoint_groups")? {
+        for g in records.records::<GroupRec>("endpoint_groups")? {
             for (id, pol) in &g.user_access_policies {
                 policy("user", id, pol, Scope::EnvironmentGroup(g.id), &mut p.warnings);
             }
@@ -475,7 +571,7 @@ impl Source {
             }
             p.groups.push(PlanGroup { id: g.id, name: g.name, description: g.description, tag_ids: g.tag_ids });
         }
-        for e in self.records::<EndpointRec>("endpoints")? {
+        for e in records.records::<EndpointRec>("endpoints")? {
             let Some(kind) = kind_of(e.kind) else {
                 p.warnings
                     .push(format!("environment {} ({}): type {} is not supported, skipped", e.id, e.name, e.kind));
@@ -499,11 +595,17 @@ impl Source {
             for (id, pol) in &e.team_access_policies {
                 policy("team", id, pol, Scope::Environment(e.id), &mut p.warnings);
             }
+            if api && e.tls.tls && !e.tls.skip_verify {
+                p.warnings.push(format!(
+                    "environment {} ({}): TLS files are not available through the API; upload them again",
+                    e.id, e.name
+                ));
+            }
             let tls = e.tls.tls.then(|| PlanTls {
                 skip_verify: e.tls.skip_verify,
-                ca_path: e.tls.ca.filter(|s| !s.is_empty()),
-                cert_path: e.tls.cert.filter(|s| !s.is_empty()),
-                key_path: e.tls.key.filter(|s| !s.is_empty()),
+                ca_path: e.tls.ca.filter(|s| !s.is_empty() && !api),
+                cert_path: e.tls.cert.filter(|s| !s.is_empty() && !api),
+                key_path: e.tls.key.filter(|s| !s.is_empty() && !api),
             });
             let url =
                 if kind == EnvironmentKind::KubernetesLocal { "https://kubernetes.default.svc".into() } else { e.url };
@@ -518,7 +620,7 @@ impl Source {
                 tls,
             });
         }
-        for k in self.records::<ApiKeyRec>("api_key")? {
+        for k in records.records::<ApiKeyRec>("api_key")? {
             p.api_keys.push(PlanApiKey {
                 user_id: k.user_id,
                 description: k.description,
@@ -528,10 +630,16 @@ impl Source {
                 last_used: (k.last_used > 0).then_some(k.last_used),
             });
         }
-        for r in self.records::<RegistryRec>("registries")? {
+        for r in records.records::<RegistryRec>("registries")? {
             if r.kind == 7 {
                 p.warnings.push(format!(
                     "registry {} ({}): ECR token exchange is not supported yet; check it after import",
+                    r.id, r.name
+                ));
+            }
+            if api && r.authentication {
+                p.warnings.push(format!(
+                    "registry {} ({}): its password is not available through the API; set it again",
                     r.id, r.name
                 ));
             }
@@ -545,7 +653,7 @@ impl Source {
                 password: (r.authentication && !r.password.is_empty()).then_some(r.password),
             });
         }
-        for s in self.records::<StackRec>("stacks")? {
+        for s in records.records::<StackRec>("stacks")? {
             if s.git_config.as_ref().is_some_and(|g| !g.is_null()) {
                 p.warnings
                     .push(format!("stack {} ({}): Git settings are not imported yet; the files are", s.id, s.name));
@@ -560,13 +668,14 @@ impl Source {
                 env: s.env.into_iter().map(|e| (e.name, e.value)).collect(),
                 namespace: (!s.namespace.is_empty()).then_some(s.namespace),
                 swarm_id: (!s.swarm_id.is_empty()).then_some(s.swarm_id),
+                content: records.stack_file(s.id),
                 project_path: s.project_path,
                 created_by: s.created_by,
                 created_at: s.creation_date,
             });
         }
-        Ok(p)
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -587,6 +696,39 @@ mod tests {
         assert_eq!(role_of(9), None);
         assert_eq!(kind_of(3), None);
         assert_eq!(kind_of(5), Some(EnvironmentKind::KubernetesLocal));
+    }
+
+    #[test]
+    fn api_snapshot_plans_without_secrets() {
+        use serde_json::json;
+        let mut s = ApiSnapshot { version: "2.27.9".into(), instance_id: Some("i".into()), ..Default::default() };
+        s.buckets.insert(
+            "users".into(),
+            vec![json!({"Id": 1, "Username": "admin", "Role": 1}), json!({"Id": 2, "Username": "dev", "Role": 2})],
+        );
+        s.buckets.insert(
+            "endpoints".into(),
+            vec![json!({"Id": 3, "Name": "tls", "Type": 1, "URL": "tcp://h:2376", "GroupId": 1,
+                        "TLSConfig": {"TLS": true, "TLSCACert": "/data/tls/3/ca.pem"},
+                        "UserAccessPolicies": {"2": {"RoleId": 0}}})],
+        );
+        s.buckets.insert(
+            "registries".into(),
+            vec![json!({"Id": 1, "Name": "r", "Type": 3, "URL": "r.example", "Authentication": true, "Username": "u"})],
+        );
+        s.buckets.insert(
+            "stacks".into(),
+            vec![json!({"Id": 4, "Name": "web", "Type": 2, "EndpointId": 3, "EntryPoint": "docker-compose.yml"})],
+        );
+        s.stack_files.insert(4, "services: {}".into());
+        let p = s.plan().unwrap();
+        assert!(p.users.iter().all(|u| u.password_hash.is_none()));
+        assert_eq!(p.environments[0].tls.as_ref().unwrap().ca_path, None);
+        assert_eq!(p.bindings.len(), 1);
+        assert_eq!(p.registries[0].password, None);
+        assert_eq!(p.stacks[0].content.as_deref(), Some("services: {}"));
+        assert_eq!(p.warnings.len(), 3, "{:?}", p.warnings);
+        assert!(ApiSnapshot { version: "1.24.0".into(), ..Default::default() }.plan().is_err());
     }
 
     #[test]

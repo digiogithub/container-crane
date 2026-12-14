@@ -46,6 +46,37 @@ fn to_compat(e: &Environment, snaps: &[crane_store::Snapshot]) -> Endpoint {
     }
 }
 
+type PolicyMap = serde_json::Map<String, serde_json::Value>;
+
+/// `UserAccessPolicies` / `TeamAccessPolicies` of a scope, from our role bindings
+/// (`{"<id>": {"RoleId": n}}`). Shown to administrators only, as upstream.
+pub(crate) async fn access_policies(
+    state: &AppState,
+    auth: &Auth,
+) -> ApiResult<impl Fn(crane_core::rbac::Scope) -> (PolicyMap, PolicyMap) + use<>> {
+    let bindings: Vec<crane_core::rbac::RoleBinding> = if auth.principal.is_admin() {
+        state.store().role_bindings().await?.into_iter().map(|(_, b)| b).collect()
+    } else {
+        vec![]
+    };
+    Ok(move |scope| {
+        let (mut users, mut teams) = (PolicyMap::new(), PolicyMap::new());
+        for b in bindings.iter().filter(|b| b.scope == scope) {
+            let v = serde_json::json!({"RoleId": b.role.id()});
+            match b.subject {
+                crane_core::rbac::Subject::User(id) => users.insert(id.to_string(), v),
+                crane_core::rbac::Subject::Team(id) => teams.insert(id.to_string(), v),
+            };
+        }
+        (users, teams)
+    })
+}
+
+fn with_policies(mut e: Endpoint, policies: &impl Fn(crane_core::rbac::Scope) -> (PolicyMap, PolicyMap)) -> Endpoint {
+    (e.user_access_policies, e.team_access_policies) = policies(crane_core::rbac::Scope::Environment(e.id));
+    e
+}
+
 pub(crate) async fn access(state: &AppState, auth: &Auth, env: &Environment) -> ApiResult<Access> {
     let bindings = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
     Ok(effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &bindings))
@@ -68,7 +99,8 @@ async fn visible(state: &AppState, auth: &Auth) -> ApiResult<Vec<Environment>> {
 /// `GET /api/endpoints` (compatible).
 pub async fn compat_list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<Endpoint>>> {
     let snaps = state.store().snapshots().await?;
-    Ok(Json(visible(&state, &auth).await?.iter().map(|e| to_compat(e, &snaps)).collect()))
+    let policies = access_policies(&state, &auth).await?;
+    Ok(Json(visible(&state, &auth).await?.iter().map(|e| with_policies(to_compat(e, &snaps), &policies)).collect()))
 }
 
 /// Compatible view of one environment with its latest snapshot.
@@ -82,7 +114,8 @@ pub async fn compat_get(State(state): State<AppState>, auth: Auth, Path(id): Pat
     if !access(&state, &auth, &env).await?.has_any() {
         return Err(ApiError::forbidden("No access to this environment"));
     }
-    Ok(Json(to_compat(&env, &state.store().snapshots().await?)))
+    let policies = access_policies(&state, &auth).await?;
+    Ok(Json(with_policies(to_compat(&env, &state.store().snapshots().await?), &policies)))
 }
 
 /// Native environment payload.
@@ -372,12 +405,16 @@ pub async fn create_user(State(state): State<AppState>, auth: Auth, body: Bytes)
 }
 
 /// `/images/create`, optionally behind an API version prefix (`/v1.45/images/create`).
-fn is_image_create(path: &str) -> bool {
-    let rest = match path.strip_prefix("/v").and_then(|r| r.split_once('/')) {
+/// Engine path without its API version prefix (`/v1.45/build` → `/build`).
+fn unversioned(path: &str) -> String {
+    match path.strip_prefix("/v").and_then(|r| r.split_once('/')) {
         Some((ver, r)) if !ver.is_empty() && ver.chars().all(|c| c.is_ascii_digit() || c == '.') => format!("/{r}"),
         _ => path.to_owned(),
-    };
-    rest == "/images/create"
+    }
+}
+
+fn is_image_create(path: &str) -> bool {
+    unversioned(path) == "/images/create"
 }
 
 #[cfg(test)]
@@ -440,6 +477,18 @@ pub async fn docker_proxy(
             None => {
                 parts.headers.remove("x-registry-auth");
             }
+        }
+    }
+    if parts.method == axum::http::Method::POST
+        && unversioned(parts.uri.path()) == "/build"
+        && !parts.headers.contains_key("x-registry-config")
+        && acc.allows(Permission::RegistryUse)
+    {
+        let auths = state.registry_auths().await.map_err(ApiError::internal)?;
+        if !auths.is_empty() {
+            let v = axum::http::HeaderValue::try_from(crane_docker::registry::x_registry_config(&auths))
+                .map_err(|_| ApiError::bad_request("Invalid registry configuration"))?;
+            parts.headers.insert("x-registry-config", v);
         }
     }
     let res = crane_docker::proxy::forward(&client, &addr, axum::http::Request::from_parts(parts, body))

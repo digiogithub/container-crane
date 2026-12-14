@@ -46,6 +46,10 @@ API.
 - **Secondary path: online import via the source API** (admin credentials or API key):
   for when the volume is not reachable. It cannot recover password hashes or secrets the
   API does not return; users are created without passwords (SSO or reset required).
+  Implemented as `--import-from-url` with an administrator API key (amended
+  2026-12-14): the same plan builder as the offline path reads an API snapshot; the
+  administrator owning the key gets the password from `--admin-password-file`, so
+  someone can sign in to set the others' passwords.
 - The source is never modified; rollback is "start the old image again".
 
 ## Alternatives

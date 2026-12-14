@@ -111,8 +111,24 @@ pub struct Config {
     /// Import a reference-product data directory (holding `portainer.db` or
     /// `portainer.edb`, `compose/`, `tls/`) on first start. Refused when our database
     /// already has users that did not come from this import; skipped once imported.
-    #[arg(long, env = "CRANE_IMPORT_PORTAINER")]
+    #[arg(long, env = "CRANE_IMPORT_PORTAINER", conflicts_with = "import_from_url")]
     pub import_portainer: Option<PathBuf>,
+
+    /// Import from a running instance through its compatible API on first start
+    /// (when its data directory is not reachable). Lossy: passwords, API keys, TLS
+    /// files and registry passwords are not served by that API. Needs
+    /// `--import-api-key-file` (an administrator's key) and `--admin-password-file`,
+    /// which becomes the password of that administrator here.
+    #[arg(long, env = "CRANE_IMPORT_FROM_URL", requires_all = ["import_api_key_file", "admin_password_file"])]
+    pub import_from_url: Option<String>,
+
+    /// File holding the source administrator's API key for `--import-from-url`.
+    #[arg(long, env = "CRANE_IMPORT_API_KEY_FILE")]
+    pub import_api_key_file: Option<PathBuf>,
+
+    /// Accept the source's TLS certificate without verification (self-signed 9443).
+    #[arg(long, env = "CRANE_IMPORT_TLS_SKIP_VERIFY")]
+    pub import_tls_skip_verify: bool,
 
     /// Key file of an encrypted source database (`/run/secrets/portainer` upstream).
     #[arg(long, env = "CRANE_IMPORT_KEY_FILE")]
@@ -130,6 +146,16 @@ pub struct Config {
     /// `docker` CLI used for compose stacks (needs the compose plugin).
     #[arg(long, env = "CRANE_DOCKER_BIN", default_value = "docker")]
     pub docker_bin: PathBuf,
+
+    /// Image of the web kubectl shell pod (needs `sh`, `sleep` and `kubectl`; runs as
+    /// a non-root user with a read-only root filesystem).
+    #[arg(long, env = "CRANE_KUBECTL_SHELL_IMAGE", default_value = "docker.io/alpine/kubectl:1.37.4")]
+    pub kubectl_shell_image: String,
+
+    /// Namespace, in each Kubernetes environment, for kubectl shell pods and the
+    /// per-user ServiceAccounts (created when missing).
+    #[arg(long, env = "CRANE_KUBECTL_SHELL_NAMESPACE", default_value = "crane-shell")]
+    pub kubectl_shell_namespace: String,
 
     /// Timeout of one compose operation, in seconds.
     #[arg(long, env = "CRANE_COMPOSE_TIMEOUT", default_value_t = 900)]

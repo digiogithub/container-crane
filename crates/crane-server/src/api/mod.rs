@@ -94,6 +94,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/websocket/exec", get(ws::exec))
         .route("/api/websocket/attach", get(ws::attach))
         .route("/api/websocket/pod", get(ws::pod))
+        .route("/api/websocket/kubernetes-shell", get(ws::kubectl_shell))
         .route("/api/crane/environments", get(environments::list).post(environments::create))
         .route("/api/crane/environments/{id}", delete(environments::delete))
         .route("/api/crane/role-bindings", get(environments::list_bindings).post(environments::put_binding))

@@ -37,6 +37,14 @@ async fn mock_engine(dir: &std::path::Path) -> String {
         .route("/volumes", get(|| async { axum::Json(json!({"Volumes": [{"Name": "v"}]})) }))
         .route("/containers/create", post(|| async { (StatusCode::CREATED, axum::Json(json!({"Id": "new"}))) }))
         .route(
+            "/v1.45/build",
+            post(|headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
+                let config = headers.get("x-registry-config").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+                axum::Json(json!({"config": config, "len": body.len()}))
+            })
+            .layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route(
             "/v1.45/images/create",
             post(|headers: axum::http::HeaderMap| async move {
                 // Echo what the engine received so tests can check credential injection.
@@ -667,6 +675,23 @@ async fn registries_crud_and_pull_credentials() {
     let res = t.router.clone().oneshot(req).await.unwrap();
     let echo: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
     assert_eq!(decode_auth(&echo)["username"], "me");
+
+    // Builds get every stored credential (private base images); the context streams.
+    let ctx = vec![7u8; 5 * 1024 * 1024];
+    let req = Request::post(format!("/api/endpoints/{id}/docker/v1.45/build?t=app:1"))
+        .header("Authorization", format!("Bearer {}", t.admin))
+        .header("Content-Type", "application/x-tar")
+        .body(Body::from(ctx))
+        .unwrap();
+    let res = t.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let echo: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(echo["len"], 5 * 1024 * 1024, "large build contexts pass");
+    let cfg: Value = serde_json::from_slice(
+        &base64::engine::general_purpose::URL_SAFE.decode(echo["config"].as_str().unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(cfg["ghcr.io"]["password"], "tok");
 
     // Update keeps the password when none is given; disabling auth drops it.
     let (s, r) =

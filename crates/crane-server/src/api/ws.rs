@@ -1,6 +1,8 @@
 //! Websocket bridges for interactive streams (ADR 0005).
 //!
-//! `GET /api/websocket/pod` does the same for a Kubernetes pod container.
+//! `GET /api/websocket/pod` does the same for a Kubernetes pod container, and
+//! `GET /api/websocket/kubernetes-shell?endpointId=` for a kubectl shell pod started
+//! for the caller (see `crane_kube::shell`).
 //!
 //! `GET /api/websocket/exec?endpointId=<env>&id=<execId>` upgrades to a websocket and
 //! bridges it to `POST /exec/{id}/start` on the engine (hijacked TCP stream), the same
@@ -307,6 +309,83 @@ pub async fn pod(
         })
         .await;
         exec.abort();
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ShellQuery {
+    #[serde(rename = "endpointId")]
+    endpoint_id: i64,
+}
+
+/// Lifetime of one kubectl shell session.
+const SHELL_LIFETIME: std::time::Duration = std::time::Duration::from_secs(3600);
+
+pub async fn kubectl_shell(
+    State(state): State<AppState>,
+    auth: Auth,
+    Query(q): Query<ShellQuery>,
+    ws: WebSocketUpgrade,
+) -> ApiResult<Response> {
+    let env = state.store().environment(q.endpoint_id).await?;
+    if !env.kind.is_kubernetes() {
+        return Err(ApiError::bad_request("Not a Kubernetes environment"));
+    }
+    let acc = {
+        let b = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
+        effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &b)
+    };
+    let namespaces = if acc.admin || !acc.namespace_restricted {
+        Default::default()
+    } else {
+        state.store().namespaces_for(env.id, auth.user.id, &auth.principal.teams).await?
+    };
+    let client = state.kube_client(&env).await.map_err(|e| {
+        ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Kubernetes environment", e.to_string())
+    })?;
+    let Ok(grant) = crane_kube::shell::grant(&acc, &namespaces) else {
+        if let Err(e) = crane_kube::shell::revoke(&client, auth.user.id).await {
+            tracing::warn!(env = env.id, user = auth.user.id, error = %e, "revoking kubectl shell bindings failed");
+        }
+        return Err(ApiError::forbidden("No Kubernetes access in this environment"));
+    };
+    let spec = crane_kube::shell::ShellSpec {
+        namespace: state.config().kubectl_shell_namespace.clone(),
+        user_id: auth.user.id,
+        image: state.config().kubectl_shell_image.clone(),
+        grant,
+        lifetime: SHELL_LIFETIME,
+    };
+    let suffix = uuid::Uuid::new_v4().simple().to_string()[..8].to_owned();
+    let pod = crane_kube::shell::start(&client, &spec, &suffix).await.map_err(|e| {
+        tracing::warn!(env = env.id, user = auth.user.id, error = %e, "kubectl shell failed to start");
+        ApiError::new(StatusCode::BAD_GATEWAY, "Unable to start the kubectl shell", e.to_string())
+    })?;
+    let ns = spec.namespace.clone();
+    let started = crane_kube::exec::PodExec::start(client.clone(), &ns, &pod, Some("shell"), vec!["sh".into()]).await;
+    let mut exec = match started {
+        Ok(e) => e,
+        Err(e) => {
+            crane_kube::shell::stop(&client, &ns, &pod).await;
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Exec failed", e.to_string()));
+        }
+    };
+    let Some((stdin, stdout)) = exec.io() else {
+        exec.abort();
+        crane_kube::shell::stop(&client, &ns, &pod).await;
+        return Err(ApiError::new(StatusCode::BAD_GATEWAY, "Exec stream not available", ""));
+    };
+    let resizer = exec.resizer();
+    tracing::info!(env = env.id, user = auth.user.id, %pod, "kubectl shell started");
+    Ok(ws.on_upgrade(move |socket| async move {
+        let session = bridge(socket, stdout, stdin, move |c, r| {
+            let resizer = resizer.clone();
+            async move { resizer.resize(c, r).await }
+        });
+        // The pod ends itself after its lifetime; close the socket then too.
+        let _ = tokio::time::timeout(SHELL_LIFETIME, session).await;
+        exec.abort();
+        crane_kube::shell::stop(&client, &ns, &pod).await;
     }))
 }
 

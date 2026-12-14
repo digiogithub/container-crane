@@ -12,6 +12,13 @@ rules:
   - apiGroups: [""]
     resources: ["serviceaccounts", "namespaces"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  # web kubectl shell pods (namespace CRANE_KUBECTL_SHELL_NAMESPACE)
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["create", "get"]
   - apiGroups: ["rbac.authorization.k8s.io"]
     resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
     verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "bind", "escalate"]

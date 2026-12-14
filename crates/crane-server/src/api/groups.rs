@@ -35,6 +35,18 @@ fn group(g: GroupRecord) -> EndpointGroup {
     }
 }
 
+fn with_policies(
+    mut g: EndpointGroup,
+    policies: &impl Fn(
+        crane_core::rbac::Scope,
+    ) -> (serde_json::Map<String, serde_json::Value>, serde_json::Map<String, serde_json::Value>),
+) -> EndpointGroup {
+    let (u, t) = policies(crane_core::rbac::Scope::EnvironmentGroup(g.id));
+    g.user_access_policies = u.into_iter().collect();
+    g.team_access_policies = t.into_iter().collect();
+    g
+}
+
 fn name(n: &str) -> ApiResult<&str> {
     let n = n.trim();
     if n.is_empty() || n.len() > 128 { Err(ApiError::bad_request("Invalid name")) } else { Ok(n) }
@@ -64,7 +76,8 @@ pub async fn delete_tag(State(state): State<AppState>, auth: Auth, Path(id): Pat
 /// `GET /api/endpoint_groups` (admin).
 pub async fn list_groups(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<EndpointGroup>>> {
     auth.require_admin()?;
-    Ok(Json(state.store().groups().await?.into_iter().map(group).collect()))
+    let policies = super::environments::access_policies(&state, &auth).await?;
+    Ok(Json(state.store().groups().await?.into_iter().map(|g| with_policies(group(g), &policies)).collect()))
 }
 
 /// `GET /api/endpoint_groups/{id}` (admin).
@@ -74,7 +87,8 @@ pub async fn get_group(
     Path(id): Path<i64>,
 ) -> ApiResult<Json<EndpointGroup>> {
     auth.require_admin()?;
-    Ok(Json(group(state.store().group(id).await?)))
+    let policies = super::environments::access_policies(&state, &auth).await?;
+    Ok(Json(with_policies(group(state.store().group(id).await?), &policies)))
 }
 
 /// `POST /api/endpoint_groups` (admin).

@@ -11,3 +11,4 @@ pub mod nodes;
 pub mod permissions;
 pub mod proxy;
 pub mod scope;
+pub mod shell;
