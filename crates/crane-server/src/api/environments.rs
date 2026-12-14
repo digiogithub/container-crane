@@ -46,7 +46,7 @@ fn to_compat(e: &Environment, snaps: &[crane_store::Snapshot]) -> Endpoint {
     }
 }
 
-async fn access(state: &AppState, auth: &Auth, env: &Environment) -> ApiResult<Access> {
+pub(crate) async fn access(state: &AppState, auth: &Auth, env: &Environment) -> ApiResult<Access> {
     let bindings = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
     Ok(effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &bindings))
 }

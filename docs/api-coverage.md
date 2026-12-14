@@ -55,6 +55,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; no resource-control filtering, no hijacked attach | `docker_proxy.rs::*` |
 | ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
 | — | Docker environments through a standard agent | 🟡 | ECDSA P-256 signature (`AGENT_SECRET` supported), agent certificate pinned on creation/first contact; proxy, snapshots, exec; no compose stacks, no multi-node `X-PortainerAgent-Target` yet | `agent.rs::*` (contract test against a real agent: `real_agent_accepts_our_signature`, ignored) |
+| GET | `/api/kubernetes/config?ids[]=` | ✅ | kubeconfig pointing at our Kubernetes proxy with the caller's own credential (JWT or API key; API keys also accepted as bearer); HTTPS only, since kubectl drops tokens over HTTP | `kubeconfig.rs::kubectl_through_the_proxy_with_user_rights` (ignored, real kubectl + k3s) |
 | GET/POST | `/api/endpoint_groups` | ✅ | `AssociatedEndpoints` moves environments; access policies via role bindings | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | GET/PUT/DELETE | `/api/endpoint_groups/{id}` | ✅ | Unassigned (1) cannot be deleted; members go back to it | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | PUT/DELETE | `/api/endpoint_groups/{id}/endpoints/{endpointId}` | ✅ | | `docker_proxy.rs::groups_tags_and_endpoint_updates` |

@@ -56,6 +56,23 @@ impl Auth {
     }
 }
 
+/// API keys we issue (`ccr_`) or imported (`ptr_`).
+pub(crate) fn is_api_key(token: &str) -> bool {
+    token.starts_with("ccr_") || token.starts_with("ptr_")
+}
+
+/// The credential the caller authenticated with (to hand to tools such as kubectl).
+pub(crate) fn raw_credential(headers: &HeaderMap) -> Option<String> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
+    bearer
+        .or_else(|| headers.get("x-api-key").and_then(|v| v.to_str().ok()))
+        .or_else(|| cookie_value(headers, SESSION_COOKIE))
+        .map(str::to_owned)
+}
+
 fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|kv| {
         let (k, v) = kv.trim().split_once('=')?;
@@ -84,7 +101,16 @@ impl FromRequestParts<AppState> for Auth {
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")));
-        let api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+        let mut api_key = headers.get("x-api-key").and_then(|v| v.to_str().ok());
+        // kubectl can only send bearer tokens: accept API keys there too (JWTs never
+        // start with these prefixes).
+        let bearer = match bearer {
+            Some(t) if is_api_key(t) => {
+                api_key = api_key.or(Some(t));
+                None
+            }
+            other => other,
+        };
 
         let (user, method) = if let Some(token) = bearer {
             (user_from_jwt(state, token).await?, AuthMethod::Bearer)

@@ -6,6 +6,10 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+/// Request extension set by the HTTPS listener (so handlers know the scheme).
+#[derive(Debug, Clone, Copy)]
+pub struct OverTls;
+
 #[derive(Debug, Error)]
 pub enum TlsError {
     #[error("reading {0}: {1}")]

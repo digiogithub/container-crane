@@ -44,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
             h.graceful_shutdown(Some(std::time::Duration::from_secs(10)));
         });
         let addr = config.bind_https;
-        let app = app.clone();
+        let app = app.clone().layer(axum::Extension(crane_server::tls::OverTls));
         tracing::info!(%addr, self_signed = m.self_signed, "HTTPS listening");
         servers.spawn(async move {
             axum_server::bind_rustls(addr, tls)
