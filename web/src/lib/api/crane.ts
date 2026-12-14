@@ -6,7 +6,11 @@ import type {
 	EndpointGroup,
 	EndpointUpdate,
 	NamespaceAccess,
+	Registry,
+	RegistryPayload,
 	Stack,
+	StackCreateRepository,
+	StackGitUpdate,
 	StackEnvVar,
 	Tag,
 	Team,
@@ -117,7 +121,22 @@ export const stacks = {
 	update: (id: number, env: number, body: StackUpdate) => http.put<Stack>(`/api/stacks/${id}`, body, { query: { endpointId: env }, timeout: 120_000 }),
 	start: (id: number, env: number) => http.post<Stack>(`/api/stacks/${id}/start`, undefined, { query: { endpointId: env }, timeout: 120_000 }),
 	stop: (id: number, env: number) => http.post<Stack>(`/api/stacks/${id}/stop`, undefined, { query: { endpointId: env }, timeout: 120_000 }),
-	remove: (id: number, env: number) => http.delete(`/api/stacks/${id}`, { query: { endpointId: env }, timeout: 120_000 })
+	remove: (id: number, env: number) => http.delete(`/api/stacks/${id}`, { query: { endpointId: env }, timeout: 120_000 }),
+	/** Clones the repository and deploys (compose: in the background; Kubernetes: applied before returning). */
+	createRepository: (env: number, family: 'docker' | 'kubernetes', body: StackCreateRepository) =>
+		http.post<Stack>(`/api/stacks/create/${family === 'kubernetes' ? 'kubernetes' : 'standalone'}/repository`, body, { query: { endpointId: env }, timeout: 330_000 }),
+	/** Pulls the repository and redeploys, optionally with a new reference and variables. */
+	gitRedeploy: (id: number, env: number, body: StackGitUpdate) => http.put<Stack>(`/api/stacks/${id}/git/redeploy`, body, { query: { endpointId: env }, timeout: 330_000 }),
+	/** Changes git settings (reference, credentials, auto-update) without redeploying. */
+	gitUpdate: (id: number, env: number, body: StackGitUpdate) => http.post<Stack>(`/api/stacks/${id}/git`, body, { query: { endpointId: env } })
+};
+
+export const registries = {
+	list: (options?: RequestOptions) => http.get<Registry[]>('/api/registries', options),
+	get: (id: number) => http.get<Registry>(`/api/registries/${id}`),
+	create: (body: RegistryPayload) => http.post<Registry>('/api/registries', body),
+	update: (id: number, body: Partial<RegistryPayload>) => http.put<Registry>(`/api/registries/${id}`, body),
+	remove: (id: number) => http.delete(`/api/registries/${id}`)
 };
 
 export const roleBindings = {

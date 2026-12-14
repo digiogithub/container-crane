@@ -68,7 +68,7 @@ export interface RoleBinding {
 // ---------------------------------------------------------------------------
 // Environments.
 
-export type EnvironmentKind = 'docker' | 'kubernetes_local' | 'kubernetes_kubeconfig' | (string & {});
+export type EnvironmentKind = 'docker' | 'docker_agent' | 'kubernetes_local' | 'kubernetes_kubeconfig' | (string & {});
 
 /** `GET /api/crane/environments` (native). */
 export interface Environment {
@@ -150,6 +150,26 @@ export interface StackEnvVar {
 	value: string;
 }
 
+/** Git settings of a stack deployed from a repository (the password is never returned). */
+export interface StackGitConfig {
+	URL: string;
+	ReferenceName: string;
+	ConfigFilePath: string;
+	/** Commit currently deployed. */
+	ConfigHash: string;
+	TLSSkipVerify: boolean;
+	Authentication: { Username: string; Password: string } | null;
+}
+
+export interface StackAutoUpdate {
+	/** e.g. `5m`, `1h`; empty when polling is off. */
+	Interval: string;
+	/** Webhook UUID; empty when off. */
+	Webhook: string;
+	ForcePullImage: boolean;
+	ForceUpdate: boolean;
+}
+
 export interface Stack {
 	Id: number;
 	Name: string;
@@ -158,10 +178,81 @@ export interface Stack {
 	Status: StackStatus;
 	Env: StackEnvVar[] | null;
 	Namespace?: string;
+	EntryPoint?: string;
 	CreationDate: number;
 	CreatedBy: string;
 	UpdateDate: number;
 	UpdatedBy: string;
+	GitConfig?: StackGitConfig | null;
+	AutoUpdate?: StackAutoUpdate | null;
+	Webhook?: string;
+}
+
+/** `AutoUpdate` of the repository payloads. */
+export interface AutoUpdatePayload {
+	Interval: string;
+	Webhook: string;
+	ForcePullImage: boolean;
+}
+
+/** `POST /api/stacks/create/{standalone,kubernetes}/repository` body. */
+export interface StackCreateRepository {
+	/** Compose stacks. */
+	Name?: string;
+	/** Kubernetes stacks. */
+	StackName?: string;
+	Namespace?: string;
+	RepositoryURL: string;
+	RepositoryReferenceName: string;
+	/** Compose stacks. */
+	ComposeFile?: string;
+	/** Kubernetes stacks. */
+	ManifestFile?: string;
+	RepositoryAuthentication: boolean;
+	RepositoryUsername?: string;
+	RepositoryPassword?: string;
+	Env?: StackEnvVar[];
+	AutoUpdate?: AutoUpdatePayload | null;
+	TLSSkipVerify: boolean;
+}
+
+/** `POST /api/stacks/{id}/git` and `PUT /api/stacks/{id}/git/redeploy` body (absent = keep). */
+export interface StackGitUpdate {
+	RepositoryReferenceName?: string;
+	RepositoryAuthentication?: boolean;
+	RepositoryUsername?: string;
+	RepositoryPassword?: string;
+	Env?: StackEnvVar[];
+	AutoUpdate?: AutoUpdatePayload;
+	TLSSkipVerify?: boolean;
+	Prune?: boolean;
+	PullImage?: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Registries (compatible API).
+
+/** 1 Quay, 2 Azure, 3 custom, 4 GitLab, 5 ProGet, 6 Docker Hub, 7 ECR, 8 GitHub. */
+export type RegistryType = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
+
+export interface Registry {
+	Id: number;
+	Type: RegistryType;
+	Name: string;
+	URL: string;
+	BaseURL: string;
+	Authentication: boolean;
+	Username: string;
+}
+
+/** `POST /api/registries` / `PUT /api/registries/{id}` body (update: absent keeps, empty password keeps). */
+export interface RegistryPayload {
+	Name: string;
+	Type: RegistryType;
+	URL: string;
+	Authentication: boolean;
+	Username?: string;
+	Password?: string;
 }
 
 // ---------------------------------------------------------------------------

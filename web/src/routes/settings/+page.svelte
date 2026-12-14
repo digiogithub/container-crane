@@ -12,6 +12,8 @@
 	import GroupsTags from './GroupsTags.svelte';
 	import NamespaceAccess from './NamespaceAccess.svelte';
 	import Activity from './Activity.svelte';
+	import Registries from './Registries.svelte';
+	import { downloadKubeconfig } from '#lib/kubeconfig-download.ts';
 
 	const TABS = [
 		{ id: 'general', label: 'General', admin: false },
@@ -22,6 +24,7 @@
 		{ id: 'access', label: 'Access control', admin: true },
 		{ id: 'namespaces', label: 'Namespace access', admin: true },
 		{ id: 'groups', label: 'Groups & tags', admin: true },
+		{ id: 'registries', label: 'Registries', admin: true },
 		{ id: 'activity', label: 'Activity log', admin: true }
 	] as const;
 	type Tab = (typeof TABS)[number]['id'];
@@ -85,6 +88,14 @@
 					<dd>{session.user.Id}</dd>
 				</dl>
 			</section>
+
+			<section class="card">
+				<h2>kubectl access</h2>
+				<p class="muted">
+					A kubeconfig for every Kubernetes environment you can reach. kubectl talks to the clusters through this server, with your permissions and namespace access. It needs this page to be served over HTTPS.
+				</p>
+				<button class="btn" type="button" onclick={() => downloadKubeconfig()}>Download kubeconfig</button>
+			</section>
 		{/if}
 	{:else if tab === 'keys'}
 		<ApiKeys />
@@ -100,6 +111,8 @@
 		<NamespaceAccess />
 	{:else if tab === 'groups'}
 		<GroupsTags />
+	{:else if tab === 'registries'}
+		<Registries />
 	{:else}
 		<Activity />
 	{/if}

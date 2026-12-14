@@ -190,6 +190,9 @@ async fn create_repository(
         .find(|f| !f.trim().is_empty())
         .map(|f| f.trim().to_owned())
         .unwrap_or_else(|| default_path.into());
+    if path.is_empty() {
+        return Err(ApiError::bad_request("ManifestFile is required"));
+    }
     let vars = env_vars(&p.env)?;
     let namespace = if kind == KUBERNETES {
         let ns = p.namespace.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| "default".into());

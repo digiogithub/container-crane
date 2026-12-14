@@ -13,8 +13,9 @@
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { validateYaml, type YamlReport } from '#lib/workers/yaml-client.ts';
 	import { bytes, dateTime } from '#lib/format.ts';
+	import { AGENT_PORT, agentRunSnippet, agentUrl, randomSecret } from '#lib/agent.ts';
 
-	type Mode = 'docker_socket' | 'docker_tcp' | 'kubeconfig' | 'kubernetes_local';
+	type Mode = 'docker_socket' | 'docker_tcp' | 'agent' | 'kubeconfig' | 'kubernetes_local';
 
 	let createOpen = $state(false);
 	let mode = $state<Mode>('docker_socket');
@@ -32,6 +33,20 @@
 	let tlsCert = $state('');
 	let tlsKey = $state('');
 	let tlsSkip = $state(false);
+
+	// Agent.
+	let agentSecretOn = $state(false);
+	let agentSecret = $state('');
+	const snippet = $derived(agentRunSnippet({ secret: agentSecretOn ? agentSecret : undefined }));
+
+	async function copySnippet() {
+		try {
+			await navigator.clipboard.writeText(snippet);
+			toasts.success('Copied to the clipboard.');
+		} catch {
+			toasts.warn('Copy failed: select the command and copy it manually.');
+		}
+	}
 
 	// Edit.
 	let groupList = $state<EndpointGroup[]>([]);
@@ -98,6 +113,7 @@
 		if (m === 'docker_socket') url = 'unix:///var/run/docker.sock';
 		else if (m === 'docker_tcp') url = 'tcp://';
 		else url = '';
+		if (m === 'agent' && !agentSecret) agentSecret = randomSecret();
 	}
 
 	function openCreate() {
@@ -108,6 +124,8 @@
 		tlsOn = false;
 		tlsCa = tlsCert = tlsKey = '';
 		tlsSkip = false;
+		agentSecretOn = false;
+		agentSecret = '';
 		setMode('docker_socket');
 		createOpen = true;
 	}
@@ -157,6 +175,11 @@
 			config = kubeconfig;
 		} else if (mode === 'kubernetes_local') {
 			kind = 'kubernetes_local';
+		} else if (mode === 'agent') {
+			const normalized = agentUrl(url);
+			if (!normalized) return void (formError = `Use the agent's host and port, e.g. 10.0.0.5:${AGENT_PORT}.`);
+			kind = 'docker_agent';
+			url = normalized;
 		} else {
 			const problem = urlProblem();
 			if (problem) return void (formError = problem);
@@ -287,13 +310,14 @@
 	{/each}
 </div>
 
-<Modal bind:open={createOpen} title="Add environment" wide={mode === 'kubeconfig'}>
+<Modal bind:open={createOpen} title="Add environment" wide={mode === 'kubeconfig' || mode === 'agent'}>
 	<form id="env-create" class="form" onsubmit={create}>
 		<label>Name <input class="input" required bind:value={name} placeholder="local" /></label>
 		<fieldset class="modes">
 			<legend class="sr-only">Type</legend>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'docker_socket'} onchange={() => setMode('docker_socket')} /> Docker (local socket)</label>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'docker_tcp'} onchange={() => setMode('docker_tcp')} /> Docker (TCP API)</label>
+			<label class="inline"><input type="radio" name="mode" checked={mode === 'agent'} onchange={() => setMode('agent')} /> Docker (agent)</label>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'kubeconfig'} onchange={() => setMode('kubeconfig')} /> Kubernetes (kubeconfig)</label>
 			<label class="inline"><input type="radio" name="mode" checked={mode === 'kubernetes_local'} onchange={() => setMode('kubernetes_local')} /> Kubernetes (in-cluster)</label>
 		</fieldset>
@@ -323,6 +347,30 @@
 					<label class="inline"><input type="checkbox" bind:checked={tlsSkip} /> Skip server certificate verification (encrypted, not authenticated)</label>
 				{/if}
 			{/if}
+		{:else if mode === 'agent'}
+			<p class="muted">
+				Reaches a remote Docker host through the standard agent (compatible with existing Portainer agents). The server trusts the agent's certificate the first time it connects and refuses a different one afterwards.
+			</p>
+			<div>
+				<p class="step">1. Start the agent on the Docker host</p>
+				<pre class="snippet mono">{snippet}</pre>
+				<div class="btn-row"><button class="btn small" type="button" onclick={copySnippet}>Copy command</button></div>
+			</div>
+			<label class="inline"><input type="checkbox" bind:checked={agentSecretOn} /> Use a shared secret (recommended)</label>
+			{#if agentSecretOn}
+				<label
+					>Shared secret <span class="hint"
+						>The agent only accepts a server that knows it. Start this server with the same value (<code>AGENT_SECRET</code> environment variable or <code>--agent-secret</code>); it applies to every agent it talks to.</span
+					>
+					<input class="input mono" bind:value={agentSecret} />
+				</label>
+			{:else}
+				<p class="hint">Without a secret, the agent trusts the first server that contacts it. Restrict port {AGENT_PORT} to this server's address.</p>
+			{/if}
+			<label
+				>2. Agent address <span class="hint">Host or IP of the Docker host and the agent port, e.g. 10.0.0.5:{AGENT_PORT}.</span>
+				<input class="input mono" required bind:value={url} placeholder="10.0.0.5:{AGENT_PORT}" />
+			</label>
 		{:else if mode === 'kubeconfig'}
 			<label
 				>Kubeconfig <span class="hint">Stored encrypted on the server. The current context is used.</span>
@@ -426,6 +474,21 @@
 	}
 	footer {
 		margin-top: auto;
+	}
+	.step {
+		margin: 0 0 6px;
+		font-weight: 600;
+		font-size: 13px;
+	}
+	.snippet {
+		margin: 0 0 8px;
+		padding: 10px 12px;
+		overflow-x: auto;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		background: var(--bg-muted);
+		font-size: 12.5px;
+		white-space: pre;
 	}
 	.modes {
 		display: grid;

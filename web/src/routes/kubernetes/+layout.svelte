@@ -5,6 +5,7 @@
 	import { kubeNav } from '#lib/commands/navigation.ts';
 	import { kubeNs } from '#lib/stores/kube-namespace.svelte.ts';
 	import { envs } from '#lib/stores/environments.svelte.ts';
+	import { downloadKubeconfig } from '#lib/kubeconfig-download.ts';
 
 	let { children: content }: { children: Snippet } = $props();
 
@@ -25,14 +26,24 @@
 
 <EnvGate family="kubernetes">
 	{#snippet children()}
-		{#if !clusterScoped && !detail}
-			<div class="ns">
-				<label for="k8s-ns" class="muted">Namespace</label>
-				<select id="k8s-ns" class="input" value={kubeNs.current} onchange={(e) => kubeNs.set(e.currentTarget.value)}>
-					<option value="">All namespaces</option>
-					{#each kubeNs.names as ns (ns)}<option value={ns}>{ns}</option>{/each}
-					{#if kubeNs.current && !kubeNs.names.includes(kubeNs.current)}<option value={kubeNs.current}>{kubeNs.current}</option>{/if}
-				</select>
+		{#if !detail}
+			<div class="toolbar">
+				{#if !clusterScoped}
+					<div class="ns">
+						<label for="k8s-ns" class="muted">Namespace</label>
+						<select id="k8s-ns" class="input" value={kubeNs.current} onchange={(e) => kubeNs.set(e.currentTarget.value)}>
+							<option value="">All namespaces</option>
+							{#each kubeNs.names as ns (ns)}<option value={ns}>{ns}</option>{/each}
+							{#if kubeNs.current && !kubeNs.names.includes(kubeNs.current)}<option value={kubeNs.current}>{kubeNs.current}</option>{/if}
+						</select>
+					</div>
+				{/if}
+				<button
+					class="btn small kubeconfig"
+					type="button"
+					title="kubeconfig for this cluster through this server, with your permissions"
+					onclick={() => envs.selectedId != null && downloadKubeconfig([envs.selectedId])}>Download kubeconfig</button
+				>
 			</div>
 		{/if}
 		{#key kubeNs.current}
@@ -42,10 +53,19 @@
 </EnvGate>
 
 <style>
+	.toolbar {
+		display: flex;
+		align-items: center;
+		flex-wrap: wrap;
+		gap: 8px;
+		margin-bottom: 12px;
+	}
 	.ns {
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		margin-bottom: 12px;
+	}
+	.kubeconfig {
+		margin-left: auto;
 	}
 </style>

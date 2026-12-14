@@ -20,6 +20,7 @@
 	import { guardRedirect, isPublic } from '#lib/stores/guard.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { apiHooks } from '#lib/api/client.ts';
+	import { downloadKubeconfig } from '#lib/kubeconfig-download.ts';
 
 	let { children }: { children: Snippet } = $props();
 
@@ -45,6 +46,9 @@
 			run: () => envs.select(env.id)
 		})),
 		{ id: 'env:refresh', label: 'Refresh environments', group: 'Environment', run: () => void envs.refresh() },
+		...(envs.list.some((e) => e.kind.startsWith('kubernetes'))
+			? [{ id: 'kubeconfig', label: 'Download kubeconfig (all clusters)', group: 'Kubernetes', run: () => void downloadKubeconfig() }]
+			: []),
 		...THEME_PREFERENCES.map((pref) => ({
 			id: `theme:${pref}`,
 			label: `Use ${pref} theme`,

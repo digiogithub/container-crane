@@ -9,9 +9,16 @@
 	import { envFamily, kindLabel } from '#lib/stores/environments.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { COMPOSE_TEMPLATE, envProblems, KUBE_TEMPLATE, stackNameProblem } from '#lib/stacks.ts';
+	import { DEFAULT_COMPOSE_PATH, emptyGitForm, gitFormProblem, newWebhookId, repositoryPayload, webhookUrl } from '#lib/git-stacks.ts';
 
-	const candidates = $derived(envs.list.filter((e) => envFamily(e.kind) !== 'other'));
-	let envId = $state<number | null>(envs.selected && envFamily(envs.selected.kind) !== 'other' ? envs.selected.id : null);
+	type Source = 'editor' | 'repository';
+	let source = $state<Source>('editor');
+	let git = $state(emptyGitForm());
+
+	// Compose through an agent is not supported yet (the server refuses it).
+	const deployable = (e: { kind: string }) => envFamily(e.kind) !== 'other' && e.kind !== 'docker_agent';
+	const candidates = $derived(envs.list.filter(deployable));
+	let envId = $state<number | null>(envs.selected && deployable(envs.selected) ? envs.selected.id : null);
 	const env = $derived(envs.list.find((e) => e.id === envId) ?? null);
 	const family = $derived(env ? envFamily(env.kind) : null);
 
@@ -33,6 +40,8 @@
 		const f = family;
 		if (f && f !== lastFamily) {
 			if (file === COMPOSE_TEMPLATE || file === KUBE_TEMPLATE || !file.trim()) file = f === 'kubernetes' ? KUBE_TEMPLATE : COMPOSE_TEMPLATE;
+			if (f === 'kubernetes' && git.path === DEFAULT_COMPOSE_PATH) git.path = '';
+			else if (f === 'docker' && !git.path.trim()) git.path = DEFAULT_COMPOSE_PATH;
 			lastFamily = f;
 		}
 	});
@@ -52,19 +61,21 @@
 		if (!env || !family) return void (error = 'Choose an environment.');
 		const problem = stackNameProblem(name.trim());
 		if (problem) return void (error = problem);
-		if (!valid) return void (error = 'Fix the YAML errors first.');
+		if (source === 'editor' && !valid) return void (error = 'Fix the YAML errors first.');
+		if (source === 'repository') {
+			const p = gitFormProblem(git, true);
+			if (p) return void (error = p);
+		}
 		const cleanVars = vars.filter((v) => v.name.trim() || v.value);
 		if (family === 'docker' && envProblems(cleanVars).length) return void (error = envProblems(cleanVars)[0]!);
+		const env_ = cleanVars.map((v) => ({ name: v.name.trim(), value: v.value }));
 		busy = true;
 		const r =
-			family === 'kubernetes'
-				? await stackApi.createKube(env.id, name.trim(), namespace.trim() || 'default', file)
-				: await stackApi.createCompose(
-						env.id,
-						name.trim(),
-						file,
-						cleanVars.map((v) => ({ name: v.name.trim(), value: v.value }))
-					);
+			source === 'repository' && family !== 'other'
+				? await stackApi.createRepository(env.id, family, repositoryPayload(family, git, name.trim(), { namespace, env: env_ }))
+				: family === 'kubernetes'
+					? await stackApi.createKube(env.id, name.trim(), namespace.trim() || 'default', file)
+					: await stackApi.createCompose(env.id, name.trim(), file, env_);
 		busy = false;
 		if (!r.ok) return void (error = r.error.text);
 		toasts.success(family === 'kubernetes' ? `Stack ${name.trim()} deployed.` : `Stack ${name.trim()} is deploying…`);
@@ -96,10 +107,58 @@
 			</label>
 		{/if}
 	</div>
-	<div>
-		<p class="label">{family === 'kubernetes' ? 'Manifests (multi-document YAML, applied server-side)' : 'Compose file'}</p>
-		<YamlEditor bind:value={file} bind:valid label={family === 'kubernetes' ? 'Kubernetes manifests' : 'Compose file'} height="420px" />
-	</div>
+	<fieldset class="source">
+		<legend class="label">Source</legend>
+		<label class="inline"><input type="radio" name="source" value="editor" bind:group={source} /> Web editor</label>
+		<label class="inline"><input type="radio" name="source" value="repository" bind:group={source} /> Git repository</label>
+	</fieldset>
+	{#if source === 'editor'}
+		<div>
+			<p class="label">{family === 'kubernetes' ? 'Manifests (multi-document YAML, applied server-side)' : 'Compose file'}</p>
+			<YamlEditor bind:value={file} bind:valid label={family === 'kubernetes' ? 'Kubernetes manifests' : 'Compose file'} height="420px" />
+		</div>
+	{:else}
+		<div class="grid">
+			<label class="wide"
+				>Repository URL <span class="hint">http:// or https:// only.</span>
+				<input class="input mono" required bind:value={git.url} placeholder="https://github.com/org/repo.git" />
+			</label>
+			<label
+				>Reference <span class="hint">Branch or tag, e.g. refs/heads/main.</span>
+				<input class="input mono" bind:value={git.reference} />
+			</label>
+			<label
+				>{family === 'kubernetes' ? 'Manifest path' : 'Compose path'} <span class="hint">Relative to the repository root.</span>
+				<input class="input mono" required bind:value={git.path} placeholder={family === 'kubernetes' ? 'k8s/app.yaml' : DEFAULT_COMPOSE_PATH} />
+			</label>
+		</div>
+		<div class="checks">
+			<label class="inline"><input type="checkbox" bind:checked={git.auth} /> Authentication</label>
+			<label class="inline"><input type="checkbox" bind:checked={git.skipTls} /> Skip TLS verification</label>
+		</div>
+		{#if git.auth}
+			<div class="grid">
+				<label>Username <input class="input" autocomplete="off" bind:value={git.username} /></label>
+				<label>Password or token <input class="input" type="password" autocomplete="new-password" bind:value={git.password} /></label>
+			</div>
+		{/if}
+		<fieldset class="group">
+			<legend class="label">Automatic updates</legend>
+			<div class="checks">
+				<label class="inline"><input type="checkbox" bind:checked={git.polling} /> Poll the repository every</label>
+				<input class="input mono interval" aria-label="Polling interval" disabled={!git.polling} bind:value={git.interval} placeholder="5m" />
+			</div>
+			<label class="inline"
+				><input type="checkbox" checked={!!git.webhook} onchange={(e) => (git.webhook = e.currentTarget.checked ? newWebhookId() : '')} /> Webhook (redeploy when the git host calls it)</label
+			>
+			{#if git.webhook}
+				<p class="hint">Configure your git host to POST to <code class="mono">{webhookUrl(location.origin, git.webhook)}</code> (shown again on the stack page).</p>
+			{/if}
+			{#if family === 'docker' && (git.polling || git.webhook)}
+				<label class="inline"><input type="checkbox" bind:checked={git.forcePull} /> Pull images again on every update</label>
+			{/if}
+		</fieldset>
+	{/if}
 	{#if family === 'docker'}
 		<div>
 			<p class="label">Environment variables</p>
@@ -132,5 +191,43 @@
 	a.btn {
 		text-decoration: none;
 		color: var(--fg);
+	}
+	fieldset {
+		margin: 0;
+		padding: 0;
+		border: 0;
+	}
+	.source {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 6px 16px;
+	}
+	.source legend {
+		float: left;
+		margin-right: 8px;
+	}
+	.group {
+		display: grid;
+		gap: 8px;
+	}
+	.checks {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 8px 16px;
+	}
+	.inline {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.interval {
+		width: 90px;
+	}
+	.wide {
+		grid-column: 1 / -1;
+	}
+	.hint code {
+		overflow-wrap: anywhere;
 	}
 </style>

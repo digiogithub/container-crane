@@ -236,7 +236,8 @@ impl From<Environment> for EnvironmentDto {
 pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<Vec<EnvironmentDto>>> {
     let mut out = Vec::new();
     for e in visible(&state, &auth).await? {
-        let tls = state.store().environment_config(e.id).await?.get("tls_secret").is_some();
+        let config = state.store().environment_config(e.id).await?;
+        let tls = config.get("tls_secret").is_some() || config.get("agent_cert_sha256").is_some();
         out.push(EnvironmentDto { tls_enabled: tls, ..e.into() });
     }
     Ok(Json(out))

@@ -12,6 +12,7 @@ export function envFamily(kind: EnvironmentKind): EnvFamily {
 
 export const KIND_LABELS: Record<string, string> = {
 	docker: 'Docker',
+	docker_agent: 'Docker (agent)',
 	kubernetes_local: 'Kubernetes (in-cluster)',
 	kubernetes_kubeconfig: 'Kubernetes (kubeconfig)'
 };

@@ -6,6 +6,7 @@
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import EnvVarsEditor from '#lib/components/EnvVarsEditor.svelte';
 	import YamlEditor from '#lib/editor/YamlEditor.svelte';
+	import CodeEditor from '#lib/editor/CodeEditor.svelte';
 	import type { ApiError } from '#lib/api/client.ts';
 	import type { Stack, StackEnvVar } from '#lib/api/types.ts';
 	import { stacks as stackApi } from '#lib/api/crane.ts';
@@ -17,6 +18,7 @@
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import { envProblems, isSettling, stackKind, stackStatus } from '#lib/stacks.ts';
 	import { dateTime } from '#lib/format.ts';
+	import { gitFormFromStack, gitFormProblem, gitSettingsPayload, isGitStack, newWebhookId, shortCommit, webhookUrl, type GitForm } from '#lib/git-stacks.ts';
 
 	const id = $derived(Number(page.params.id));
 	let stack = $state<Stack | null>(null);
@@ -35,13 +37,29 @@
 	const env = $derived(stack ? envs.list.find((e) => e.id === stack!.EndpointId) : undefined);
 	const dirty = $derived(file !== original || JSON.stringify(vars) !== JSON.stringify(stack?.Env ?? []));
 
+	// Git-backed stacks.
+	const git = $derived(isGitStack(stack));
+	const hook = $derived(stack?.AutoUpdate?.Webhook || stack?.Webhook || '');
+	let reference = $state('');
+	let settings = $state<GitForm | null>(null);
+	let settingsError = $state<string | null>(null);
+
+	function resetGit(s: Stack) {
+		reference = s.GitConfig?.ReferenceName ?? '';
+		settings = gitFormFromStack(s);
+		settingsError = null;
+	}
+
 	async function loadStack() {
 		const r = await stackApi.get(id);
 		if (r.ok) {
 			const first = !stack;
+			// A webhook or auto-update deployed another commit: show its file.
+			if (!first && r.data?.GitConfig && r.data.GitConfig.ConfigHash !== stack?.GitConfig?.ConfigHash) void loadFile();
 			stack = r.data;
 			error = null;
 			if (first) vars = (r.data?.Env ?? []).map((v) => ({ ...v }));
+			if (first && r.data && isGitStack(r.data)) resetGit(r.data);
 			if (r.data && stackKind(r.data) === 'compose') void loadContainers(r.data);
 		} else error = r.error;
 	}
@@ -88,6 +106,54 @@
 		vars = cleanVars;
 		toasts.success(`Stack ${stack.Name} updated.`);
 		void loadStack();
+	}
+
+	async function pullAndRedeploy() {
+		if (!stack?.GitConfig) return;
+		formError = null;
+		const cleanVars = vars.filter((v) => v.name.trim() || v.value).map((v) => ({ name: v.name.trim(), value: v.value }));
+		if (kind === 'compose' && envProblems(cleanVars).length) return void (formError = envProblems(cleanVars)[0]!);
+		busy = 'git-redeploy';
+		const ref = reference.trim();
+		const r = await stackApi.gitRedeploy(stack.Id, stack.EndpointId, {
+			...(ref !== stack.GitConfig.ReferenceName ? { RepositoryReferenceName: ref } : {}),
+			...(kind === 'compose' ? { Env: cleanVars, PullImage: pull } : { Prune: prune })
+		});
+		busy = null;
+		if (!r.ok) return void (formError = r.error.text);
+		if (r.data) {
+			stack = r.data;
+			resetGit(r.data);
+		}
+		vars = cleanVars;
+		toasts.success(`Stack ${stack.Name}: pulled ${shortCommit(stack.GitConfig?.ConfigHash)} and redeploying.`);
+		void loadFile();
+		void loadStack();
+	}
+
+	async function saveGitSettings(e: SubmitEvent) {
+		e.preventDefault();
+		if (!stack || !settings) return;
+		settingsError = gitFormProblem(settings, false);
+		if (settingsError) return;
+		busy = 'git-settings';
+		const r = await stackApi.gitUpdate(stack.Id, stack.EndpointId, gitSettingsPayload(settings));
+		busy = null;
+		if (!r.ok) return void (settingsError = r.error.text);
+		if (r.data) {
+			stack = r.data;
+			resetGit(r.data);
+		}
+		toasts.success('Git settings saved.');
+	}
+
+	async function copyWebhook() {
+		try {
+			await navigator.clipboard.writeText(webhookUrl(location.origin, hook));
+			toasts.success('Webhook URL copied.');
+		} catch {
+			toasts.warn('Copy failed: select the URL and copy it manually.');
+		}
 	}
 
 	async function startStop(action: 'start' | 'stop') {
@@ -170,6 +236,26 @@
 			<dt>Environment</dt>
 			<dd>{env ? `${env.name} (${kindLabel(env.kind)})` : `#${stack.EndpointId}`}</dd>
 			{#if kind === 'kubernetes'}<dt>Namespace</dt><dd>{stack.Namespace || 'default'}</dd>{/if}
+			{#if stack.GitConfig}
+				{@const g = stack.GitConfig}
+				<dt>Repository</dt>
+				<dd class="mono wrap">{g.URL}</dd>
+				<dt>Reference</dt>
+				<dd class="mono">{g.ReferenceName || 'default branch'}</dd>
+				<dt>File</dt>
+				<dd class="mono wrap">{g.ConfigFilePath}</dd>
+				<dt>Commit</dt>
+				<dd class="mono" title={g.ConfigHash}>{shortCommit(g.ConfigHash) || 'unknown'}</dd>
+				<dt>Auto-update</dt>
+				<dd>{stack.AutoUpdate?.Interval ? `every ${stack.AutoUpdate.Interval}` : 'polling off'}{hook ? ' · webhook' : ''}</dd>
+				{#if hook}
+					<dt>Webhook</dt>
+					<dd class="hookrow">
+						<code class="mono wrap">{webhookUrl(location.origin, hook)}</code>
+						<button class="btn small" type="button" onclick={copyWebhook}>Copy</button>
+					</dd>
+				{/if}
+			{/if}
 			<dt>Created</dt>
 			<dd>{dateTime(stack.CreationDate)}{stack.CreatedBy ? ` by ${stack.CreatedBy}` : ''}</dd>
 			{#if stack.UpdateDate}<dt>Updated</dt><dd>{dateTime(stack.UpdateDate)}{stack.UpdatedBy ? ` by ${stack.UpdatedBy}` : ''}</dd>{/if}
@@ -186,23 +272,82 @@
 		{#if stack.Status === 4}<p class="form-error">The last deployment failed. Check the file and redeploy; the activity log has the error.</p>{/if}
 	</section>
 
-	<section class="card">
-		<h2>{kind === 'kubernetes' ? 'Manifests' : 'Compose file'}</h2>
-		<YamlEditor bind:value={file} bind:valid label="Stack file" height="460px" />
-		{#if kind === 'compose'}
-			<h2>Environment variables</h2>
-			<EnvVarsEditor bind:vars />
+	{#if git}
+		<section class="card">
+			<h2>{kind === 'kubernetes' ? 'Manifests' : 'Compose file'} <span class="muted small">from the repository, read-only</span></h2>
+			<CodeEditor value={file} readonly label="Stack file (read-only)" height="420px" />
+			{#if kind === 'compose'}
+				<h2>Environment variables</h2>
+				<EnvVarsEditor bind:vars />
+			{/if}
+			<div class="options">
+				<label class="inline ref">Reference <input class="input mono" bind:value={reference} aria-label="Git reference to deploy" /></label>
+				{#if kind === 'kubernetes'}
+					<label class="inline"><input type="checkbox" bind:checked={prune} /> Prune (delete objects removed from the manifests)</label>
+				{:else}
+					<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>
+				{/if}
+			</div>
+			{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
+			<div class="btn-row">
+				<button class="btn primary" type="button" disabled={!!busy || isSettling(stack)} onclick={pullAndRedeploy}>{busy === 'git-redeploy' ? 'Pulling…' : 'Pull and redeploy'}</button>
+			</div>
+		</section>
+
+		{#if settings}
+			<section class="card">
+				<h2>Git settings</h2>
+				<form class="form" onsubmit={saveGitSettings}>
+					<div class="options">
+						<label class="inline"><input type="checkbox" bind:checked={settings.auth} /> Authentication</label>
+						<label class="inline"><input type="checkbox" bind:checked={settings.skipTls} /> Skip TLS verification</label>
+					</div>
+					{#if settings.auth}
+						<div class="pair">
+							<label>Username <input class="input" autocomplete="off" bind:value={settings.username} /></label>
+							<label
+								>Password or token {#if stack.GitConfig?.Authentication}<span class="hint">Leave empty to keep the stored one.</span>{/if}
+								<input class="input" type="password" autocomplete="new-password" bind:value={settings.password} />
+							</label>
+						</div>
+					{/if}
+					<div class="options">
+						<label class="inline"><input type="checkbox" bind:checked={settings.polling} /> Poll the repository every</label>
+						<input class="input mono interval" aria-label="Polling interval" disabled={!settings.polling} bind:value={settings.interval} />
+						<label class="inline"
+							><input type="checkbox" checked={!!settings.webhook} onchange={(e) => settings && (settings.webhook = e.currentTarget.checked ? newWebhookId() : '')} /> Webhook</label
+						>
+						{#if kind === 'compose'}<label class="inline"><input type="checkbox" bind:checked={settings.forcePull} /> Pull images on automatic updates</label>{/if}
+					</div>
+					{#if settings.webhook && settings.webhook !== hook}<p class="hint">A new webhook URL is created when you save.</p>{/if}
+					{#if !settings.webhook && hook}<p class="hint">Saving disables the current webhook URL.</p>{/if}
+					{#if settingsError}<p class="form-error" role="alert">{settingsError}</p>{/if}
+					<div class="btn-row">
+						<button class="btn" type="submit" disabled={!!busy}>{busy === 'git-settings' ? 'Saving…' : 'Save settings'}</button>
+						<button class="btn" type="button" onclick={() => stack && resetGit(stack)}>Reset</button>
+					</div>
+				</form>
+			</section>
 		{/if}
-		<div class="options">
-			<label class="inline"><input type="checkbox" bind:checked={prune} /> Prune ({kind === 'kubernetes' ? 'delete objects removed from the manifests' : 'remove services no longer in the file'})</label>
-			{#if kind === 'compose'}<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>{/if}
-		</div>
-		{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
-		<div class="btn-row">
-			<button class="btn primary" type="button" disabled={!!busy || isSettling(stack)} onclick={redeploy}>{busy === 'update' ? 'Deploying…' : dirty ? 'Update and redeploy' : 'Redeploy'}</button>
-			{#if dirty}<button class="btn" type="button" onclick={() => ((file = original), (vars = (stack?.Env ?? []).map((v) => ({ ...v }))))}>Discard changes</button>{/if}
-		</div>
-	</section>
+	{:else}
+		<section class="card">
+			<h2>{kind === 'kubernetes' ? 'Manifests' : 'Compose file'}</h2>
+			<YamlEditor bind:value={file} bind:valid label="Stack file" height="460px" />
+			{#if kind === 'compose'}
+				<h2>Environment variables</h2>
+				<EnvVarsEditor bind:vars />
+			{/if}
+			<div class="options">
+				<label class="inline"><input type="checkbox" bind:checked={prune} /> Prune ({kind === 'kubernetes' ? 'delete objects removed from the manifests' : 'remove services no longer in the file'})</label>
+				{#if kind === 'compose'}<label class="inline"><input type="checkbox" bind:checked={pull} /> Pull images again</label>{/if}
+			</div>
+			{#if formError}<p class="form-error" role="alert">{formError}</p>{/if}
+			<div class="btn-row">
+				<button class="btn primary" type="button" disabled={!!busy || isSettling(stack)} onclick={redeploy}>{busy === 'update' ? 'Deploying…' : dirty ? 'Update and redeploy' : 'Redeploy'}</button>
+				{#if dirty}<button class="btn" type="button" onclick={() => ((file = original), (vars = (stack?.Env ?? []).map((v) => ({ ...v }))))}>Discard changes</button>{/if}
+			</div>
+		</section>
+	{/if}
 {/if}
 
 <style>
@@ -240,6 +385,30 @@
 		display: flex;
 		align-items: center;
 		gap: 6px;
+	}
+	.small {
+		font-size: 12px;
+		font-weight: normal;
+	}
+	.wrap {
+		overflow-wrap: anywhere;
+	}
+	.hookrow {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+	}
+	.ref input {
+		width: 200px;
+	}
+	.interval {
+		width: 90px;
+	}
+	.pair {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+		gap: 12px;
 	}
 	.link {
 		padding: 0;
