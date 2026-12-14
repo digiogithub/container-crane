@@ -279,6 +279,25 @@ pub fn effective_access(principal: &Principal, target: Target, bindings: &[RoleB
     access
 }
 
+/// The bindings that give `principal` its access in `target` (an environment binding of
+/// a subject hides that subject's group binding, as in [`effective_access`]).
+pub fn applying_bindings(principal: &Principal, target: Target, bindings: &[RoleBinding]) -> Vec<RoleBinding> {
+    let applicable: Vec<&RoleBinding> = bindings.iter().filter(|b| principal.matches(b.subject)).collect();
+    let env_subjects: BTreeSet<(u8, i64)> = applicable
+        .iter()
+        .filter(|b| b.scope == Scope::Environment(target.environment))
+        .map(|b| subject_key(b.subject))
+        .collect();
+    applicable
+        .into_iter()
+        .filter(|b| match b.scope {
+            Scope::Environment(e) => e == target.environment,
+            Scope::EnvironmentGroup(g) => g == target.group && !env_subjects.contains(&subject_key(b.subject)),
+        })
+        .copied()
+        .collect()
+}
+
 fn subject_key(s: Subject) -> (u8, i64) {
     match s {
         Subject::User(id) => (0, id),
@@ -325,6 +344,18 @@ mod tests {
 
     fn bind(subject: Subject, scope: Scope, role: BuiltinRole) -> RoleBinding {
         RoleBinding { subject, scope, role }
+    }
+
+    #[test]
+    fn applying_bindings_explain_the_access() {
+        let b = [
+            bind(Subject::User(5), Scope::EnvironmentGroup(2), BuiltinRole::EnvironmentAdministrator),
+            bind(Subject::User(5), Scope::Environment(10), BuiltinRole::ReadOnlyUser),
+            bind(Subject::Team(3), Scope::EnvironmentGroup(2), BuiltinRole::Operator),
+            bind(Subject::Team(4), Scope::Environment(10), BuiltinRole::Helpdesk),
+        ];
+        let got = applying_bindings(&user(5, &[3]), T, &b);
+        assert_eq!(got, [b[1], b[2]]);
     }
 
     #[test]

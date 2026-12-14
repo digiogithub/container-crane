@@ -77,11 +77,13 @@ fn api_router(state: AppState) -> Router {
         .route("/api/users/{id}", get(users::get).put(users::update).delete(users::delete))
         .route("/api/users/{id}/passwd", put(users::passwd))
         .route("/api/users/me", get(users::me))
+        .route("/api/users/{id}/effective-access", get(environments::user_effective_access))
         .route(
             "/api/endpoints",
             get(environments::compat_list).post(environments::compat_create).delete(environments::delete_batch),
         )
         .route("/api/endpoints/snapshot", post(environments::compat_snapshot_all))
+        .route("/api/endpoints/summary", get(environments::summary))
         .route(
             "/api/endpoints/{id}",
             get(environments::compat_get).put(groups::update_endpoint).delete(environments::delete),
@@ -89,6 +91,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/endpoints/{id}/snapshot", post(environments::compat_snapshot))
         .route("/api/endpoints/{id}/docker/{*path}", any(environments::docker_proxy))
         .route("/api/docker/{id}/dashboard", get(docker_extra::dashboard))
+        .route("/api/docker/{id}/images", get(docker_extra::images))
         .route("/api/endpoints/{id}/forceupdateservice", put(webhooks::force_update))
         .route("/api/webhooks", get(webhooks::list).post(webhooks::create))
         .route("/api/webhooks/{id}", put(webhooks::update).delete(webhooks::delete).post(webhooks::execute))
@@ -149,6 +152,7 @@ fn api_router(state: AppState) -> Router {
         .route("/api/endpoints/delete", post(environments::delete_batch))
         .route("/api/stacks/{id}/start", post(stacks::start))
         .route("/api/stacks/{id}/stop", post(stacks::stop))
+        .route("/api/stacks/{id}/migrate", post(stacks::migrate))
         .route("/api/websocket/exec", get(ws::exec))
         .route("/api/websocket/attach", get(ws::attach))
         .route("/api/websocket/pod", get(ws::pod))

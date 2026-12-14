@@ -331,3 +331,38 @@ async fn swarm_stacks_run_stack_deploy() {
     assert!(calls.contains("--prune --resolve-image always web"), "{calls}");
     assert_eq!(calls.matches("stack rm web").count(), 2, "{calls}");
 }
+
+/// Migrating deploys on the target first, then removes the stack from the source.
+#[tokio::test]
+#[cfg(unix)]
+async fn migrate_moves_a_stack_between_environments() {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::tempdir().unwrap();
+    let log = tools.path().join("calls.log");
+    let bin = tools.path().join("docker");
+    std::fs::write(&bin, format!("#!/bin/sh\necho \"$DOCKER_HOST $*\" >> {}\n", log.display())).unwrap();
+    std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let s = serve_with(&["--docker-bin", bin.to_str().unwrap()]).await;
+    let a = s.env(&swarm_engine(tools.path(), false).await).await;
+    let b = s.env(&swarm_engine(tools.path(), true).await).await;
+    let body = json!({"Name": "web", "StackFileContent": "services:\n  web:\n    image: nginx:alpine\n"});
+    let (st, created) =
+        s.req(reqwest::Method::POST, &format!("/api/stacks/create/standalone/string?endpointId={a}"), Some(body)).await;
+    assert_eq!(st, 200, "{created}");
+    let id = created["Id"].as_i64().unwrap();
+    s.wait_status(id, 1).await;
+
+    let path = format!("/api/stacks/{id}/migrate?endpointId={a}");
+    let (st, _) = s.req(reqwest::Method::POST, &path, Some(json!({"EndpointID": a}))).await;
+    assert_eq!(st, 400, "same place");
+    let (st, v) = s.req(reqwest::Method::POST, &path, Some(json!({"EndpointID": b, "Name": "web2"}))).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!((v["EndpointId"].as_i64(), v["Name"].as_str()), (Some(b), Some("web2")));
+    let calls = std::fs::read_to_string(&log).unwrap();
+    let lines: Vec<&str> = calls.lines().collect();
+    let up_b = lines.iter().position(|l| l.contains("swarm.sock") && l.contains("-p web2") && l.contains(" up "));
+    let down_a = lines.iter().position(|l| l.contains("plain.sock") && l.contains("-p web") && l.contains(" down"));
+    assert!(matches!((up_b, down_a), (Some(u), Some(d)) if u < d), "{calls}");
+    let (_, got) = s.req(reqwest::Method::GET, &format!("/api/stacks/{id}"), None).await;
+    assert_eq!(got["EndpointId"], b);
+}

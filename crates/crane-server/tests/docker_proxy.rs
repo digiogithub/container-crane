@@ -28,7 +28,7 @@ async fn mock_engine(dir: &std::path::Path) -> String {
             "/containers/json",
             get(|| async {
                 axum::Json(json!([
-                    {"Id": "a", "State": "running", "Status": "Up 1 hour (healthy)"},
+                    {"Id": "a", "ImageID": "i2", "State": "running", "Status": "Up 1 hour (healthy)"},
                     {"Id": "b", "State": "exited", "Status": "Exited (0)", "Labels": {"io.portainer.accesscontrol.users": "dev"}}
                 ]))
             }),
@@ -1166,6 +1166,11 @@ async fn docker_dashboard_and_recreate() {
             "volumes": 1, "networks": 1, "services": 0, "stacks": 0
         })
     );
+    let (s, imgs) =
+        call(&t.router, Method::GET, &format!("/api/docker/{id}/images?withUsage=true"), &t.admin, None).await;
+    assert_eq!(s, StatusCode::OK, "{imgs}");
+    let used: Vec<bool> = imgs.as_array().unwrap().iter().map(|i| i["Used"].as_bool().unwrap()).collect();
+    assert_eq!(used, [false, true, false]);
     let (_, u) = call(
         &t.router,
         Method::POST,
@@ -1583,4 +1588,73 @@ async fn registry_ping_follows_token_challenges() {
     assert!(u["Id"].is_i64());
     let dev = login(&t.router, "dev", "dev-password-123").await;
     assert_eq!(call(&t.router, Method::POST, "/api/registries/ping", &dev, Some(json!({"Id": r["Id"]}))).await.0, 403);
+}
+
+#[tokio::test]
+async fn effective_access_and_environment_summary() {
+    let t = setup().await;
+    let mk = |name: &str| json!({"name": name, "kind": "docker", "url": t.url});
+    let (_, a) = call(&t.router, Method::POST, "/api/crane/environments", &t.admin, Some(mk("a"))).await;
+    let (_, b) = call(&t.router, Method::POST, "/api/crane/environments", &t.admin, Some(mk("b"))).await;
+    let (a, b) = (a["id"].as_i64().unwrap(), b["id"].as_i64().unwrap());
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let uid = u["Id"].as_i64().unwrap();
+    let (_, team) = call(&t.router, Method::POST, "/api/teams", &t.admin, Some(json!({"Name": "ops"}))).await;
+    let tid = team["Id"].as_i64().unwrap();
+    call(
+        &t.router,
+        Method::POST,
+        "/api/team_memberships",
+        &t.admin,
+        Some(json!({"UserID": uid, "TeamID": tid, "Role": 2})),
+    )
+    .await;
+    let (s, v) = call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/endpoints/{a}"),
+        &t.admin,
+        Some(json!({"UserAccessPolicies": {uid.to_string(): {"RoleId": 4}}, "TeamAccessPolicies": {tid.to_string(): {"RoleId": 5}}})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    let path = format!("/api/users/{uid}/effective-access");
+    let (s, v) = call(&t.router, Method::GET, &path, &dev, None).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    let list = v.as_array().unwrap();
+    assert_eq!(list.len(), 1, "only environment a: {v}");
+    assert_eq!(list[0]["EnvironmentId"], a);
+    let mut roles: Vec<(String, String)> = list[0]["Roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["Source"].as_str().unwrap().into(), r["RoleName"].as_str().unwrap().into()))
+        .collect();
+    roles.sort();
+    assert_eq!(roles, [("team".to_owned(), "Operator".to_owned()), ("user".into(), "Read-only user".into())]);
+    assert!(list[0]["Permissions"].as_array().unwrap().iter().any(|p| p == "Operate"));
+    assert_eq!(
+        call(&t.router, Method::GET, "/api/users/1/effective-access", &dev, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, all) = call(&t.router, Method::GET, "/api/users/1/effective-access", &t.admin, None).await;
+    assert_eq!(all.as_array().unwrap().len(), 2);
+
+    let (_, sum) = call(&t.router, Method::GET, "/api/endpoints/summary", &t.admin, None).await;
+    assert_eq!(
+        (sum["Total"].as_u64(), sum["Docker"].as_u64(), sum["Types"]["Docker"].as_u64()),
+        (Some(2), Some(2), Some(2))
+    );
+    let (_, sum) = call(&t.router, Method::GET, "/api/endpoints/summary", &dev, None).await;
+    assert_eq!(sum["Total"], 1);
+    let _ = b;
 }

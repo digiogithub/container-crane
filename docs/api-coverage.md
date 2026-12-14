@@ -48,6 +48,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/users/admin/check` | ✅ | 204 / 404 | `http.rs::admin_init_*` |
 | POST | `/api/users/admin/init` | ✅ | `X-Setup-Token`, setup window, password policy | `http.rs::admin_init_*`, `closed_setup_window_refuses_init` |
 | GET | `/api/users/me` | ✅ | | `http.rs::login_me_logout_revokes_token` |
+| GET | `/api/users/{id}/effective-access` | 🟡 | administrators or the user; per environment: applying role bindings (source user/team, scope environment/group), permissions, ownership/namespace restriction (own shape: the reference's is unverified) | `docker_proxy.rs::effective_access_and_environment_summary` |
 | GET/PUT | `/api/users/{id}` | ✅ | self or admin; admins rename, change role (revokes sessions), reset passwords; last admin cannot be demoted | `http.rs::user_updates_and_password_changes` |
 | PUT | `/api/users/{id}/passwd` | ✅ | own account, current password required, sessions revoked | `http.rs::user_updates_and_password_changes` |
 | POST | `/api/users` | ✅ | admin only; empty password = SSO-only user | `docker_proxy.rs::rbac_limits_standard_users` |
@@ -73,6 +74,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | DELETE | `/api/endpoints/{id}` | ✅ | stored secrets removed too | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | PUT | `/api/endpoints/{id}/settings` | 🟡 | `SecuritySettings` enforced for regular users (Docker proxy bodies and compose stacks); `EnableGPUManagement`/`Gpus` stored only | `docker_proxy.rs::security_settings_restrict_regular_users` |
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
+| GET | `/api/endpoints/summary` | 🟡 | `{Total, Up, Down, Docker, Kubernetes, Types, Groups}` over the environments the caller sees (own shape) | `docker_proxy.rs::effective_access_and_environment_summary` |
 | GET/POST | `/api/webhooks` | ✅ | service webhooks (`WebhookType` 1); `filters={ResourceID,EndpointID}`; list limited to reachable environments | `docker_proxy.rs::service_webhooks_and_force_update` |
 | PUT/DELETE | `/api/webhooks/{id}` | ✅ | PUT changes `RegistryID` | `docker_proxy.rs::service_webhooks_and_force_update` |
 | POST | `/api/webhooks/{token}?tag=` | ✅ | unauthenticated; force update with image pull (optionally a new tag) | `docker_proxy.rs::service_webhooks_and_force_update` |
@@ -83,6 +85,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST / DELETE | `/api/endpoints/delete`, `/api/endpoints` | ✅ | batch `{"endpoints":[{"id"}]}`, admin | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |
 | DELETE | `/api/stacks/name/{name}?endpointId=` | ✅ | | `docker_proxy.rs::roles_batch_delete_and_stack_by_name` |
 | GET | `/api/docker/{id}/dashboard` | ✅ | container/image/volume/network/service/stack counts, ownership-filtered | `docker_proxy.rs::docker_dashboard_and_recreate` |
+| GET | `/api/docker/{id}/images` | ✅ | engine image list; `withUsage=true` adds `Used` (a container uses the image) | `docker_proxy.rs::docker_dashboard_and_recreate` |
 | POST | `/api/docker/{id}/containers/{containerId}/recreate` | ✅ | `PullImage`; same config and networks, old container restored on failure, ownership follows | `docker_proxy.rs::docker_dashboard_and_recreate` |
 | ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; resource ownership for Standard users (lists filtered, per-resource checks, creations owned; ADR 0007); no hijacked attach | `docker_proxy.rs::*` |
 | ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
@@ -143,6 +146,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/stacks`, `/api/stacks/{id}`, `/api/stacks/{id}/file` | ✅ | filtered by environment access | `stacks.rs::*` |
 | PUT | `/api/stacks/{id}` | ✅ | file, env, `PullImage`/`RepullImageAndRedeploy` | `stacks.rs::compose_lifecycle_against_local_docker` |
 | POST | `/api/stacks/{id}/start`, `/stop` | ✅ | | `stacks.rs::compose_lifecycle_against_local_docker` |
+| POST | `/api/stacks/{id}/migrate?endpointId=` | ✅ | `{EndpointID, SwarmID, Name}`; deploys on the target first, then removes from the source (rolled back if that fails); ownership follows; needs `delete` on the source and `stack.deploy` on the target | `stacks.rs::migrate_moves_a_stack_between_environments` |
 | DELETE | `/api/stacks/{id}` | ✅ | `compose down`, then files and record | `stacks.rs::compose_lifecycle_against_local_docker` |
 | POST | `/api/stacks/create/standalone/repository`, `/kubernetes/repository`, legacy `method=repository` | ✅ | https/http remotes only; credentials via askpass (never in URLs or logs); entry file must stay inside the clone (symlinks refused); `AdditionalFiles` refused for now | `git_stacks.rs::*` |
 | PUT | `/api/stacks/{id}/git/redeploy` | ✅ | new reference, credentials, env; `Prune` for manifests | `git_stacks.rs::*` |

@@ -3,7 +3,7 @@
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use crane_core::ownership::kind;
 use crane_core::rbac::Permission;
@@ -170,6 +170,50 @@ pub async fn dashboard(State(state): State<AppState>, auth: Auth, Path(id): Path
         "services": services,
         "stacks": stacks,
     })))
+}
+
+/// `GET /api/docker/{id}/images?withUsage=true`: the engine's image list, each with
+/// `Used` (a container, running or not, uses it) when `withUsage` is set.
+pub async fn images(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    Query(q): Query<std::collections::BTreeMap<String, String>>,
+) -> ApiResult<Json<Vec<Value>>> {
+    let env = state.store().environment(id).await?;
+    if !env.kind.is_docker() {
+        return Err(ApiError::bad_request("Not a Docker environment"));
+    }
+    let acc = access(&state, &auth, &env).await?;
+    if !acc.allows(Permission::ResourceRead) {
+        return Err(ApiError::forbidden("No access to this environment"));
+    }
+    let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let images = own::inspect(&client, &addr, "/images/json")
+        .await
+        .and_then(|v| v.as_array().cloned())
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "Unable to list images", ""))?;
+    if !q.get("withUsage").is_some_and(|v| v == "true" || v == "1") {
+        return Ok(Json(images));
+    }
+    let containers = own::inspect(&client, &addr, "/containers/json?all=1").await.unwrap_or(Value::Null);
+    Ok(Json(with_usage(images, containers.as_array().map(Vec::as_slice).unwrap_or_default())))
+}
+
+/// Marks each image `Used` when a container references it by ID.
+fn with_usage(images: Vec<Value>, containers: &[Value]) -> Vec<Value> {
+    let used: std::collections::HashSet<&str> =
+        containers.iter().filter_map(|c| c.get("ImageID").and_then(Value::as_str)).collect();
+    images
+        .into_iter()
+        .map(|mut i| {
+            let u = i.get("Id").and_then(Value::as_str).is_some_and(|id| used.contains(id));
+            if let Some(o) = i.as_object_mut() {
+                o.insert("Used".into(), Value::Bool(u));
+            }
+            i
+        })
+        .collect()
 }
 
 /// `POST /api/docker/{id}/containers/{containerId}/recreate` with `{"PullImage": bool}`:

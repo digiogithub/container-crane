@@ -197,6 +197,23 @@ impl Store {
         Ok(())
     }
 
+    /// Moves a stack to another environment and/or name (409 when the target already has
+    /// a stack with that name).
+    pub async fn move_stack(&self, id: i64, environment_id: i64, name: &str, swarm_id: Option<&str>) -> Result<()> {
+        let r = sqlx::query("UPDATE stacks SET environment_id = ?, name = ?, swarm_id = ? WHERE id = ?")
+            .bind(environment_id)
+            .bind(name)
+            .bind(swarm_id)
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| conflict_or(e, "a stack with this name already exists on the environment"))?;
+        if r.rows_affected() == 0 {
+            return Err(StoreError::NotFound);
+        }
+        Ok(())
+    }
+
     pub async fn stack_by_webhook(&self, webhook: &str) -> Result<StackRecord> {
         let row: Option<Row> = sqlx::query_as(
             "SELECT id, name, stack_type, environment_id, entry_point, env, status, status_message, namespace, swarm_id, \

@@ -565,10 +565,13 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
 
 #[path = "stacks_git.rs"]
 pub(crate) mod git;
+#[path = "stacks_migrate.rs"]
+mod migrate;
 pub use git::{
     auto_update_tick, create_repository_kubernetes, create_repository_standalone, create_repository_swarm,
     git_redeploy, git_update, webhook,
 };
+pub use migrate::migrate;
 
 // ---------------------------------------------------------------------------------
 // Kubernetes manifest stacks (server-side apply, synchronous like the reference).

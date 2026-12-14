@@ -180,6 +180,101 @@ pub async fn compat_list(
     Ok(res)
 }
 
+/// `GET /api/endpoints/summary`: counts of the environments the caller sees, by status
+/// and by type (`Docker`, `Kubernetes`, `Agent`, `EdgeAgent`) and group.
+pub async fn summary(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<serde_json::Value>> {
+    let snaps = state.store().snapshots().await?;
+    let envs = visible(&state, &auth).await?;
+    let mut by_type: std::collections::BTreeMap<&str, usize> = Default::default();
+    let mut by_group: std::collections::BTreeMap<String, usize> = Default::default();
+    let mut up = 0;
+    for e in &envs {
+        if to_compat(e, &snaps).status == endpoint_status::UP {
+            up += 1;
+        }
+        let t = match e.kind {
+            EnvironmentKind::Docker => "Docker",
+            EnvironmentKind::KubernetesLocal | EnvironmentKind::KubernetesKubeconfig => "Kubernetes",
+            EnvironmentKind::DockerAgent | EnvironmentKind::KubernetesAgent => "Agent",
+            EnvironmentKind::DockerEdgeAgent | EnvironmentKind::KubernetesEdgeAgent => "EdgeAgent",
+        };
+        *by_type.entry(t).or_default() += 1;
+        *by_group.entry(e.group_id.to_string()).or_default() += 1;
+    }
+    let docker = envs.iter().filter(|e| e.kind.is_docker()).count();
+    Ok(Json(serde_json::json!({
+        "Total": envs.len(),
+        "Up": up,
+        "Down": envs.len() - up,
+        "Docker": docker,
+        "Kubernetes": envs.len() - docker,
+        "Types": by_type,
+        "Groups": by_group,
+    })))
+}
+
+/// `GET /api/users/{id}/effective-access` (administrators, or the user): for every
+/// environment the user reaches, the role bindings that grant it and where they come
+/// from (the user or a team; the environment or its group).
+pub async fn user_effective_access(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    if !auth.principal.is_admin() && auth.user.id != id {
+        return Err(ApiError::forbidden("Only administrators can see another user's access"));
+    }
+    let target = state.store().user(id).await?;
+    let who = Auth::on_behalf_of(&state, &target.user.username).await?;
+    let admin = who.principal.is_admin();
+    let bindings = state.store().role_bindings_for(id, &who.principal.teams).await?;
+    let teams: std::collections::HashMap<i64, String> =
+        state.store().teams().await?.into_iter().map(|t| (t.id, t.name)).collect();
+    let mut out = Vec::new();
+    for e in state.store().environments().await? {
+        let t = Target { environment: e.id, group: e.group_id };
+        let applying = crane_core::rbac::applying_bindings(&who.principal, t, &bindings);
+        if !admin && applying.is_empty() {
+            continue;
+        }
+        let acc = effective_access(&who.principal, t, &bindings);
+        let roles: Vec<serde_json::Value> = applying
+            .iter()
+            .map(|b| {
+                let (source, team) = match b.subject {
+                    crane_core::rbac::Subject::User(_) => ("user", None),
+                    crane_core::rbac::Subject::Team(tid) => ("team", Some(tid)),
+                };
+                let scope = match b.scope {
+                    crane_core::rbac::Scope::Environment(_) => "environment",
+                    crane_core::rbac::Scope::EnvironmentGroup(_) => "group",
+                };
+                serde_json::json!({
+                    "RoleId": b.role.id(),
+                    "RoleName": b.role.name(),
+                    "Source": source,
+                    "TeamId": team,
+                    "TeamName": team.and_then(|t| teams.get(&t).cloned()),
+                    "Scope": scope,
+                })
+            })
+            .collect();
+        let mut perms: Vec<String> = acc.permissions.iter().map(|p| format!("{p:?}")).collect();
+        perms.sort();
+        out.push(serde_json::json!({
+            "EnvironmentId": e.id,
+            "EnvironmentName": e.name,
+            "GroupId": e.group_id,
+            "Admin": admin,
+            "Roles": roles,
+            "Permissions": perms,
+            "OwnershipRestricted": acc.ownership_restricted,
+            "NamespaceRestricted": acc.namespace_restricted,
+        }));
+    }
+    Ok(Json(out))
+}
+
 /// Compatible view of one environment with its latest snapshot.
 pub async fn endpoint_dto(state: &AppState, env: Environment) -> ApiResult<Endpoint> {
     super::security::with_settings(state, to_compat(&env, &state.store().snapshots().await?)).await
@@ -497,6 +592,12 @@ fn is_image_create(path: &str) -> bool {
     unversioned(path) == "/images/create"
 }
 
+fn is_service_write(path: &str) -> bool {
+    let p = unversioned(path);
+    let seg: Vec<&str> = p.trim_start_matches('/').split('/').collect();
+    matches!(seg.as_slice(), ["services", "create"] | ["services", _, "update"])
+}
+
 #[cfg(test)]
 #[test]
 fn image_create_paths() {
@@ -504,6 +605,8 @@ fn image_create_paths() {
     assert!(is_image_create("/v1.45/images/create"));
     assert!(!is_image_create("/volumes/create"));
     assert!(!is_image_create("/vx/images/create"));
+    assert!(is_service_write("/v1.45/services/create") && is_service_write("/services/abc/update"));
+    assert!(!is_service_write("/services/abc") && !is_service_write("/services/abc/logs"));
     assert!(!is_image_create("/images/create/x"));
 }
 
@@ -602,6 +705,25 @@ pub async fn docker_proxy(
                 parts.headers.remove("x-registry-auth");
             }
         }
+    }
+    // Service create/update pull on the nodes: send the registry credentials for the
+    // service's image (taken from the spec) unless the caller gave their own.
+    if parts.method == axum::http::Method::POST
+        && is_service_write(parts.uri.path())
+        && !parts.headers.contains_key("x-registry-auth")
+    {
+        let bytes = axum::body::to_bytes(body, 16 << 20).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let spec: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+        let image = spec.pointer("/TaskTemplate/ContainerSpec/Image").and_then(serde_json::Value::as_str);
+        if let Some(image) = image {
+            let who = super::registries::RegistryUser::User(&auth);
+            if let Some(h) = super::registries::pull_auth(&state, &env, who, image, None).await? {
+                let v = axum::http::HeaderValue::try_from(h)
+                    .map_err(|_| ApiError::bad_request("Invalid X-Registry-Auth"))?;
+                parts.headers.insert("x-registry-auth", v);
+            }
+        }
+        body = Body::from(bytes);
     }
     if parts.method == axum::http::Method::POST
         && unversioned(parts.uri.path()) == "/build"
