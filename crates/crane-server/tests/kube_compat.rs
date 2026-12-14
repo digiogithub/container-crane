@@ -86,6 +86,10 @@ async fn start() -> (Srv, tempfile::TempDir, String, i64) {
 #[tokio::test]
 #[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
 async fn kubernetes_helpers() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
     use Method as M;
     let _turn = CLUSTER.lock().await;
     let (s, _dir, admin, id) = start().await;
@@ -456,6 +460,10 @@ where
 #[tokio::test]
 #[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
 async fn kubernetes_helpers_storage_and_policies() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
     use Method as M;
     let _turn = CLUSTER.lock().await;
     let (s, _dir, admin, id) = start().await;

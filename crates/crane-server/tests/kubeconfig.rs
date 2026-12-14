@@ -26,6 +26,10 @@ fn kubectl(cfg: &std::path::Path, args: &[&str]) -> (bool, String) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs CRANE_TEST_KUBECONFIG and kubectl"]
 async fn kubectl_through_the_proxy_with_user_rights() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
     let cluster =
         std::fs::read_to_string(std::env::var("CRANE_TEST_KUBECONFIG").expect("CRANE_TEST_KUBECONFIG")).unwrap();
     let dir = tempfile::tempdir().unwrap();

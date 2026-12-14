@@ -167,6 +167,10 @@ fn sh(dir: &Path, cmd: &str, args: &[&str]) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster and helm"]
 async fn releases_with_the_users_rights() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
     let kubeconfig =
         std::fs::read_to_string(std::env::var("CRANE_TEST_KUBECONFIG").expect("CRANE_TEST_KUBECONFIG")).unwrap();
     let tmp = tempfile::tempdir().unwrap();

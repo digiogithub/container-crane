@@ -15,6 +15,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 #[tokio::test]
 #[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
 async fn pod_exec_round_trip_over_websocket() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
     let kubeconfig = std::fs::read_to_string(std::env::var("CRANE_TEST_KUBECONFIG").expect("CRANE_TEST_KUBECONFIG"))
         .expect("kubeconfig readable");
     let dir = tempfile::tempdir().unwrap();

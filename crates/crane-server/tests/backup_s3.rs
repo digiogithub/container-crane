@@ -486,6 +486,10 @@ async fn s3_backups_upload_prune_and_restore() {
 #[tokio::test]
 #[ignore = "needs CRANE_TEST_S3 (an S3-compatible server)"]
 async fn real_s3() {
+    if std::env::var_os("CRANE_TEST_S3").is_none() {
+        eprintln!("CRANE_TEST_S3 not set; skipping");
+        return;
+    }
     let endpoint = std::env::var("CRANE_TEST_S3").expect("CRANE_TEST_S3");
     let access = std::env::var("CRANE_TEST_S3_ACCESS_KEY").expect("CRANE_TEST_S3_ACCESS_KEY");
     let secret = std::env::var("CRANE_TEST_S3_SECRET_KEY").expect("CRANE_TEST_S3_SECRET_KEY");

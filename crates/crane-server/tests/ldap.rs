@@ -215,6 +215,10 @@ async fn local_admin_still_signs_in_when_the_directory_is_down() {
 #[tokio::test]
 #[ignore = "needs an OpenLDAP in CRANE_TEST_LDAP (see the module doc)"]
 async fn real_directory() {
+    if std::env::var_os("CRANE_TEST_LDAP").is_none() {
+        eprintln!("CRANE_TEST_LDAP not set; skipping");
+        return;
+    }
     let url = std::env::var("CRANE_TEST_LDAP").expect("CRANE_TEST_LDAP");
     let app = app().await;
     let jwt = app.admin_jwt().await;

@@ -305,6 +305,10 @@ async fn git_stack_create_webhook_redeploy_and_auto_update() {
 #[tokio::test]
 #[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
 async fn git_kubernetes_stack_with_prune() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
     let kubeconfig =
         std::fs::read_to_string(std::env::var("CRANE_TEST_KUBECONFIG").expect("CRANE_TEST_KUBECONFIG")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
