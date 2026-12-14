@@ -3,6 +3,7 @@
 //! The binary (`src/main.rs`) only wires these together.
 
 pub mod api;
+pub mod backup;
 pub mod config;
 pub mod git;
 pub mod import;

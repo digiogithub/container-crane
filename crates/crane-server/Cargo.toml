@@ -43,6 +43,9 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 url = "2"
 serde_yaml_ng = "0.10"
+tar = "0.4"
+tempfile = "3"
+flate2 = "1"
 rcgen = { version = "0.14", default-features = false, features = ["pem", "aws_lc_rs"] }
 axum-server = { version = "0.9", default-features = false, features = ["tls-rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

@@ -75,3 +75,25 @@ mod tests {
         assert_eq!(s.environment_config(e.id).await.unwrap()["kubeconfig_secret"], 3);
     }
 }
+
+#[cfg(test)]
+mod rekey_tests {
+    use crate::Store;
+    use crate::crypto::SecretBox;
+
+    #[tokio::test]
+    async fn rekey_and_backup() {
+        let (a, b) = (SecretBox::new(&[1u8; 32]).unwrap(), SecretBox::new(&[2u8; 32]).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::open(&dir.path().join("src.db")).await.unwrap();
+        let id = s.put_secret("x", &a.encrypt(b"pw").unwrap()).await.unwrap();
+        s.set_setting("jwt_key", &"k").await.unwrap();
+        assert_eq!(s.rekey(&a, &b).await.unwrap(), 1);
+        assert_eq!(b.decrypt(&s.secret(id).await.unwrap()).unwrap(), b"pw");
+        assert_eq!(s.setting::<String>("jwt_key").await.unwrap(), None);
+        assert!(s.rekey(&a, &b).await.is_err(), "wrong old key is refused");
+        s.backup_into(&dir.path().join("copy.db")).await.unwrap();
+        let copy = Store::open(&dir.path().join("copy.db")).await.unwrap();
+        assert!(copy.secret(id).await.is_ok());
+    }
+}

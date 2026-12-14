@@ -18,3 +18,4 @@ the old one's status to `Superseded by NNNN`), never by silently editing it.
 | [0010](0010-agent-strategy.md) | Agent and Edge Agent strategy | Accepted |
 | [0011](0011-packaging-install.md) | Packaging: image, Helm chart for k3s, compose | Accepted |
 | [0012](0012-stacks-helm-execution.md) | Executing compose stacks and Helm | Accepted |
+| [0013](0013-backup-restore.md) | Backup and restore | Accepted |

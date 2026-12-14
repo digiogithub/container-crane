@@ -6,6 +6,7 @@
 
 pub mod activity;
 mod auth;
+mod backup;
 mod environments;
 pub mod error;
 mod groups;
@@ -44,6 +45,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/users/admin/check", get(users::admin_check))
         .route("/api/users/admin/init", post(users::admin_init))
+        .route("/api/backup", post(backup::backup))
+        .route("/api/restore", post(backup::restore).layer(axum::extract::DefaultBodyLimit::max(1 << 30)))
         .route("/api/users", get(users::list).post(environments::create_user))
         .route("/api/users/{id}", get(users::get).put(users::update).delete(users::delete))
         .route("/api/users/{id}/passwd", put(users::passwd))

@@ -92,6 +92,35 @@ impl Store {
     pub fn pool(&self) -> &SqlitePool {
         &self.pool
     }
+
+    /// Writes a consistent copy of the database to `path` (which must not exist).
+    pub async fn backup_into(&self, path: &Path) -> Result<()> {
+        let p = path.to_str().ok_or_else(|| StoreError::Invalid("backup path is not UTF-8".into()))?;
+        sqlx::query("VACUUM INTO ?").bind(p).execute(&self.pool).await?;
+        Ok(())
+    }
+
+    /// Closes every connection (checkpointing the WAL).
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
+    /// Re-encrypts every stored secret from `old` to `new` and drops the session
+    /// signing key (a new one is generated). Used when restoring a backup taken with
+    /// another instance key.
+    pub async fn rekey(&self, old: &crypto::SecretBox, new: &crypto::SecretBox) -> Result<usize> {
+        let mut tx = self.pool.begin().await?;
+        let rows: Vec<(i64, Vec<u8>)> =
+            sqlx::query_as("SELECT id, ciphertext FROM secrets").fetch_all(&mut *tx).await?;
+        for (id, ct) in &rows {
+            let plain = old.decrypt(ct).map_err(|e| StoreError::Invalid(format!("secret {id}: {e}")))?;
+            let ct = new.encrypt(&plain).map_err(|e| StoreError::Invalid(e.to_string()))?;
+            sqlx::query("UPDATE secrets SET ciphertext = ? WHERE id = ?").bind(ct).bind(id).execute(&mut *tx).await?;
+        }
+        sqlx::query("DELETE FROM settings WHERE key = 'jwt_key'").execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(rows.len())
+    }
 }
 
 fn conflict_or(e: sqlx::Error, what: &str) -> StoreError {

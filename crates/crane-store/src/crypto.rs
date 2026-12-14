@@ -83,6 +83,46 @@ impl SecretBox {
     }
 }
 
+/// Magic of a password-sealed blob (backups).
+pub const SEALED_MAGIC: &[u8; 8] = b"CRANEBK1";
+const SALT_LEN: usize = 16;
+
+fn password_key(password: &str, salt: &[u8]) -> Result<XChaCha20Poly1305, CryptoError> {
+    let mut key = [0u8; 32];
+    argon2::Argon2::default()
+        .hash_password_into(password.as_bytes(), salt, &mut key)
+        .map_err(|_| CryptoError::Random)?;
+    XChaCha20Poly1305::new_from_slice(&key).map_err(|_| CryptoError::KeyLength(32))
+}
+
+/// Seals `data` with a key derived from `password` (Argon2id):
+/// `CRANEBK1 | salt (16) | nonce (24) | ciphertext+tag`.
+pub fn seal_with_password(password: &str, data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let mut salt = [0u8; SALT_LEN];
+    let mut nonce = [0u8; NONCE_LEN];
+    getrandom::fill(&mut salt).map_err(|_| CryptoError::Random)?;
+    getrandom::fill(&mut nonce).map_err(|_| CryptoError::Random)?;
+    let ct = password_key(password, &salt)?.encrypt(&XNonce::from(nonce), data).map_err(|_| CryptoError::Decrypt)?;
+    let mut out = Vec::with_capacity(8 + SALT_LEN + NONCE_LEN + ct.len());
+    out.extend_from_slice(SEALED_MAGIC);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+/// Opens a blob made by [`seal_with_password`].
+pub fn open_with_password(password: &str, data: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    let head = 8 + SALT_LEN + NONCE_LEN;
+    if data.len() < head + 16 || !data.starts_with(SEALED_MAGIC) {
+        return Err(CryptoError::Malformed);
+    }
+    let salt = &data[8..8 + SALT_LEN];
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce.copy_from_slice(&data[8 + SALT_LEN..head]);
+    password_key(password, salt)?.decrypt(&XNonce::from(nonce), &data[head..]).map_err(|_| CryptoError::Decrypt)
+}
+
 #[cfg(unix)]
 fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -131,6 +171,15 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
         }
+    }
+
+    #[test]
+    fn password_seal() {
+        let s = seal_with_password("pw", b"archive").unwrap();
+        assert!(s.starts_with(SEALED_MAGIC));
+        assert_eq!(open_with_password("pw", &s).unwrap(), b"archive");
+        assert!(matches!(open_with_password("other", &s), Err(CryptoError::Decrypt)));
+        assert!(matches!(open_with_password("pw", b"plain"), Err(CryptoError::Malformed)));
     }
 
     #[test]

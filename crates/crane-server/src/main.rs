@@ -15,7 +15,7 @@ async fn main() -> anyhow::Result<()> {
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
     crane_server::jobs::spawn_snapshots(state.clone(), shutdown_rx.clone());
     crane_server::jobs::spawn_git_auto_update(state.clone(), shutdown_rx);
-    let app = crane_server::api::router(state);
+    let app = crane_server::api::router(state.clone());
 
     if config.http_disabled && config.https_disabled {
         anyhow::bail!("--http-disabled and --https-disabled together leave nothing to serve");
@@ -67,6 +67,11 @@ async fn main() -> anyhow::Result<()> {
     let mut result = Ok(());
     tokio::select! {
         _ = shutdown_signal() => {}
+        _ = state.restart_requested() => {
+            // Give the response that asked for it time to leave.
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            tracing::warn!("restarting to apply a restored backup; start the server again if no supervisor does");
+        }
         Some(r) = servers.join_next() => {
             result = r.context("listener task").and_then(|r| r);
         }

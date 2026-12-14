@@ -44,20 +44,7 @@ pub async fn admin_check(State(state): State<AppState>) -> ApiResult<StatusCode>
 
 /// `POST /api/users/admin/init`: creates the first administrator (setup token, window).
 pub async fn admin_init(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> ApiResult<Json<UserDto>> {
-    if state.store().count_admins().await? > 0 {
-        return Err(ApiError::conflict("An administrator user already exists"));
-    }
-    if !state.setup_window_open() {
-        return Err(ApiError::forbidden(
-            "The setup window has closed for security reasons; restart the server to open it again",
-        ));
-    }
-    if let Some(expected) = state.setup_token() {
-        let given = headers.get("x-setup-token").and_then(|v| v.to_str().ok()).unwrap_or("");
-        if !ct_eq(given, expected) {
-            return Err(ApiError::forbidden("Missing or invalid setup token (see the server log)"));
-        }
-    }
+    first_start_allowed(&state, &headers).await?;
     let p: UserCreatePayload = parse_body(&body)?;
     if p.username.trim().is_empty() {
         return Err(ApiError::bad_request("Username is required"));
@@ -131,6 +118,26 @@ pub async fn delete_token(
     require_self_or_admin(&auth, id)?;
     state.store().delete_api_key(id, key_id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Checks shared by first-start operations (admin init, restore): no administrator
+/// yet, setup window open, setup token when one was issued.
+pub(super) async fn first_start_allowed(state: &AppState, headers: &HeaderMap) -> ApiResult<()> {
+    if state.store().count_admins().await? > 0 {
+        return Err(ApiError::conflict("An administrator user already exists"));
+    }
+    if !state.setup_window_open() {
+        return Err(ApiError::forbidden(
+            "The setup window has closed for security reasons; restart the server to open it again",
+        ));
+    }
+    if let Some(expected) = state.setup_token() {
+        let given = headers.get("x-setup-token").and_then(|v| v.to_str().ok()).unwrap_or("");
+        if !ct_eq(given, expected) {
+            return Err(ApiError::forbidden("Missing or invalid setup token (see the server log)"));
+        }
+    }
+    Ok(())
 }
 
 mod subtle_eq {

@@ -52,6 +52,8 @@ struct Inner {
     instance_id: String,
     agent: AgentSigner,
     started: Instant,
+    /// Set when the process should exit to be restarted (a staged restore).
+    restart: tokio::sync::watch::Sender<bool>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -99,6 +101,7 @@ impl AppState {
                 instance_id,
                 agent,
                 started: Instant::now(),
+                restart: tokio::sync::watch::channel(false).0,
             }),
         })
     }
@@ -107,6 +110,7 @@ impl AppState {
     pub async fn open(config: Config) -> anyhow::Result<Self> {
         let data = &config.data;
         std::fs::create_dir_all(data).with_context(|| format!("creating data directory {}", data.display()))?;
+        crate::backup::apply_pending(data).context("applying the staged restore")?;
         let store = Store::open(&data.join("crane.db")).await.context("opening database")?;
         let key_path = config.secret_key_file.clone().unwrap_or_else(|| data.join("secret.key"));
         let secrets = SecretBox::load_or_create(&key_path)
@@ -175,6 +179,17 @@ impl AppState {
     }
 
     /// Whether the first-administrator window is still open.
+    /// Asks the server to exit so that its supervisor starts it again.
+    pub fn request_restart(&self) {
+        self.inner.restart.send_replace(true);
+    }
+
+    /// Resolves once a restart has been requested.
+    pub async fn restart_requested(&self) {
+        let mut rx = self.inner.restart.subscribe();
+        let _ = rx.wait_for(|v| *v).await;
+    }
+
     pub fn setup_window_open(&self) -> bool {
         self.inner.started.elapsed().as_secs() < self.inner.config.setup_window
     }

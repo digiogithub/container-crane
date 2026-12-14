@@ -19,6 +19,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/auth/oauth/validate` | ⬜ M2 | our SSO uses `/api/auth/oauth/{provider}/login|callback` | |
 | POST | `/api/resource_controls` | 🟡 | administrators; types 1-7 (container, service, volume, network, secret, stack `{env}_{name}`, config); 409 when one exists | `docker_proxy.rs::standard_users_only_reach_their_own_resources`, `git_stacks.rs` |
 | PUT/DELETE | `/api/resource_controls/{id}` | 🟡 | PUT by administrators or a listed owner (owners cannot restrict to administrators or drop themselves); DELETE administrators | `docker_proxy.rs::standard_users_only_reach_their_own_resources` |
+| POST | `/api/backup` | 🟡 | administrators; `{"password"}` → tar.gz (sealed when a password is given); own format (ADR 0013) | `backup.rs::backup_restores_on_a_fresh_instance_with_another_key` |
+| POST | `/api/restore` | 🟡 | multipart `file`, `password`; fresh instance only (setup token, window); secrets re-encrypted to this instance key; restarts the server | `backup.rs::backup_restores_on_a_fresh_instance_with_another_key` |
 | GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h); telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
 | GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
