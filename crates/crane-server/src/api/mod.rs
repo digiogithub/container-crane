@@ -14,6 +14,7 @@ mod helm;
 mod kubeconfig;
 mod ownership;
 mod registries;
+mod security;
 mod sso;
 pub mod stacks;
 mod system;
@@ -49,6 +50,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/users/admin/init", post(users::admin_init))
         .route("/api/backup", post(backup::backup))
         .route("/api/upload/tls/{certificate}", post(groups::upload_tls))
+        .route("/api/endpoints/{id}/settings", put(security::update))
         .route("/api/templates", get(templates::app_templates))
         .route("/api/templates/{id}/file", post(templates::app_template_file))
         .route("/api/custom_templates", get(templates::list))

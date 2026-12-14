@@ -37,6 +37,80 @@ pub struct Endpoint {
     pub snapshots: Vec<serde_json::Value>,
     pub user_access_policies: serde_json::Map<String, serde_json::Value>,
     pub team_access_policies: serde_json::Map<String, serde_json::Value>,
+    pub security_settings: SecuritySettings,
+    #[serde(rename = "EnableGPUManagement")]
+    pub enable_gpu_management: bool,
+    pub gpus: Vec<serde_json::Value>,
+}
+
+/// What users who are not administrators of the environment may do with containers
+/// (`SecuritySettings`, camelCase as served). Everything is allowed by default, as in
+/// the reference product; host management features are off.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SecuritySettings {
+    pub allow_bind_mounts_for_regular_users: bool,
+    pub allow_privileged_mode_for_regular_users: bool,
+    pub allow_volume_browser_for_regular_users: bool,
+    pub allow_host_namespace_for_regular_users: bool,
+    pub allow_device_mapping_for_regular_users: bool,
+    pub allow_stack_management_for_regular_users: bool,
+    pub allow_container_capabilities_for_regular_users: bool,
+    pub allow_sysctl_setting_for_regular_users: bool,
+    pub enable_host_management_features: bool,
+}
+
+impl Default for SecuritySettings {
+    fn default() -> Self {
+        Self {
+            allow_bind_mounts_for_regular_users: true,
+            allow_privileged_mode_for_regular_users: true,
+            allow_volume_browser_for_regular_users: true,
+            allow_host_namespace_for_regular_users: true,
+            allow_device_mapping_for_regular_users: true,
+            allow_stack_management_for_regular_users: true,
+            allow_container_capabilities_for_regular_users: true,
+            allow_sysctl_setting_for_regular_users: true,
+            enable_host_management_features: false,
+        }
+    }
+}
+
+/// `PUT /api/endpoints/{id}/settings` (keys matched case-insensitively; absent fields
+/// keep their value).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct EndpointSettingsUpdate {
+    pub allowbindmountsforregularusers: Option<bool>,
+    pub allowprivilegedmodeforregularusers: Option<bool>,
+    pub allowvolumebrowserforregularusers: Option<bool>,
+    pub allowhostnamespaceforregularusers: Option<bool>,
+    pub allowdevicemappingforregularusers: Option<bool>,
+    pub allowstackmanagementforregularusers: Option<bool>,
+    pub allowcontainercapabilitiesforregularusers: Option<bool>,
+    pub allowsysctlsettingforregularusers: Option<bool>,
+    pub enablehostmanagementfeatures: Option<bool>,
+    pub enablegpumanagement: Option<bool>,
+    pub gpus: Option<Vec<serde_json::Value>>,
+}
+
+impl EndpointSettingsUpdate {
+    pub fn apply(&self, s: &mut SecuritySettings) {
+        let set = |dst: &mut bool, v: Option<bool>| {
+            if let Some(v) = v {
+                *dst = v;
+            }
+        };
+        set(&mut s.allow_bind_mounts_for_regular_users, self.allowbindmountsforregularusers);
+        set(&mut s.allow_privileged_mode_for_regular_users, self.allowprivilegedmodeforregularusers);
+        set(&mut s.allow_volume_browser_for_regular_users, self.allowvolumebrowserforregularusers);
+        set(&mut s.allow_host_namespace_for_regular_users, self.allowhostnamespaceforregularusers);
+        set(&mut s.allow_device_mapping_for_regular_users, self.allowdevicemappingforregularusers);
+        set(&mut s.allow_stack_management_for_regular_users, self.allowstackmanagementforregularusers);
+        set(&mut s.allow_container_capabilities_for_regular_users, self.allowcontainercapabilitiesforregularusers);
+        set(&mut s.allow_sysctl_setting_for_regular_users, self.allowsysctlsettingforregularusers);
+        set(&mut s.enable_host_management_features, self.enablehostmanagementfeatures);
+    }
 }
 
 #[cfg(test)]
@@ -57,6 +131,9 @@ mod tests {
             snapshots: vec![],
             user_access_policies: Default::default(),
             team_access_policies: Default::default(),
+            security_settings: SecuritySettings::default(),
+            enable_gpu_management: false,
+            gpus: vec![],
         };
         let v = serde_json::to_value(&e).unwrap();
         for k in ["Id", "Name", "Type", "URL", "PublicURL", "GroupId", "TagIds", "Status", "UserAccessPolicies"] {

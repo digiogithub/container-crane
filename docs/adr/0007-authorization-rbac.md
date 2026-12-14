@@ -65,6 +65,17 @@ while still answering CE-style API calls.
   proxy responses are filtered per item for list endpoints.
 - Every mutating action is written to the activity log (who, what, scope, result).
 
+### Security settings for regular users (amendment, 2026-12-14)
+
+Each environment stores compatible `SecuritySettings` (bind mounts, privileged mode,
+host namespaces, device mapping, capabilities, sysctls, stack management, volume
+browser) in its configuration; `PUT /api/endpoints/{id}/settings` (admin) changes them.
+They restrict callers who are neither administrators nor holders of
+`EnvironmentManage`: the Docker proxy checks container create, exec and service
+create/update bodies, and compose stacks check their file (string, upload and git) and
+stack management. Defaults allow everything, as the reference does, so existing
+installations keep their behaviour. Kubernetes is governed by RBAC alone.
+
 ## Alternatives
 
 - Embed a policy engine (Casbin, Cedar): powerful but adds a DSL to maintain; our model

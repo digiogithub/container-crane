@@ -138,6 +138,13 @@ pub(crate) async fn fetch_into(state: &AppState, d: &std::path::Path, c: &GitCon
     Ok(commit)
 }
 
+/// Security settings against the compose file fetched for a stack.
+async fn check_repo_compose(state: &AppState, auth: &Auth, env: &Environment, id: i64, c: &GitConfig) -> ApiResult<()> {
+    let file = dir(state, id).join("repo").join(&c.config_file_path);
+    let content = tokio::fs::read_to_string(&file).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    super::check_compose_stack(state, auth, env, Some(&content)).await
+}
+
 /// Stores the password (if any) and builds the config.
 async fn new_config(state: &AppState, p: &StackCreateRepository, path: &str) -> ApiResult<GitConfig> {
     g::validate_url(p.repositoryurl.trim()).map_err(git_err)?;
@@ -240,6 +247,9 @@ async fn create_repository(
     let result = async {
         super::claim_stack(&state, &auth, &env, &rec).await?;
         cfg.commit = fetch(&state, rec.id, &cfg).await?;
+        if kind == COMPOSE {
+            check_repo_compose(&state, &auth, &env, rec.id, &cfg).await?;
+        }
         state.store().set_stack_git(rec.id, Some(&cfg), webhook.as_deref()).await?;
         write_env_file(&state, rec.id, &vars).await?;
         let rec = state.store().stack(rec.id).await?;
@@ -371,6 +381,9 @@ async fn redeploy(
         };
         let mut cfg = cfg;
         cfg.commit = fetch(state, s.id, &cfg).await?;
+        if s.stack_type == COMPOSE {
+            check_repo_compose(state, auth, env, s.id, &cfg).await?;
+        }
         state.store().set_stack_git(s.id, Some(&cfg), webhook.as_deref()).await?;
         let vars = vars.unwrap_or_else(|| s.env.clone());
         write_env_file(state, s.id, &vars).await?;

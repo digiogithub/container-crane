@@ -182,9 +182,21 @@ async fn docker_env(state: &AppState, id: i64) -> ApiResult<Environment> {
     Ok(env)
 }
 
+/// Security settings for regular users (stack management, compose content).
+pub(crate) async fn check_compose_stack(
+    state: &AppState,
+    auth: &Auth,
+    env: &Environment,
+    compose: Option<&str>,
+) -> ApiResult<()> {
+    let acc = env_access(state, auth, env).await?;
+    super::security::check_stack(state, &acc, env.id, compose).await
+}
+
 async fn create_compose(state: AppState, auth: Auth, endpoint_id: i64, p: StackCreateString) -> ApiResult<Json<Stack>> {
     let env = docker_env(&state, endpoint_id).await?;
     require(&state, &auth, &env, Permission::StackDeploy).await?;
+    check_compose_stack(&state, &auth, &env, Some(&p.stackfilecontent)).await?;
     let name = if p.name.is_empty() { p.stackname.clone() } else { p.name.clone() };
     project_name(&name)
         .map_err(|_| ApiError::bad_request("Invalid stack name (lowercase letters, digits, - and _)"))?;
@@ -391,6 +403,7 @@ pub async fn update(
                     tokio::fs::read_to_string(dir(&state, id).join(&s.entry_point)).await.map_err(ApiError::internal)?
                 }
             };
+            check_compose_stack(&state, &auth, &env, Some(&content)).await?;
             write_files(&state, id, &content, &vars).await?;
         }
         state.store().update_stack_env(id, &vars, &auth.user.username).await?;
@@ -438,6 +451,9 @@ pub async fn stop(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>
 /// `DELETE /api/stacks/{id}`: `compose down`, then remove files and record.
 pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     let (s, env) = load(&state, &auth, id, Permission::Delete).await?;
+    if s.stack_type == COMPOSE {
+        check_compose_stack(&state, &auth, &env, None).await?;
+    }
     if !state.try_lock_stack(id) {
         return Err(busy());
     }

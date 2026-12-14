@@ -43,6 +43,9 @@ fn to_compat(e: &Environment, snaps: &[crane_store::Snapshot]) -> Endpoint {
         snapshots: snap.filter(|s| s.status == endpoint_status::UP).map(|s| vec![s.data.clone()]).unwrap_or_default(),
         user_access_policies: Default::default(),
         team_access_policies: Default::default(),
+        security_settings: Default::default(),
+        enable_gpu_management: false,
+        gpus: vec![],
     }
 }
 
@@ -162,8 +165,10 @@ pub async fn compat_list(
     let f = EndpointFilter::parse(query.as_deref());
     let snaps = state.store().snapshots().await?;
     let policies = access_policies(&state, &auth).await?;
-    let all: Vec<Endpoint> =
-        visible(&state, &auth).await?.iter().map(|e| with_policies(to_compat(e, &snaps), &policies)).collect();
+    let mut all: Vec<Endpoint> = Vec::new();
+    for e in visible(&state, &auth).await? {
+        all.push(super::security::with_settings(&state, with_policies(to_compat(&e, &snaps), &policies)).await?);
+    }
     let available = all.len();
     let matched: Vec<Endpoint> = all.into_iter().filter(|e| f.keeps(e)).collect();
     let total = matched.len();
@@ -177,7 +182,7 @@ pub async fn compat_list(
 
 /// Compatible view of one environment with its latest snapshot.
 pub async fn endpoint_dto(state: &AppState, env: Environment) -> ApiResult<Endpoint> {
-    Ok(to_compat(&env, &state.store().snapshots().await?))
+    super::security::with_settings(state, to_compat(&env, &state.store().snapshots().await?)).await
 }
 
 /// `GET /api/endpoints/{id}` (compatible).
@@ -187,7 +192,8 @@ pub async fn compat_get(State(state): State<AppState>, auth: Auth, Path(id): Pat
         return Err(ApiError::forbidden("No access to this environment"));
     }
     let policies = access_policies(&state, &auth).await?;
-    Ok(Json(with_policies(to_compat(&env, &state.store().snapshots().await?), &policies)))
+    let e = with_policies(to_compat(&env, &state.store().snapshots().await?), &policies);
+    Ok(Json(super::security::with_settings(&state, e).await?))
 }
 
 /// Native environment payload.
@@ -502,6 +508,24 @@ fn image_create_paths() {
 }
 
 /// `ANY /api/endpoints/{id}/docker/{*path}`: Docker Engine API proxy with RBAC.
+/// Security settings for regular users on bodies that create containers, execs and
+/// services (the body is buffered for those paths only).
+async fn check_security(state: &AppState, env: i64, path: &str, body: Body) -> ApiResult<Body> {
+    let seg: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let check: fn(&crane_compat::endpoints::SecuritySettings, &serde_json::Value) -> ApiResult<()> =
+        match seg.as_slice() {
+            ["containers", "create"] => super::security::check_container,
+            ["containers", _, "exec"] => super::security::check_exec,
+            ["services", "create"] | ["services", _, "update"] => super::security::check_service,
+            _ => return Ok(body),
+        };
+    let bytes = axum::body::to_bytes(body, 16 << 20).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+    let (s, _, _) = super::security::settings(state, env).await?;
+    check(&s, &v)?;
+    Ok(Body::from(bytes))
+}
+
 pub async fn docker_proxy(
     State(state): State<AppState>,
     auth: Auth,
@@ -549,7 +573,10 @@ pub async fn docker_proxy(
         let obj = own::inspect(&client, &addr, &own::inspect_path(kind, &id)).await;
         deleted = obj.and_then(|o| own::object_id(kind, &o)).map(|c| (kind, c));
     }
-    let (mut parts, body) = req.into_parts();
+    let (mut parts, mut body) = req.into_parts();
+    if super::security::regular(&acc) && parts.method == axum::http::Method::POST {
+        body = check_security(&state, env.id, &unversioned(&engine_path), body).await?;
+    }
     let pq = match parts.uri.query() {
         Some(q) => format!("{engine_path}?{q}"),
         None => engine_path,
@@ -814,6 +841,9 @@ mod filter_tests {
             snapshots: vec![],
             user_access_policies: Default::default(),
             team_access_policies: Default::default(),
+            security_settings: Default::default(),
+            enable_gpu_management: false,
+            gpus: vec![],
         };
         assert!(f.keeps(&e(1, 1, "prod-a", vec![3, 4])));
         assert!(!f.keeps(&e(9, 1, "prod-b", vec![3])), "excluded");

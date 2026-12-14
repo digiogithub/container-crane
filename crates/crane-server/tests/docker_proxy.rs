@@ -1044,3 +1044,66 @@ async fn endpoint_update_sets_access_policies_and_tls() {
     call(&router, Method::PUT, &ep, &admin, Some(json!({"TLS": false}))).await;
     assert_eq!(tls_of(&call(&router, Method::GET, "/api/crane/environments", &admin, None).await.1), false);
 }
+
+#[tokio::test]
+async fn security_settings_restrict_regular_users() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "local", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/endpoints/{id}"),
+        &t.admin,
+        Some(json!({"UserAccessPolicies": {u["Id"].to_string(): {"RoleId": 0}}})),
+    )
+    .await;
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    let create = format!("/api/endpoints/{id}/docker/v1.45/containers/create");
+    let privileged = json!({"Image": "alpine", "HostConfig": {"Privileged": true}});
+
+    let (_, e) = call(&t.router, Method::GET, &format!("/api/endpoints/{id}"), &t.admin, None).await;
+    assert_eq!(e["SecuritySettings"]["allowPrivilegedModeForRegularUsers"], true, "{e}");
+    let (s, _) = call(&t.router, Method::POST, &create, &dev, Some(privileged.clone())).await;
+    assert_ne!(s, StatusCode::FORBIDDEN, "allowed by default");
+
+    let settings = format!("/api/endpoints/{id}/settings");
+    let off = json!({"allowPrivilegedModeForRegularUsers": false, "allowBindMountsForRegularUsers": false});
+    assert_eq!(call(&t.router, Method::PUT, &settings, &dev, Some(off.clone())).await.0, StatusCode::FORBIDDEN);
+    let (s, e) = call(&t.router, Method::PUT, &settings, &t.admin, Some(off)).await;
+    assert_eq!(s, StatusCode::OK, "{e}");
+    assert_eq!(e["SecuritySettings"]["allowPrivilegedModeForRegularUsers"], false);
+    assert_eq!(e["SecuritySettings"]["allowSysctlSettingForRegularUsers"], true, "untouched");
+
+    let (s, _) = call(&t.router, Method::POST, &create, &dev, Some(privileged.clone())).await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let bind = json!({"Image": "alpine", "HostConfig": {"Binds": ["/:/host"]}});
+    assert_eq!(call(&t.router, Method::POST, &create, &dev, Some(bind)).await.0, StatusCode::FORBIDDEN);
+    let (s, _) = call(&t.router, Method::POST, &create, &t.admin, Some(privileged)).await;
+    assert_ne!(s, StatusCode::FORBIDDEN, "administrators are not restricted");
+    let stack = json!({"Name": "app", "StackFileContent": "services:\n  a:\n    image: x\n    privileged: true\n"});
+    let (s, _) = call(
+        &t.router,
+        Method::POST,
+        &format!("/api/stacks/create/standalone/string?endpointId={id}"),
+        &dev,
+        Some(stack),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "compose files are checked too");
+}
