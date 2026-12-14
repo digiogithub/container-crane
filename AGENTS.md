@@ -21,7 +21,7 @@ crates/
   crane-store/             embedded DB (schema, migrations, repositories)
   crane-docker/            Docker/Swarm via bollard; Docker API reverse proxy
   crane-kube/              Kubernetes via kube-rs; Helm; kubectl shell; API proxy
-  crane-auth/              passwords, JWT, API keys, OAuth2/OIDC (GitHub, Google) + allow-list
+  crane-auth/              passwords, JWT, API keys, OAuth2/OIDC (GitHub, Google, generic OIDC) + allow-list
   crane-compat/            Portainer-compatible API: DTOs (PascalCase JSON), enums, conversions (pure;
                            handlers live in crane-server/src/api)
   crane-migrate/           read-only BoltDB reader + portainer.db importer

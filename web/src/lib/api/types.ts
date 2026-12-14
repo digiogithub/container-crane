@@ -29,7 +29,9 @@ export interface User {
 }
 
 export interface AuthProvider {
-	id: 'github' | 'google' | string;
+	id: 'github' | 'google' | 'oidc' | string;
+	/** Display name (generic OpenID Connect provider). */
+	name?: string | null;
 	login_url: string;
 }
 
@@ -46,7 +48,7 @@ export interface ApiKeyCreated {
 	apiKey: ApiKey;
 }
 
-export type SsoProvider = 'github' | 'google';
+export type SsoProvider = 'github' | 'google' | 'oidc';
 
 export interface SsoIdentity {
 	id: number;
@@ -54,6 +56,32 @@ export interface SsoIdentity {
 	provider: SsoProvider | null;
 	user_id: number;
 	pinned: boolean;
+}
+
+/** Domain or GitHub organisation rule: a matching sign-in creates a pending request. */
+export interface SsoDomainRule {
+	id: number;
+	provider: SsoProvider;
+	domain?: string | null;
+	/** GitHub only. */
+	org?: string | null;
+	team_id?: number | null;
+	enabled: boolean;
+}
+
+/** A sign-in that matched a rule and waits for an administrator (times are Unix seconds). */
+export interface SsoPendingRequest {
+	id: number;
+	email: string;
+	provider: SsoProvider;
+	rule_id: number;
+	requested_at: number;
+	last_seen: number;
+}
+
+export interface SsoApproval {
+	user_id: number;
+	username: string;
 }
 
 export type BindingRole = 'environment_administrator' | 'operator' | 'helpdesk' | 'standard_user' | 'read_only_user';

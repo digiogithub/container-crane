@@ -167,6 +167,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/POST/DELETE | `/api/crane/role-bindings[/{id}]` | admin | `docker_proxy.rs::rbac_limits_standard_users` |
 | POST | `/api/crane/teams` | admin | |
 | GET/POST/DELETE | `/api/crane/sso/identities[/{id}]` | admin allow-list | `sso.rs::*` |
+| GET | `/api/auth/oauth/oidc/{login,callback}` | generic OpenID Connect provider (`--oidc-*` flags; discovery, PKCE, nonce, verified emails only); `/api/crane/auth/providers` adds `name` | `sso.rs::generic_oidc_provider_uses_discovery_and_the_allow_list`, `sso.rs::generic_oidc_ignores_unverified_emails` |
 | GET/POST/PUT/DELETE | `/api/crane/sso/domain-rules[/{id}]` | admin; `{provider, domain | org (GitHub), team_id, enabled}`, disabled by default (ADR 0006) | `sso.rs::domain_rule_creates_a_request_an_admin_approves` |
 | GET/DELETE | `/api/crane/sso/pending[/{id}]`, POST `/api/crane/sso/pending/{id}/approve` | admin; sign-ins that matched a rule; approve creates the user (no password, subject pinned, rule's team), reject deletes the request | `sso.rs::domain_rule_creates_a_request_an_admin_approves`, `sso.rs::organisation_rule_asks_github_for_orgs` |
 | GET | `/api/crane/auth/providers` | public | `sso.rs::*` |

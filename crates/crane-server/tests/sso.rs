@@ -252,3 +252,115 @@ async fn organisation_rule_asks_github_for_orgs() {
     );
     assert_eq!(admin_call(&s, "GET", "/api/crane/sso/pending", None).await.1, json!([]));
 }
+
+/// A generic OpenID Connect provider: discovery plus a token endpoint returning an ID
+/// token for the nonce of the last authorize request.
+async fn mock_oidc(nonce: Arc<Mutex<String>>, verified: bool) -> String {
+    use base64::Engine;
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    let b1 = base.clone();
+    let b2 = base.clone();
+    let app = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let b = b1.clone();
+                async move {
+                    axum::Json(json!({"issuer": b, "authorization_endpoint": format!("{b}/auth"), "token_endpoint": format!("{b}/token")}))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post(move || {
+                let (b, n) = (b2.clone(), nonce.lock().unwrap().clone());
+                async move {
+                    let enc = |v: Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(v.to_string());
+                    let claims = json!({"iss": b, "aud": "oidc-client", "sub": "kc-7", "exp": 4102444800u64,
+                        "nonce": n, "email": "Ana@Corp.com", "email_verified": verified});
+                    let tok = format!("{}.{}.sig", enc(json!({"alg": "RS256"})), enc(claims));
+                    axum::Json(json!({"access_token": "a", "id_token": tok, "token_type": "Bearer"}))
+                }
+            }),
+        );
+    tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+    base
+}
+
+async fn oidc_setup(verified: bool) -> (axum::Router, AppState, Arc<Mutex<String>>) {
+    let nonce = Arc::new(Mutex::new(String::new()));
+    let issuer = mock_oidc(nonce.clone(), verified).await;
+    let config = Config::parse_from([
+        "container-crane",
+        "--oidc-issuer",
+        &issuer,
+        "--oidc-client-id",
+        "oidc-client",
+        "--oidc-client-secret",
+        "s",
+        "--oidc-name",
+        "Corp login",
+        "--public-url",
+        "https://crane.test",
+        "--oauth-test-base",
+        "http://127.0.0.1:1",
+    ]);
+    let store = crane_store::Store::in_memory().await.unwrap();
+    let state =
+        AppState::from_parts(config, store, crane_store::crypto::SecretBox::new(&[1u8; 32]).unwrap()).await.unwrap();
+    (crane_server::api::router(state.clone()), state, nonce)
+}
+
+async fn oidc_round_trip(router: &axum::Router, nonce: &Arc<Mutex<String>>) -> String {
+    let res =
+        router.clone().oneshot(Request::get("/api/auth/oauth/oidc/login").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::SEE_OTHER);
+    let loc = url::Url::parse(res.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    assert!(loc.path().ends_with("/auth"), "{loc}");
+    let q: std::collections::HashMap<_, _> = loc.query_pairs().into_owned().collect();
+    assert_eq!(q["scope"], "openid email profile");
+    *nonce.lock().unwrap() = q["nonce"].clone();
+    let cookie = res.headers()[header::SET_COOKIE].to_str().unwrap().split(';').next().unwrap().to_owned();
+    let cb = format!("/api/auth/oauth/oidc/callback?code=c&state={}", q["state"]);
+    let res = router
+        .clone()
+        .oneshot(Request::get(cb).header(header::COOKIE, cookie).body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    res.headers().get(header::LOCATION).map(|v| v.to_str().unwrap().to_owned()).unwrap_or_default()
+}
+
+#[tokio::test]
+async fn generic_oidc_provider_uses_discovery_and_the_allow_list() {
+    let (router, state, nonce) = oidc_setup(true).await;
+    let res =
+        router.clone().oneshot(Request::get("/api/crane/auth/providers").body(Body::empty()).unwrap()).await.unwrap();
+    let body: Value =
+        serde_json::from_slice(&http_body_util::BodyExt::collect(res.into_body()).await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        (body["providers"][0]["id"].as_str(), body["providers"][0]["name"].as_str()),
+        (Some("oidc"), Some("Corp login"))
+    );
+    assert_eq!(oidc_round_trip(&router, &nonce).await, "/login?error=sso_denied");
+    let u = state
+        .store()
+        .create_user(NewUser { id: None, username: "ana".into(), password_hash: None, role: GlobalRole::User })
+        .await
+        .unwrap();
+    state.store().add_sso_identity("ana@corp.com", Some("oidc"), u.id).await.unwrap();
+    assert_eq!(oidc_round_trip(&router, &nonce).await, "/");
+    assert_eq!(state.store().sso_identities().await.unwrap()[0].subject.as_deref(), Some("kc-7"));
+}
+
+#[tokio::test]
+async fn generic_oidc_ignores_unverified_emails() {
+    let (router, state, nonce) = oidc_setup(false).await;
+    let u = state
+        .store()
+        .create_user(NewUser { id: None, username: "ana".into(), password_hash: None, role: GlobalRole::User })
+        .await
+        .unwrap();
+    state.store().add_sso_identity("ana@corp.com", None, u.id).await.unwrap();
+    assert_eq!(oidc_round_trip(&router, &nonce).await, "/login?error=sso_denied");
+}

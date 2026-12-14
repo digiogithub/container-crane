@@ -44,7 +44,11 @@ are rejected and **never auto-provisioned**. Existing tooling authenticates with
 - **GitHub**: OAuth2 (`oauth2` crate), scopes `read:user user:email`; read
   `GET /user/emails` and use only **verified** addresses (primary first). Optional org
   membership check (`read:org`) for the org rule.
-- Generic OIDC provider support is a later addition (same code path as Google).
+- **Generic OpenID Connect** (amended 2026-12-14, CRANE-US-0053): one provider `oidc`
+  configured by issuer (https only), client id/secret, display name and scopes.
+  Endpoints come from `<issuer>/.well-known/openid-configuration` (its `issuer` must
+  match; cached one hour). Same code path and checks as Google: code + PKCE + nonce,
+  issuer, audience, expiry, and only `email_verified = true` emails are used.
 - Callback `GET /api/auth/oauth/{provider}/callback`; state + PKCE verifier kept in a
   short-lived encrypted cookie.
 

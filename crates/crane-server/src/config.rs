@@ -104,6 +104,27 @@ pub struct Config {
     #[arg(long, env = "CRANE_GOOGLE_HOSTED_DOMAIN")]
     pub google_hosted_domain: Option<String>,
 
+    /// Generic OpenID Connect provider: issuer URL (endpoints come from its discovery
+    /// document); enabled together with the client id and secret.
+    #[arg(long, env = "CRANE_OIDC_ISSUER")]
+    pub oidc_issuer: Option<String>,
+
+    /// Generic OpenID Connect client id.
+    #[arg(long, env = "CRANE_OIDC_CLIENT_ID")]
+    pub oidc_client_id: Option<String>,
+
+    /// Generic OpenID Connect client secret.
+    #[arg(long, env = "CRANE_OIDC_CLIENT_SECRET", hide_env_values = true)]
+    pub oidc_client_secret: Option<String>,
+
+    /// Name of the generic OpenID Connect provider on the login page.
+    #[arg(long, env = "CRANE_OIDC_NAME", default_value = "Single sign-on")]
+    pub oidc_name: String,
+
+    /// Scopes requested from the generic OpenID Connect provider.
+    #[arg(long, env = "CRANE_OIDC_SCOPES", default_value = "openid email profile")]
+    pub oidc_scopes: String,
+
     /// Testing only: base URL replacing every provider endpoint.
     #[arg(long, hide = true)]
     pub oauth_test_base: Option<String>,

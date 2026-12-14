@@ -1,4 +1,5 @@
-//! OAuth2 / OpenID Connect login with GitHub and Google (ADR 0006).
+//! OAuth2 / OpenID Connect login with GitHub, Google and one generic OpenID Connect
+//! provider (ADR 0006).
 //!
 //! Authorization-code flow with PKCE (S256) and `state`; Google additionally uses a
 //! `nonce`. The provider returns a [`ProviderIdentity`] with **verified** emails only;
@@ -36,6 +37,9 @@ impl From<reqwest::Error> for OAuthError {
 pub enum ProviderKind {
     GitHub,
     Google,
+    /// Any OpenID Connect provider (Keycloak, Authentik, Entra ID, ...), configured by
+    /// issuer; endpoints come from its discovery document.
+    Oidc,
 }
 
 impl ProviderKind {
@@ -43,6 +47,7 @@ impl ProviderKind {
         match self {
             ProviderKind::GitHub => "github",
             ProviderKind::Google => "google",
+            ProviderKind::Oidc => "oidc",
         }
     }
 
@@ -50,6 +55,7 @@ impl ProviderKind {
         match s {
             "github" => Some(ProviderKind::GitHub),
             "google" => Some(ProviderKind::Google),
+            "oidc" => Some(ProviderKind::Oidc),
             _ => None,
         }
     }
@@ -92,6 +98,28 @@ pub struct Provider {
     pub endpoints: Endpoints,
     /// Google Workspace: only accept accounts of this hosted domain (`hd` claim).
     pub hosted_domain: Option<String>,
+    /// Name shown on the login button (generic OIDC).
+    pub display_name: Option<String>,
+    /// Scopes requested (generic OIDC); `openid email` when empty.
+    pub scopes: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Discovery {
+    issuer: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+}
+
+/// Reads an OpenID Connect discovery document and checks it belongs to `issuer`.
+pub async fn discover(http: &reqwest::Client, issuer: &str) -> Result<Endpoints, OAuthError> {
+    let issuer = issuer.trim_end_matches('/');
+    let url = format!("{issuer}/.well-known/openid-configuration");
+    let d: Discovery = http.get(url).send().await?.error_for_status()?.json().await?;
+    if d.issuer.trim_end_matches('/') != issuer {
+        return Err(OAuthError::Provider(format!("discovery issuer {} does not match {issuer}", d.issuer)));
+    }
+    Ok(Endpoints { authorize: d.authorization_endpoint, token: d.token_endpoint, api_or_issuer: d.issuer })
 }
 
 /// Per-login secrets kept (encrypted) in a short-lived cookie between redirect and callback.
@@ -151,6 +179,10 @@ impl Provider {
                         q.append_pair("hd", hd);
                     }
                 }
+                ProviderKind::Oidc => {
+                    let scope = self.scopes.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("openid email");
+                    q.append_pair("scope", scope).append_pair("nonce", &s.nonce);
+                }
             }
         }
         url.into()
@@ -187,16 +219,18 @@ impl Provider {
                 let access = tok.access_token.ok_or(OAuthError::Provider("no access token".into()))?;
                 self.github_identity(http, &access, s.orgs).await
             }
-            ProviderKind::Google => {
+            ProviderKind::Google | ProviderKind::Oidc => {
                 let id_token = tok.id_token.ok_or(OAuthError::Provider("no id_token".into()))?;
-                google_identity(
+                let mut id = google_identity(
                     &id_token,
                     &self.client_id,
                     &self.endpoints.api_or_issuer,
                     &s.nonce,
                     self.hosted_domain.as_deref(),
                     now,
-                )
+                )?;
+                id.provider = self.kind.id().into();
+                Ok(id)
             }
         }
     }
@@ -276,7 +310,8 @@ struct GoogleClaims {
     hd: Option<String>,
 }
 
-/// Validates the claims of a Google ID token received from the token endpoint.
+/// Validates the claims of an ID token received from the token endpoint (Google or a
+/// generic OpenID Connect provider).
 pub fn google_identity(
     id_token: &str,
     client_id: &str,
@@ -391,6 +426,8 @@ mod tests {
             redirect_uri: "https://crane.example.com/api/auth/oauth/google/callback".into(),
             endpoints: Endpoints::google(),
             hosted_domain: Some("corp.com".into()),
+            display_name: None,
+            scopes: None,
         };
         let s = LoginState::new(ProviderKind::Google, 0);
         let u = url::Url::parse(&p.authorize_url(&s)).unwrap();

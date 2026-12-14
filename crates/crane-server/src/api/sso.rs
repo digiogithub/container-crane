@@ -29,7 +29,13 @@ pub async fn providers(State(state): State<AppState>) -> Json<serde_json::Value>
     let list: Vec<_> = state
         .providers()
         .iter()
-        .map(|p| json!({"id": p.kind.id(), "login_url": format!("/api/auth/oauth/{}/login", p.kind.id())}))
+        .map(|p| {
+            json!({
+                "id": p.kind.id(),
+                "name": p.display_name.clone(),
+                "login_url": format!("/api/auth/oauth/{}/login", p.kind.id()),
+            })
+        })
         .collect();
     Json(json!({ "providers": list }))
 }
@@ -37,7 +43,10 @@ pub async fn providers(State(state): State<AppState>) -> Json<serde_json::Value>
 /// `GET /api/auth/oauth/{provider}/login`: redirects to the provider.
 pub async fn login(State(state): State<AppState>, Path(name): Path<String>) -> ApiResult<Response> {
     let kind = provider_of(&state, &name)?;
-    let provider = state.provider(kind).expect("checked");
+    let provider = state
+        .ready_provider(kind)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "The identity provider is unreachable", e.to_string()))?;
     let mut ls = LoginState::new(kind, now_unix());
     // Ask GitHub for organisations only when an enabled organisation rule needs them.
     ls.orgs = kind == ProviderKind::GitHub
@@ -103,7 +112,13 @@ pub async fn callback(
     headers: HeaderMap,
 ) -> ApiResult<Response> {
     let kind = provider_of(&state, &name)?;
-    let provider = state.provider(kind).expect("checked").clone();
+    let provider = match state.ready_provider(kind).await {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(provider = kind.id(), error = %e, "SSO provider discovery failed");
+            return Ok(finish("/login?error=sso_failed", None));
+        }
+    };
     let denied = |reason: &str| {
         tracing::info!(provider = kind.id(), reason, "SSO login denied");
         let code = match reason {

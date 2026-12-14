@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::Context;
 use base64::Engine;
@@ -70,6 +70,7 @@ struct Inner {
     templates_cache: tokio::sync::Mutex<Option<(Instant, String, Arc<serde_json::Value>)>>,
     /// The running HTTPS listener's configuration, reloaded when a certificate is uploaded.
     https: Mutex<Option<axum_server::tls_rustls::RustlsConfig>>,
+    oidc_endpoints: tokio::sync::Mutex<Option<(Instant, crane_auth::oauth::Endpoints)>>,
 }
 
 impl std::fmt::Debug for AppState {
@@ -120,6 +121,7 @@ impl AppState {
                 restart: tokio::sync::watch::channel(false).0,
                 templates_cache: tokio::sync::Mutex::new(None),
                 https: Mutex::new(None),
+                oidc_endpoints: tokio::sync::Mutex::new(None),
             }),
         })
     }
@@ -234,6 +236,28 @@ impl AppState {
 
     pub fn provider(&self, kind: ProviderKind) -> Option<&Provider> {
         self.inner.providers.iter().find(|p| p.kind == kind)
+    }
+
+    /// A provider ready to use: the generic OpenID Connect one gets its endpoints from
+    /// the issuer's discovery document (cached for an hour).
+    pub async fn ready_provider(&self, kind: ProviderKind) -> anyhow::Result<Provider> {
+        let mut p = self.provider(kind).cloned().ok_or_else(|| anyhow::anyhow!("provider not configured"))?;
+        if kind != ProviderKind::Oidc {
+            return Ok(p);
+        }
+        {
+            let cache = self.inner.oidc_endpoints.lock().await;
+            if let Some((at, e)) = cache.as_ref()
+                && at.elapsed() < Duration::from_secs(3600)
+            {
+                p.endpoints = e.clone();
+                return Ok(p);
+            }
+        }
+        let e = crane_auth::oauth::discover(self.http(), &p.endpoints.api_or_issuer).await?;
+        *self.inner.oidc_endpoints.lock().await = Some((Instant::now(), e.clone()));
+        p.endpoints = e;
+        Ok(p)
     }
 
     /// TLS material of a Docker environment, if it has any (decrypted).
@@ -405,7 +429,7 @@ fn providers(config: &Config) -> Vec<Provider> {
                         token: format!("{t}/token"),
                         api_or_issuer: match kind {
                             ProviderKind::GitHub => t.clone(),
-                            ProviderKind::Google => endpoints.api_or_issuer,
+                            ProviderKind::Google | ProviderKind::Oidc => endpoints.api_or_issuer,
                         },
                     },
                     None => endpoints,
@@ -417,6 +441,8 @@ fn providers(config: &Config) -> Vec<Provider> {
                     redirect_uri: format!("{base}/api/auth/oauth/{}/callback", kind.id()),
                     endpoints,
                     hosted_domain: hd,
+                    display_name: None,
+                    scopes: None,
                 });
             }
         };
@@ -428,6 +454,26 @@ fn providers(config: &Config) -> Vec<Provider> {
         Endpoints::google(),
         config.google_hosted_domain.clone(),
     );
+    if let (Some(issuer), Some(id), Some(secret)) =
+        (&config.oidc_issuer, &config.oidc_client_id, &config.oidc_client_secret)
+    {
+        let issuer = issuer.trim_end_matches('/').to_owned();
+        if !issuer.starts_with("https://") && config.oauth_test_base.is_none() {
+            tracing::warn!(%issuer, "the OpenID Connect issuer is not https: generic SSO disabled");
+        } else {
+            out.push(Provider {
+                kind: ProviderKind::Oidc,
+                client_id: id.clone(),
+                client_secret: secret.clone(),
+                redirect_uri: format!("{base}/api/auth/oauth/oidc/callback"),
+                // Filled from the discovery document when used.
+                endpoints: Endpoints { authorize: String::new(), token: String::new(), api_or_issuer: issuer },
+                hosted_domain: None,
+                display_name: Some(config.oidc_name.clone()),
+                scopes: Some(config.oidc_scopes.clone()),
+            });
+        }
+    }
     if !out.is_empty() && config.public_url.is_none() {
         tracing::warn!("SSO enabled without --public-url; redirect URIs use http://localhost:9000");
     }

@@ -219,7 +219,7 @@
 				<div class="sep"><span>or</span></div>
 				<div class="sso">
 					{#each providers as p (p.id)}
-						<a class="btn" href={p.login_url} data-sveltekit-reload>Continue with {PROVIDER_LABELS[p.id] ?? p.id}</a>
+						<a class="btn" href={p.login_url} data-sveltekit-reload>Continue with {p.name || PROVIDER_LABELS[p.id] || p.id}</a>
 					{/each}
 				</div>
 			{/if}

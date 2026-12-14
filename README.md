@@ -31,8 +31,10 @@ data compatibility to replace an existing Portainer installation in place.
   navigation, live updates and dark/light themes. Heavy client work (log search,
   manifest diffs, YAML validation, metrics) runs in Web Workers backed by WebAssembly.
 - Web terminal for container exec, logs and kubectl shell.
-- Local users, teams, roles and per-environment RBAC. SSO with GitHub and Google
-  Workspace, restricted to email addresses an administrator pre-authorised.
+- Local users, teams, roles and per-environment RBAC. SSO with GitHub, Google
+  Workspace and any OpenID Connect provider (Keycloak, Authentik, Entra ID, ...),
+  restricted to email addresses an administrator pre-authorised; optional domain or
+  GitHub organisation rules turn other sign-ins into requests an administrator approves.
 - Portainer-compatible API for the endpoints existing tooling uses, and an importer
   for an existing `portainer.db`.
 - Helm chart for k3s and a compose file for standalone Docker hosts.
@@ -48,7 +50,7 @@ crates/
   crane-store/     embedded database and migrations
   crane-docker/    Docker Engine / Swarm adapter
   crane-kube/      Kubernetes adapter (resources, Helm, shell)
-  crane-auth/      local auth, JWT, API keys, GitHub/Google SSO
+  crane-auth/      local auth, JWT, API keys, GitHub/Google/OpenID Connect SSO
   crane-compat/    Portainer-compatible REST API layer
   crane-migrate/   importer for portainer.db (BoltDB) and the Portainer API
   crane-wasm/      Rust compiled to WebAssembly for the UI workers
@@ -79,7 +81,11 @@ Without `--admin-password-file`, the first administrator is created from the UI 
 `POST /api/users/admin/init` with the setup token printed in the log (valid for 5
 minutes). `container-crane --help` lists every flag; each has a `CRANE_*`
 environment variable. SSO: `--github-client-id/--github-client-secret`,
-`--google-client-id/--google-client-secret` and `--public-url`.
+`--google-client-id/--google-client-secret`, and for a generic OpenID Connect provider
+`--oidc-issuer` (https; endpoints from its discovery document), `--oidc-client-id`,
+`--oidc-client-secret`, `--oidc-name` (login button) and `--oidc-scopes`; all need
+`--public-url`, and the redirect URI to register is
+`<public-url>/api/auth/oauth/{github,google,oidc}/callback`.
 
 Replacing an existing installation: stop it, then start container-crane with
 `--import-portainer <its data directory>` (plus `--import-key-file` for an encrypted
