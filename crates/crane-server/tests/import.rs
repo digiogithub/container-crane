@@ -93,6 +93,8 @@ async fn imports_an_encrypted_store_and_keeps_ids_passwords_and_access() {
     let mut ids: Vec<i64> = envs.as_array().unwrap().iter().map(|e| e["Id"].as_i64().unwrap()).collect();
     ids.sort();
     assert_eq!(ids, [1, 3]);
+    assert_eq!(report["resource_controls"].as_i64(), Some(2));
+    // Alice owns stack "web" through its imported control.
     let (_, file) = call(&app, "GET", "/api/stacks/1/file", Some(&alice), None).await;
     assert!(file["StackFileContent"].as_str().unwrap().contains("alpine:${TAG}"), "{file}");
     let (_, stack) = call(&app, "GET", "/api/stacks/1", Some(&alice), None).await;
@@ -208,6 +210,15 @@ async fn imports_through_the_api_of_a_running_instance() {
     assert!(st.is_success(), "{r}");
     let (st, s) = call(&source, "POST", &format!("/api/stacks/create/standalone/string?endpointId={env_id}"), a, Some(json!({"Name": "web", "StackFileContent": "services:\n  web:\n    image: nginx\n", "Env": [{"name": "A", "value": "1"}]}))).await;
     assert!(st.is_success(), "{s}");
+    let (st, rc) = call(
+        &source,
+        "POST",
+        "/api/resource_controls",
+        a,
+        Some(json!({"ResourceID": format!("{env_id}_web"), "Type": 6, "Teams": [team["Id"]]})),
+    )
+    .await;
+    assert!(st.is_success(), "{rc}");
     let (_, key) = call(
         &source,
         "POST",
@@ -275,6 +286,7 @@ async fn imports_through_the_api_of_a_running_instance() {
     let (_, stacks) = call(&app, "GET", "/api/stacks", Some(&t), None).await;
     let sid = stacks[0]["Id"].as_i64().unwrap();
     assert_eq!(stacks[0]["Env"][0]["value"], "1");
+    assert_eq!(stacks[0]["ResourceControl"]["TeamAccesses"][0]["TeamId"], team["Id"], "ownership comes along");
     let (_, f) = call(&app, "GET", &format!("/api/stacks/{sid}/file"), Some(&t), None).await;
     assert!(f["StackFileContent"].as_str().unwrap().contains("nginx"), "{f}");
     let (_, b) = call(&app, "GET", "/api/crane/role-bindings", Some(&t), None).await;

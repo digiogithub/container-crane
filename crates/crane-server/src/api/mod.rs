@@ -10,6 +10,7 @@ mod environments;
 pub mod error;
 mod groups;
 mod kubeconfig;
+mod ownership;
 mod registries;
 mod sso;
 pub mod stacks;
@@ -34,6 +35,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/system/info", get(system::compat_info))
         .route("/api/kubernetes/config", get(kubeconfig::kubeconfig))
         .route("/api/registries", get(registries::list).post(registries::create))
+        .route("/api/resource_controls", post(ownership::create_control))
+        .route("/api/resource_controls/{id}", put(ownership::update_control).delete(ownership::delete_control))
         .route("/api/registries/{id}", get(registries::get).put(registries::update).delete(registries::delete))
         .route("/api/settings/public", get(system::public_settings))
         .route("/api/settings", get(system::settings).put(system::update_settings))

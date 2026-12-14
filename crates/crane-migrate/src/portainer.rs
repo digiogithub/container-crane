@@ -244,6 +244,40 @@ struct StackRec {
     creation_date: i64,
     #[serde(default)]
     git_config: Option<serde_json::Value>,
+    /// Served by the API inside stack lists (the database keeps it in `resource_control`).
+    #[serde(default)]
+    resource_control: Option<ControlRec>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ControlRec {
+    #[serde(default)]
+    resource_id: String,
+    #[serde(default)]
+    sub_resource_ids: Option<Vec<String>>,
+    #[serde(rename = "Type")]
+    kind: i64,
+    #[serde(default)]
+    user_accesses: Option<Vec<UserAccessRec>>,
+    #[serde(default)]
+    team_accesses: Option<Vec<TeamAccessRec>>,
+    #[serde(default)]
+    public: bool,
+    #[serde(default)]
+    administrators_only: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct UserAccessRec {
+    #[serde(rename = "UserId")]
+    user_id: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct TeamAccessRec {
+    #[serde(rename = "TeamId")]
+    team_id: i64,
 }
 
 // --- Plan ------------------------------------------------------------------------
@@ -349,6 +383,8 @@ pub struct Plan {
     pub api_keys: Vec<PlanApiKey>,
     pub stacks: Vec<PlanStack>,
     pub registries: Vec<PlanRegistry>,
+    /// Resource ownership (ADR 0007), ids kept.
+    pub resource_controls: Vec<crane_core::ownership::ResourceControl>,
     pub warnings: Vec<String>,
 }
 
@@ -653,7 +689,9 @@ fn build<R: Records>(records: &R, p: &mut Plan) -> Result<(), ImportError> {
                 password: (r.authentication && !r.password.is_empty()).then_some(r.password),
             });
         }
+        let mut controls: Vec<ControlRec> = records.records("resource_control")?;
         for s in records.records::<StackRec>("stacks")? {
+            controls.extend(s.resource_control.clone());
             if s.git_config.as_ref().is_some_and(|g| !g.is_null()) {
                 p.warnings
                     .push(format!("stack {} ({}): Git settings are not imported yet; the files are", s.id, s.name));
@@ -672,6 +710,25 @@ fn build<R: Records>(records: &R, p: &mut Plan) -> Result<(), ImportError> {
                 project_path: s.project_path,
                 created_by: s.created_by,
                 created_at: s.creation_date,
+            });
+        }
+        for c in controls {
+            if !(1..=7).contains(&c.kind) || c.resource_id.is_empty() {
+                p.warnings.push(format!("resource control of type {} ({}) is not imported", c.kind, c.resource_id));
+                continue;
+            }
+            if p.resource_controls.iter().any(|r| r.resource_type == c.kind && r.resource_id == c.resource_id) {
+                continue;
+            }
+            p.resource_controls.push(crane_core::ownership::ResourceControl {
+                id: 0,
+                resource_type: c.kind,
+                resource_id: c.resource_id,
+                public: c.public,
+                administrators_only: c.administrators_only,
+                users: c.user_accesses.unwrap_or_default().into_iter().map(|u| u.user_id).collect(),
+                teams: c.team_accesses.unwrap_or_default().into_iter().map(|t| t.team_id).collect(),
+                sub_resource_ids: c.sub_resource_ids.unwrap_or_default(),
             });
         }
     }

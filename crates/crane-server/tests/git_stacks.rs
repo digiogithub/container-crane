@@ -274,7 +274,21 @@ async fn git_stack_create_webhook_redeploy_and_auto_update() {
         )
         .await;
     let dev = s.login("dev", "dev-password-123").await;
-    let (st, _) = s.req(&dev, reqwest::Method::PUT, &format!("/api/stacks/{id}/git/redeploy"), Some(json!({}))).await;
+    // The administrator's stack is not the standard user's until it is shared.
+    let redeploy = format!("/api/stacks/{id}/git/redeploy");
+    assert_eq!(s.req(&dev, reqwest::Method::PUT, &redeploy, Some(json!({}))).await.0, 403);
+    let (_, list) = s.req(&dev, reqwest::Method::GET, "/api/stacks", None).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+    let (st, rc) = s
+        .req(
+            &admin,
+            reqwest::Method::POST,
+            "/api/resource_controls",
+            Some(json!({"ResourceID": format!("{env_id}_gitweb"), "Type": 6, "Users": [u["Id"]]})),
+        )
+        .await;
+    assert_eq!(st, 200, "{rc}");
+    let (st, _) = s.req(&dev, reqwest::Method::PUT, &redeploy, Some(json!({}))).await;
     assert_eq!(st, 200);
     s.settle(&admin, id).await;
     s.req(&admin, reqwest::Method::DELETE, &format!("/api/crane/role-bindings/{}", b["id"]), None).await;

@@ -61,6 +61,11 @@ func records(hash string) []rec {
 			"ProjectPath": "/data/compose/1", "CreatedBy": "admin", "CreationDate": 1700000200, "Status": 1}},
 		{"stacks", itob(2), map[string]any{"Id": 2, "Name": "manifests", "Type": 3, "EndpointId": 5, "EntryPoint": "", "Namespace": "apps",
 			"ProjectPath": "/data/compose/2", "CreatedBy": "admin", "CreationDate": 1700000300, "Status": 1}},
+		{"resource_control", itob(1), map[string]any{"Id": 1, "ResourceId": "1_web", "SubResourceIds": []string{}, "Type": 6,
+			"UserAccesses": []map[string]int{{"UserId": 2, "AccessLevel": 1}}, "TeamAccesses": []map[string]int{}, "Public": false, "AdministratorsOnly": false, "System": false}},
+		{"resource_control", itob(2), map[string]any{"Id": 2, "ResourceId": "c0ffee", "SubResourceIds": []string{}, "Type": 1,
+			"UserAccesses": []map[string]int{}, "TeamAccesses": []map[string]int{{"TeamId": 1, "AccessLevel": 1}}, "Public": false, "AdministratorsOnly": false, "System": false}},
+		{"resource_control", itob(3), map[string]any{"Id": 3, "ResourceId": "1", "Type": 8, "UserAccesses": nil, "TeamAccesses": nil, "Public": true}},
 	}
 }
 

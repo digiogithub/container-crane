@@ -5,4 +5,5 @@
 //! installation can be preserved (ADR 0002).
 
 pub mod model;
+pub mod ownership;
 pub mod rbac;

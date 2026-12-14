@@ -29,13 +29,28 @@ async fn mock_engine(dir: &std::path::Path) -> String {
             get(|| async {
                 axum::Json(json!([
                     {"Id": "a", "State": "running", "Status": "Up 1 hour (healthy)"},
-                    {"Id": "b", "State": "exited", "Status": "Exited (0)"}
+                    {"Id": "b", "State": "exited", "Status": "Exited (0)", "Labels": {"io.portainer.accesscontrol.users": "dev"}}
                 ]))
             }),
         )
         .route("/images/json", get(|| async { axum::Json(json!([{"Id": "i1"}, {"Id": "i2"}, {"Id": "i3"}])) }))
         .route("/volumes", get(|| async { axum::Json(json!({"Volumes": [{"Name": "v"}]})) }))
         .route("/containers/create", post(|| async { (StatusCode::CREATED, axum::Json(json!({"Id": "new"}))) }))
+        .route(
+            "/containers/{id}/json",
+            get(|axum::extract::Path(id): axum::extract::Path<String>| async move {
+                // Short ids and names resolve to the full id, as the engine does.
+                let full = match id.as_str() {
+                    "a" | "web-a" => "a",
+                    "b" => "b",
+                    "new" | "mine" => "new",
+                    _ => return (StatusCode::NOT_FOUND, axum::Json(json!({"message": "No such container"}))),
+                };
+                let labels = if full == "b" { json!({"io.portainer.accesscontrol.users": "dev"}) } else { json!({}) };
+                (StatusCode::OK, axum::Json(json!({"Id": full, "Config": {"Labels": labels}})))
+            }),
+        )
+        .route("/containers/{id}", axum::routing::delete(|| async { StatusCode::NO_CONTENT }))
         .route(
             "/v1.45/build",
             post(|headers: axum::http::HeaderMap, body: axum::body::Bytes| async move {
@@ -845,4 +860,93 @@ async fn compose_stack_from_file_upload() {
     assert_eq!(stack["Env"][0]["value"], "1");
     let (_, f) = call(&router, Method::GET, &format!("/api/stacks/{}/file", stack["Id"]), &admin, None).await;
     assert!(f["StackFileContent"].as_str().unwrap().contains("nginx"));
+}
+
+#[tokio::test]
+async fn standard_users_only_reach_their_own_resources() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "local", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    call(
+        &t.router,
+        Method::POST,
+        "/api/crane/role-bindings",
+        &t.admin,
+        Some(json!({"subject": {"kind": "user", "id": u["Id"]}, "scope": {"kind": "environment", "id": id}, "role": "standard_user"})),
+    )
+    .await;
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    let d = |p: &str| format!("/api/endpoints/{id}/docker{p}");
+    let ids =
+        |v: &Value| v.as_array().unwrap().iter().map(|c| c["Id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    // Labels grant "b"; "a" belongs to nobody, so only administrators see it.
+    let (_, list) = call(&t.router, Method::GET, &d("/containers/json"), &dev, None).await;
+    assert_eq!(ids(&list), ["b"]);
+    let (_, list) = call(&t.router, Method::GET, &d("/containers/json"), &t.admin, None).await;
+    assert_eq!(ids(&list), ["a", "b"]);
+    let (s, _) = call(&t.router, Method::POST, &d("/containers/web-a/start"), &dev, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "by name too");
+    let (s, _) = call(&t.router, Method::GET, &d("/containers/b/json"), &dev, None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // What the user creates is theirs (by any name the engine resolves).
+    let (s, c) = call(&t.router, Method::POST, &d("/containers/create"), &dev, Some(json!({"Image": "x"}))).await;
+    assert_eq!((s, c["Id"].as_str()), (StatusCode::CREATED, Some("new")));
+    let (s, _) = call(&t.router, Method::GET, &d("/containers/mine/json"), &dev, None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // An administrator shares "a" publicly; the owner cannot be overridden by others.
+    let (s, rc) = call(
+        &t.router,
+        Method::POST,
+        "/api/resource_controls",
+        &t.admin,
+        Some(json!({"ResourceID": "a", "Type": 1, "Public": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "{rc}");
+    let (_, list) = call(&t.router, Method::GET, &d("/containers/json"), &dev, None).await;
+    assert_eq!(ids(&list), ["a", "b"]);
+    let (s, _) = call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/resource_controls/{}", rc["Id"]),
+        &dev,
+        Some(json!({"AdministratorsOnly": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+    let (s, _) =
+        call(&t.router, Method::POST, "/api/resource_controls", &dev, Some(json!({"ResourceID": "z", "Type": 1})))
+            .await;
+    assert_eq!(s, StatusCode::FORBIDDEN);
+
+    // Deleting a resource removes its control.
+    let (s, _) = call(&t.router, Method::DELETE, &d("/containers/mine"), &dev, None).await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, _) = call(
+        &t.router,
+        Method::POST,
+        "/api/resource_controls",
+        &t.admin,
+        Some(json!({"ResourceID": "new", "Type": 1, "AdministratorsOnly": true})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::OK, "the old control is gone");
 }

@@ -40,13 +40,31 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-async fn authorize_exec(state: &AppState, auth: &Auth, env: &Environment) -> ApiResult<()> {
+/// Exec permission, plus ownership of the target for ownership-restricted roles.
+async fn authorize_exec(state: &AppState, auth: &Auth, env: &Environment, target: ExecTarget<'_>) -> ApiResult<()> {
     let bindings = state.store().role_bindings_for(auth.user.id, &auth.principal.teams).await?;
     let acc = effective_access(&auth.principal, Target { environment: env.id, group: env.group_id }, &bindings);
     if !acc.allows(Permission::Exec) {
         return Err(ApiError::forbidden("Missing permission resource.exec"));
     }
+    if acc.ownership_restricted && !acc.admin {
+        let (client, addr) = state.engine(env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+        let viewer = super::ownership::Viewer::load(state, auth, env).await?;
+        match target {
+            ExecTarget::Exec(id) => super::ownership::check_exec(&viewer, &client, &addr, id).await?,
+            ExecTarget::Container(id) => {
+                super::ownership::check_item(&viewer, &client, &addr, crane_core::ownership::kind::CONTAINER, id)
+                    .await?;
+            }
+        }
+    }
     Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum ExecTarget<'a> {
+    Exec(&'a str),
+    Container(&'a str),
 }
 
 /// `GET /api/websocket/exec`.
@@ -63,7 +81,7 @@ pub async fn exec(
     if !env.kind.is_docker() {
         return Err(ApiError::bad_request("Not a Docker environment"));
     }
-    authorize_exec(&state, &auth, &env).await?;
+    authorize_exec(&state, &auth, &env, ExecTarget::Exec(&q.id)).await?;
 
     // Start the exec with a hijacked connection before accepting the websocket, so
     // engine errors surface as HTTP errors.
@@ -117,7 +135,7 @@ pub async fn attach(
     if !env.kind.is_docker() {
         return Err(ApiError::bad_request("Not a Docker environment"));
     }
-    authorize_exec(&state, &auth, &env).await?;
+    authorize_exec(&state, &auth, &env, ExecTarget::Container(&q.id)).await?;
     let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
     let req = Request::post(format!("{}/containers/{}/attach?stream=1&stdin=1&stdout=1&stderr=1", addr.base(), q.id))
         .header(header::HOST, "docker")

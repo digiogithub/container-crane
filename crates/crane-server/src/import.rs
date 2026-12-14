@@ -27,6 +27,7 @@ pub struct Report {
     pub api_keys: usize,
     pub stacks: usize,
     pub registries: usize,
+    pub resource_controls: usize,
     pub warnings: Vec<String>,
 }
 
@@ -340,6 +341,12 @@ async fn apply_records(
             .await
             .with_context(|| format!("registry {}", g.name))?;
         r.registries += 1;
+    }
+    for c in &plan.resource_controls {
+        match store.create_resource_control(c).await {
+            Ok(_) => r.resource_controls += 1,
+            Err(e) => r.warnings.push(format!("resource control {} (type {}): {e}", c.resource_id, c.resource_type)),
+        }
     }
     for s in &plan.stacks {
         if s.stack_type == 1 {

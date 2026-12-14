@@ -31,6 +31,16 @@ while still answering CE-style API calls.
 - **Resource ownership** (compat "resource controls"): containers, services, volumes,
   networks, secrets, configs and stacks may be owned/shared. For "Standard user" the
   ownership filters what they see and can change; higher roles ignore it.
+  Implementation (amended 2026-12-14): controls live in `resource_controls` (compatible
+  `/api/resource_controls`, ids `{env}_{name}` for stacks). In the Docker proxy, a
+  Standard user's lists of containers, volumes, networks, services, secrets and configs
+  are filtered, and calls on one resource (including exec and attach) are refused unless
+  its control, the control of its compose/swarm stack, or the
+  `io.portainer.accesscontrol.{public,users,teams}` labels grant access; a resource with
+  no grant is visible to administrators and unrestricted roles only. What such a user
+  creates (resources, stacks) is private to them. Images, tasks and system calls are not
+  filtered. Owners may share or make public their resources; only administrators create,
+  delete or restrict controls to administrators.
 - **Kubernetes**: namespace access lists per environment (users/teams). Users whose
   roles in the environment are all namespace-scoped (Standard user, Read-only user) see
   only granted namespaces plus `default`; Helpdesk, Operator and Environment

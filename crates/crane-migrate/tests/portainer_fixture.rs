@@ -50,6 +50,14 @@ fn check(p: &Plan) {
     let stacks: Vec<(i64, i64, &str, Option<&str>)> =
         p.stacks.iter().map(|s| (s.id, s.stack_type, s.entry_point.as_str(), s.namespace.as_deref())).collect();
     assert_eq!(stacks, [(1, 2, "docker-compose.yml", None), (2, 3, "k8s-deployment.yml", Some("apps"))]);
+    // Ownership: the stack's and a container's controls; custom templates are not ours yet.
+    let rc: Vec<_> = p
+        .resource_controls
+        .iter()
+        .map(|r| (r.resource_type, r.resource_id.as_str(), r.users.clone(), r.teams.clone()))
+        .collect();
+    assert_eq!(rc, [(6, "1_web", vec![2], vec![]), (1, "c0ffee", vec![], vec![1])]);
+    assert!(p.warnings.iter().any(|w| w.contains("type 8")));
     assert_eq!(p.registries.len(), 1);
     assert_eq!(
         (p.registries[0].url.as_str(), p.registries[0].password.as_deref()),

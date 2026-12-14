@@ -206,6 +206,7 @@ async fn create_compose(state: AppState, auth: Auth, endpoint_id: i64, p: StackC
             created_by: auth.user.username.clone(),
         })
         .await?;
+    claim_stack(&state, &auth, &env, &rec).await?;
     if let Err(e) = write_files(&state, rec.id, &p.stackfilecontent, &vars).await {
         let _ = state.store().delete_stack(rec.id).await;
         return Err(e);
@@ -288,24 +289,57 @@ pub async fn list(State(state): State<AppState>, auth: Auth) -> ApiResult<Json<V
     let mut out = Vec::new();
     for s in state.store().stacks().await? {
         let env = state.store().environment(s.environment_id).await?;
-        if env_access(&state, &auth, &env).await?.allows(Permission::ResourceRead) {
-            out.push(dto(&state, &s));
+        let acc = env_access(&state, &auth, &env).await?;
+        if acc.allows(Permission::ResourceRead) && stack_visible(&state, &auth, &acc, &s).await? {
+            out.push(with_control(&state, dto(&state, &s)).await?);
         }
     }
     Ok(Json(out))
+}
+
+/// Adds the stack's resource control, as the compatible API serves it.
+async fn with_control(state: &AppState, mut out: Stack) -> ApiResult<Stack> {
+    let rid = super::ownership::stack_resource_id(out.endpoint_id, &out.name);
+    let rc = state.store().resource_control_for(crane_core::ownership::kind::STACK, &rid).await?;
+    out.resource_control = rc.map(|rc| serde_json::json!(crane_compat::ownership::ResourceControl::from(&rc)));
+    Ok(out)
 }
 
 async fn load(state: &AppState, auth: &Auth, id: i64, p: Permission) -> ApiResult<(StackRecord, Environment)> {
     let s = state.store().stack(id).await?;
     let env = state.store().environment(s.environment_id).await?;
     require(state, auth, &env, p).await?;
+    if !stack_visible(state, auth, &env_access(state, auth, &env).await?, &s).await? {
+        return Err(ApiError::forbidden("Access denied to resource"));
+    }
     Ok((s, env))
+}
+
+/// Ownership of stacks (ADR 0007): ownership-restricted roles see the stacks whose
+/// control grants them access (their own, their teams', public ones).
+pub(crate) async fn stack_visible(state: &AppState, auth: &Auth, acc: &Access, s: &StackRecord) -> ApiResult<bool> {
+    if !acc.ownership_restricted || acc.admin {
+        return Ok(true);
+    }
+    let rid = super::ownership::stack_resource_id(s.environment_id, &s.name);
+    let rc = state.store().resource_control_for(crane_core::ownership::kind::STACK, &rid).await?;
+    Ok(rc.is_some_and(|rc| rc.allows(&auth.principal)))
+}
+
+/// Makes a stack created by an ownership-restricted caller private to them.
+pub(crate) async fn claim_stack(state: &AppState, auth: &Auth, env: &Environment, s: &StackRecord) -> ApiResult<()> {
+    let acc = env_access(state, auth, env).await?;
+    if acc.ownership_restricted && !acc.admin {
+        let rid = super::ownership::stack_resource_id(env.id, &s.name);
+        super::ownership::own(state, auth, crane_core::ownership::kind::STACK, &rid).await;
+    }
+    Ok(())
 }
 
 /// `GET /api/stacks/{id}`.
 pub async fn get(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<Json<Stack>> {
     let (s, _) = load(&state, &auth, id, Permission::ResourceRead).await?;
-    Ok(Json(dto(&state, &s)))
+    Ok(Json(with_control(&state, dto(&state, &s)).await?))
 }
 
 /// `GET /api/stacks/{id}/file`.
@@ -420,6 +454,8 @@ pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i6
     }
     let _ = tokio::fs::remove_dir_all(dir(&state, id)).await;
     state.store().delete_stack(id).await?;
+    let rid = super::ownership::stack_resource_id(s.environment_id, &s.name);
+    let _ = state.store().delete_resource_control_for(crane_core::ownership::kind::STACK, &rid).await;
     if let Some(sid) = s.git.as_ref().and_then(|g| g.password_secret) {
         let _ = state.store().delete_secret(sid).await;
     }
@@ -526,6 +562,7 @@ async fn create_kubernetes(
             created_by: auth.user.username.clone(),
         })
         .await?;
+    claim_stack(&state, &auth, &env, &rec).await?;
     let result = async {
         let d = dir(&state, rec.id);
         tokio::fs::create_dir_all(&d).await.map_err(ApiError::internal)?;

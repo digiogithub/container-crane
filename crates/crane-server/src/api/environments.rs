@@ -520,12 +520,34 @@ pub async fn docker_proxy(
     if !acc.allows(permission) {
         return Err(ApiError::forbidden(format!("Missing permission {}", permission.as_str())));
     }
-    if acc.ownership_restricted && permission != Permission::ResourceRead {
-        // TODO(CRANE-US-0052): resource ownership; until then standard users act on all
-        // resources their role allows.
-        tracing::debug!(user = auth.user.id, "ownership filtering not implemented yet");
-    }
     let (client, addr) = state.engine(&env).await.map_err(|e| ApiError::bad_request(e.to_string()))?;
+    // Resource ownership (ADR 0007) for ownership-restricted roles.
+    use super::ownership as own;
+    let restricted = acc.ownership_restricted && !acc.admin;
+    let target = if restricted { own::classify(req.method(), &engine_path) } else { own::Target::Other };
+    let viewer = if restricted && target != own::Target::Other {
+        Some(own::Viewer::load(&state, &auth, &env).await?)
+    } else {
+        None
+    };
+    let mut deleted: Option<(i64, String)> = None;
+    if let Some(v) = &viewer {
+        match &target {
+            own::Target::Item { kind, id, delete } => {
+                let canonical = own::check_item(v, &client, &addr, *kind, id).await?;
+                if *delete {
+                    deleted = canonical.map(|c| (*kind, c));
+                }
+            }
+            own::Target::Exec(id) => own::check_exec(v, &client, &addr, id).await?,
+            _ => {}
+        }
+    } else if req.method() == axum::http::Method::DELETE
+        && let own::Target::Item { kind, id, delete: true } = own::classify(req.method(), &engine_path)
+    {
+        let obj = own::inspect(&client, &addr, &own::inspect_path(kind, &id)).await;
+        deleted = obj.and_then(|o| own::object_id(kind, &o)).map(|c| (kind, c));
+    }
     let (mut parts, body) = req.into_parts();
     let pq = match parts.uri.query() {
         Some(q) => format!("{engine_path}?{q}"),
@@ -572,7 +594,32 @@ pub async fn docker_proxy(
                 ApiError::new(StatusCode::BAD_GATEWAY, "Unable to reach the Docker environment", d)
             }
         })?;
-    Ok(res.map(Body::new))
+    let res = res.map(Body::new);
+    if let Some((kind, id)) = deleted
+        && res.status().is_success()
+    {
+        // Controls of removed resources go too (non-restricted deletes by name are
+        // matched as given).
+        let _ = state.store().delete_resource_control_for(kind, &id).await;
+    }
+    match (&viewer, &target) {
+        (Some(v), own::Target::List(kind)) if res.status().is_success() => {
+            let (mut parts, body) = own::buffer(res).await?;
+            let filtered = own::filter_list(v, *kind, &body)
+                .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "Unexpected engine response", ""))?;
+            parts.headers.remove(axum::http::header::CONTENT_LENGTH);
+            parts.headers.remove(axum::http::header::TRANSFER_ENCODING);
+            Ok(Response::from_parts(parts, Body::from(filtered)))
+        }
+        (Some(_), own::Target::Create(kind)) if res.status().is_success() => {
+            let (parts, body) = own::buffer(res).await?;
+            if let Some(id) = own::created_id(*kind, &body) {
+                own::own(&state, &auth, *kind, &id).await;
+            }
+            Ok(Response::from_parts(parts, Body::from(body)))
+        }
+        _ => Ok(res),
+    }
 }
 
 /// `ANY /api/endpoints/{id}/kubernetes/{*path}`: Kubernetes API proxy with RBAC.

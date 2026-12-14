@@ -234,6 +234,7 @@ async fn create_repository(
         }
     };
     let result = async {
+        super::claim_stack(&state, &auth, &env, &rec).await?;
         cfg.commit = fetch(&state, rec.id, &cfg).await?;
         state.store().set_stack_git(rec.id, Some(&cfg), webhook.as_deref()).await?;
         write_env_file(&state, rec.id, &vars).await?;

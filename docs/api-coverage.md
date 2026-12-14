@@ -17,6 +17,8 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | POST | `/api/auth` | ✅ | `{"jwt"}` + httpOnly cookie; case-insensitive body; rate limited | `http.rs::login_*` |
 | POST | `/api/auth/logout` | ✅ | revokes all sessions of the user (token version) | `http.rs::login_me_logout_revokes_token` |
 | POST | `/api/auth/oauth/validate` | ⬜ M2 | our SSO uses `/api/auth/oauth/{provider}/login|callback` | |
+| POST | `/api/resource_controls` | 🟡 | administrators; types 1-7 (container, service, volume, network, secret, stack `{env}_{name}`, config); 409 when one exists | `docker_proxy.rs::standard_users_only_reach_their_own_resources`, `git_stacks.rs` |
+| PUT/DELETE | `/api/resource_controls/{id}` | 🟡 | PUT by administrators or a listed owner (owners cannot restrict to administrators or drop themselves); DELETE administrators | `docker_proxy.rs::standard_users_only_reach_their_own_resources` |
 | GET/PUT | `/api/settings` | 🟡 | administrators; `LogoURL`, `SnapshotInterval` (applied at runtime, ≥ 1m or `0s`), `UserSessionTimeout` (new sessions, 1m..720h); telemetry always off; other fields read-only or ignored (SSO lives on our own endpoints, ADR 0006) | `http.rs::settings_read_update_and_apply` |
 | GET | `/api/settings/public` | 🟡 | internal auth reported; our SSO buttons come from `/api/crane/auth/providers` | `http.rs::public_settings_and_system_info` |
 | — | `X-API-Key` header | ✅ | `ccr_` keys; imported `ptr_` digests compatible | `http.rs::api_key_lifecycle` |
@@ -51,7 +53,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | PUT | `/api/endpoints/{id}` | 🟡 | Name, URL (Docker), PublicURL, GroupID, TagIDs; TLS/credentials via the native API | `docker_proxy.rs::groups_tags_and_endpoint_updates` |
 | DELETE | `/api/endpoints/{id}` | ✅ | stored secrets removed too | `docker_proxy.rs::compatible_endpoint_create_and_delete` |
 | POST | `/api/endpoints/snapshot`, `/api/endpoints/{id}/snapshot` | ✅ | Docker + Kubernetes summaries | `docker_proxy.rs::snapshots_feed_compatible_status` |
-| ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; no resource-control filtering, no hijacked attach | `docker_proxy.rs::*` |
+| ANY | `/api/endpoints/{id}/docker/*` | 🟡 | streaming, RBAC per call; resource ownership for Standard users (lists filtered, per-resource checks, creations owned; ADR 0007); no hijacked attach | `docker_proxy.rs::*` |
 | ANY | `/api/endpoints/{id}/kubernetes/*` | 🟡 | kubeconfig + in-cluster; RBAC per call; standard users limited to granted namespaces + `default` (lists filtered); no watch filtering | `docker_proxy.rs::kubernetes_*` |
 | — | Docker environments through a standard agent | 🟡 | ECDSA P-256 signature (`AGENT_SECRET` supported), agent certificate pinned on creation/first contact; proxy, snapshots, exec, compose stacks (the CLI goes through a per-operation local unix-socket relay that signs and pins); no multi-node `X-PortainerAgent-Target` yet | `agent.rs::*` (contract test against a real agent: `real_agent_accepts_our_signature`, ignored) |
 | GET (ws) | `/api/websocket/kubernetes-shell?endpointId=` | ✅ | kubectl shell in a per-user pod with RBAC generated from the user's access (ADR 0007) | `kubectl_shell.rs::kubectl_shell_has_the_users_rights_only` (ignored, k3s) |

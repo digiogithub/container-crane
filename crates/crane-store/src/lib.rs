@@ -8,6 +8,7 @@ mod environments;
 mod groups;
 mod import;
 mod namespaces;
+mod ownership;
 mod rbac;
 mod registries;
 mod secrets;
