@@ -9,6 +9,7 @@ pub mod git;
 pub mod helm;
 pub mod import;
 pub mod jobs;
+pub mod mcp;
 pub mod relay;
 pub mod state;
 pub mod tls;

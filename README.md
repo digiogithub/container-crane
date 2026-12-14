@@ -36,6 +36,8 @@ data compatibility to replace an existing Portainer installation in place.
 - Portainer-compatible API for the endpoints existing tooling uses, and an importer
   for an existing `portainer.db`.
 - Helm chart for k3s and a compose file for standalone Docker hosts.
+- MCP server at `/mcp` so users connect their AI agents to read status and logs and
+  manage workloads with their own rights.
 
 ## Repository layout
 
@@ -96,6 +98,26 @@ Other installs:
 Development: `cd web && pnpm dev` serves the UI with `/api` proxied to
 `127.0.0.1:9000`. Checks run through Sluice gates (`fmt`, `clippy`, `test`,
 `chart`, `web`); see `AGENTS.md`.
+
+## Connecting an AI agent (MCP)
+
+container-crane serves the Model Context Protocol at `https://<host>/mcp`
+(Streamable HTTP). Create an API key in *My account → Access tokens*, then, for
+example in Claude Code:
+
+```sh
+claude mcp add --transport http crane https://crane.example.com/mcp \
+  --header "X-API-Key: <your key>"
+```
+
+The agent acts with your rights: it sees only the environments, namespaces and
+resources you can see, and every change it makes is in the activity log, marked
+`(mcp)`. Tools cover environments and their status, containers (list, inspect,
+logs, stats, start/stop/restart, remove), Swarm services (list, logs, update,
+scale), stacks (list, file, start/stop/redeploy) and Kubernetes (pods, logs,
+workloads, events, Helm releases, scale, rolling restart, pod delete).
+Administrators can turn management tools or the whole endpoint off in Settings
+(`McpWriteTools`, `McpEnabled`). Design: `docs/adr/0014-mcp-server.md`.
 
 ## Documentation
 

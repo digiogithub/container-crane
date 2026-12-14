@@ -31,6 +31,12 @@ pub struct RuntimeSettings {
     pub templates_url: Option<String>,
     #[serde(default)]
     pub helm_repository_url: Option<String>,
+    /// `/mcp` served (ADR 0014); default true.
+    #[serde(default)]
+    pub mcp_enabled: Option<bool>,
+    /// MCP management tools offered; default true.
+    #[serde(default)]
+    pub mcp_write_tools: Option<bool>,
 }
 
 const RUNTIME_SETTINGS: &str = "runtime_settings";

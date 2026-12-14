@@ -79,6 +79,8 @@ async fn settings_dto(state: &AppState) -> Settings {
         templates_url: state.templates_url().await,
         helm_repository_url: state.helm_repository().await,
         enable_edge_compute_features: false,
+        mcp_enabled: rt.mcp_enabled.unwrap_or(true),
+        mcp_write_tools: rt.mcp_write_tools.unwrap_or(true),
         black_listed_labels: vec![],
         internal_auth_settings: InternalAuthSettings {
             required_password_length: state.config().password_min_length as i64,
@@ -132,6 +134,12 @@ pub async fn update_settings(
             return Err(ApiError::bad_request("HelmRepositoryURL must be an http(s) URL"));
         }
         rt.helm_repository_url = Some(url);
+    }
+    if let Some(b) = p.mcpenabled {
+        rt.mcp_enabled = Some(b);
+    }
+    if let Some(b) = p.mcpwritetools {
+        rt.mcp_write_tools = Some(b);
     }
     state.set_runtime_settings(&rt).await.map_err(ApiError::internal)?;
     Ok(Json(settings_dto(&state).await))

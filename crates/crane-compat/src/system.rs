@@ -123,6 +123,12 @@ pub struct Settings {
     #[serde(rename = "HelmRepositoryURL")]
     pub helm_repository_url: String,
     pub enable_edge_compute_features: bool,
+    /// container-crane: `/mcp` endpoint for agents (ADR 0014).
+    #[serde(rename = "McpEnabled")]
+    pub mcp_enabled: bool,
+    /// container-crane: MCP management tools offered.
+    #[serde(rename = "McpWriteTools")]
+    pub mcp_write_tools: bool,
     pub black_listed_labels: Vec<serde_json::Value>,
     pub internal_auth_settings: InternalAuthSettings,
 }
@@ -144,6 +150,10 @@ pub struct SettingsUpdate {
     pub templatesurl: Option<String>,
     #[serde(default)]
     pub helmrepositoryurl: Option<String>,
+    #[serde(default)]
+    pub mcpenabled: Option<bool>,
+    #[serde(default)]
+    pub mcpwritetools: Option<bool>,
 }
 
 /// Parses a Go duration made of `h`, `m` and `s` parts (`8h`, `1h30m`, `90s`).

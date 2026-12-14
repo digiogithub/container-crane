@@ -156,3 +156,9 @@ secrets, so user passwords, API keys, TLS files, registry passwords and the agen
 are not imported (the report lists each); the importing administrator gets the
 password from `--admin-password-file`. Test: `import.rs::imports_through_the_api_of_a_running_instance`
 (container-crane as the source).
+
+## MCP (container-crane specific, ADR 0014)
+
+| Method | Path | Status | Notes | Test |
+|---|---|---|---|---|
+| POST | `/mcp` | ✅ | Streamable HTTP, stateless; `X-API-Key` or `Authorization` only (no cookie); 23 tools calling the API in process; `McpEnabled`/`McpWriteTools` settings | `docker_proxy.rs::mcp_tools_act_as_the_caller` |

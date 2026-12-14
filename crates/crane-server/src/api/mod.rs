@@ -32,7 +32,13 @@ use tower_http::trace::TraceLayer;
 use crate::state::AppState;
 
 /// Builds the complete router.
+/// The HTTP API plus `/mcp`, whose tools call the API in process (ADR 0014).
 pub fn router(state: AppState) -> Router {
+    let api = api_router(state.clone());
+    crate::mcp::router(state, api.clone()).merge(api)
+}
+
+fn api_router(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/api/status", get(system::status))

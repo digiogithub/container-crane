@@ -19,3 +19,4 @@ the old one's status to `Superseded by NNNN`), never by silently editing it.
 | [0011](0011-packaging-install.md) | Packaging: image, Helm chart for k3s, compose | Accepted |
 | [0012](0012-stacks-helm-execution.md) | Executing compose stacks and Helm | Accepted |
 | [0013](0013-backup-restore.md) | Backup and restore | Accepted |
+| [0014](0014-mcp-server.md) | MCP server for user agents | Accepted |

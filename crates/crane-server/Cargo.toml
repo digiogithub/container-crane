@@ -14,6 +14,9 @@ path = "src/main.rs"
 path = "src/lib.rs"
 
 [dependencies]
+rmcp.workspace = true
+tower.workspace = true
+time.workspace = true
 crane-compat.workspace = true
 crane-auth.workspace = true
 crane-core.workspace = true

@@ -1245,3 +1245,125 @@ async fn service_webhooks_and_force_update() {
     let (s, _) = call(&t.router, Method::DELETE, &format!("/api/webhooks/{wid}"), &t.admin, None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
 }
+
+/// One MCP JSON-RPC call over `/mcp`; returns (status, result-or-error JSON).
+async fn mcp(t: &T, headers: &[(&str, &str)], method: &str, params: Value) -> (StatusCode, Value) {
+    let mut req = Request::post("/mcp")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json, text/event-stream")
+        .header(header::HOST, "crane.example.com");
+    for (k, v) in headers {
+        req = req.header(*k, *v);
+    }
+    let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+    let res = t.router.clone().oneshot(req.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+    let status = res.status();
+    let bytes = res.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8_lossy(&bytes);
+    // JSON, or an SSE stream whose data lines carry the message.
+    let v = serde_json::from_str::<Value>(&text).unwrap_or_else(|_| {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str::<Value>(d.trim()).ok())
+            .find(|m| m.get("id").is_some())
+            .unwrap_or(Value::String(text.into_owned()))
+    });
+    (status, v)
+}
+
+#[tokio::test]
+async fn mcp_tools_act_as_the_caller() {
+    let t = setup().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "local", "kind": "docker", "url": t.url})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let bearer = format!("Bearer {}", t.admin);
+    let auth = [("authorization", bearer.as_str())];
+
+    // No header credential: 401 (the UI cookie does not count).
+    let (s, _) = mcp(&t, &[], "tools/list", json!({})).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let cookie = format!("crane_session={}", t.admin);
+    assert_eq!(mcp(&t, &[("cookie", cookie.as_str())], "tools/list", json!({})).await.0, StatusCode::UNAUTHORIZED);
+
+    let init =
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+    let (s, r) = mcp(&t, &auth, "initialize", init).await;
+    assert_eq!(s, StatusCode::OK, "{r}");
+    assert_eq!(r["result"]["serverInfo"]["name"], "container-crane", "{r}");
+
+    let (_, r) = mcp(&t, &auth, "tools/list", json!({})).await;
+    let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"container_logs") && names.contains(&"container_action"), "{names:?}");
+
+    let (_, r) = mcp(&t, &auth, "tools/call", json!({"name": "list_environments", "arguments": {}})).await;
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("\"local\"") && text.contains("\"docker\""), "{r}");
+    let (_, r) =
+        mcp(&t, &auth, "tools/call", json!({"name": "list_containers", "arguments": {"environment_id": id}})).await;
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    let list: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    assert_eq!(list.as_array().map(Vec::len), Some(2), "{r}");
+    let (_, r) = mcp(
+        &t,
+        &auth,
+        "tools/call",
+        json!({"name": "container_action", "arguments": {"environment_id": id, "container": "abc", "action": "start"}}),
+    )
+    .await;
+    assert_eq!(r["result"]["isError"], false, "{r}");
+    let (_, r) = mcp(
+        &t,
+        &auth,
+        "tools/call",
+        json!({"name": "inspect_container", "arguments": {"environment_id": id, "container": "../x"}}),
+    )
+    .await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+
+    // A user without access to the environment gets the API's refusal.
+    call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let dev = format!("Bearer {}", login(&t.router, "dev", "dev-password-123").await);
+    let (_, r) = mcp(
+        &t,
+        &[("authorization", dev.as_str())],
+        "tools/call",
+        json!({"name": "list_containers", "arguments": {"environment_id": id}}),
+    )
+    .await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    assert!(r["result"]["content"][0]["text"].as_str().unwrap_or_default().starts_with("403"), "{r}");
+
+    // Administrators can switch management tools off, or the whole endpoint.
+    call(&t.router, Method::PUT, "/api/settings", &t.admin, Some(json!({"McpWriteTools": false}))).await;
+    let (_, r) = mcp(&t, &auth, "tools/list", json!({})).await;
+    let names: Vec<&str> = r["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(names.contains(&"container_logs") && !names.contains(&"container_action"), "{names:?}");
+    let (_, r) = mcp(
+        &t,
+        &auth,
+        "tools/call",
+        json!({"name": "container_action", "arguments": {"environment_id": id, "container": "abc", "action": "start"}}),
+    )
+    .await;
+    assert_eq!(r["result"]["isError"], true, "{r}");
+    call(&t.router, Method::PUT, "/api/settings", &t.admin, Some(json!({"McpEnabled": false}))).await;
+    assert_eq!(mcp(&t, &auth, "tools/list", json!({})).await.0, StatusCode::NOT_FOUND);
+
+    // Tool writes are in the activity log, marked as coming through MCP.
+    let (_, log) = call(&t.router, Method::GET, "/api/crane/activity", &t.admin, None).await;
+    assert!(log.as_array().unwrap().iter().any(|e| e["action"] == "POST (mcp)"), "{log}");
+}

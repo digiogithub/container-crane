@@ -52,6 +52,7 @@ pub async fn record(State(state): State<AppState>, mut req: Request, next: Next)
         return next.run(req).await;
     }
     let env = environment_of(&path, req.uri().query());
+    let mcp = req.extensions().get::<crate::mcp::McpOrigin>().is_some();
     let slot = ActorSlot::default();
     req.extensions_mut().insert(slot.clone());
     let res = next.run(req).await;
@@ -59,7 +60,7 @@ pub async fn record(State(state): State<AppState>, mut req: Request, next: Next)
     let entry = NewActivity {
         user_id: actor.as_ref().map(|a| a.0),
         username: actor.map(|a| a.1).unwrap_or_else(|| "anonymous".into()),
-        action: method.to_string(),
+        action: if mcp { format!("{method} (mcp)") } else { method.to_string() },
         target: path,
         environment_id: env,
         result: res.status().as_u16().to_string(),

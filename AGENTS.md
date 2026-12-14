@@ -15,7 +15,8 @@ changing an area, and write a new ADR (or supersede one) when you change a decis
 Cargo.toml                 workspace (resolver 3, edition 2024); shared profiles
 rust-toolchain.toml        pinned stable + wasm32-unknown-unknown
 crates/
-  crane-server/            bin `container-crane`: axum router, websockets, embedded UI, CLI flags
+  crane-server/            bin `container-crane`: axum router, websockets, embedded UI, CLI flags,
+                           MCP server (`src/mcp.rs`: tools call the API in process, ADR 0014)
   crane-core/              domain types + RBAC policy; no I/O, no async runtime deps
   crane-store/             embedded DB (schema, migrations, repositories)
   crane-docker/            Docker/Swarm via bollard; Docker API reverse proxy
