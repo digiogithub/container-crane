@@ -23,6 +23,13 @@ cn: Bob Builder
 sn: Builder
 userPassword: bob-secret-1
 
+dn: uid=dave,ou=people,dc=example,dc=org
+objectClass: inetOrgPerson
+uid: dave
+cn: Dave Sso
+sn: Sso
+userPassword: dave-secret-1
+
 dn: cn=devs,ou=groups,dc=example,dc=org
 objectClass: groupOfNames
 cn: devs

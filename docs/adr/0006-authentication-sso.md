@@ -101,9 +101,10 @@ are rejected and **never auto-provisioned**. Existing tooling authenticates with
 - Accounts are matched by username (case-insensitive). With auto-create off (the
   default) a directory user without a local account is rejected and logged; with it on,
   a password-less standard user is created with no environment access, as for approved
-  SSO requests. Pre-existing accounts without a local password (for example SSO users)
-  can also sign in through LDAP under the same username: switching LDAP on trusts the
-  directory for those names.
+  SSO requests. Other existing accounts sign in through LDAP under the same username
+  (switching LDAP on trusts the directory for those names), except accounts bound to a
+  single sign-on identity (pinned provider subject): those keep using their provider and
+  LDAP refuses them, so a directory entry with the same name cannot take them over.
 - Group search (optional): groups under the group base DN whose membership attribute
   holds the user DN (`member`, `uniqueMember`) or the username (`memberUid`) are read by
   `cn`; on every sign-in the user is added to teams with the same name

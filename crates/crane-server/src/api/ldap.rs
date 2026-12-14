@@ -358,6 +358,11 @@ pub async fn sign_in(state: &AppState, username: &str, password: &str) -> Result
         Err(e) => return Err(Denied::Unavailable(e.to_string())),
     };
     let user = match existing {
+        // An account already bound to a single sign-on identity belongs to that
+        // provider: a directory entry with the same name must not take it over.
+        Some(r) if sso_bound(state, r.user.id).await? => {
+            return Err(Denied::Credentials("account is linked to single sign-on"));
+        }
         Some(r) => r.user,
         None if stored.auto_create_users => {
             let u = store
@@ -380,6 +385,12 @@ pub async fn sign_in(state: &AppState, username: &str, password: &str) -> Result
         tracing::warn!(error = %e, "LDAP group to team sync failed");
     }
     Ok((user, found.dn))
+}
+
+/// Whether the user has a single sign-on identity whose provider subject is pinned.
+async fn sso_bound(state: &AppState, user_id: i64) -> Result<bool, Denied> {
+    let ids = state.store().sso_identities().await.map_err(|e| Denied::Unavailable(e.to_string()))?;
+    Ok(ids.iter().any(|i| i.user_id == user_id && i.subject.is_some()))
 }
 
 /// Adds the user to every team named like one of its LDAP groups (case-insensitive).

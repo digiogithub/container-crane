@@ -296,6 +296,18 @@ async fn real_directory() {
     assert_eq!(app.login("alice", "").await.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(app.login("bob", "alice-secret-1").await.status, StatusCode::UNPROCESSABLE_ENTITY);
 
+    // An account bound to a single sign-on identity is not taken over by the directory.
+    let dave = store
+        .create_user(NewUser { id: None, username: "dave".into(), password_hash: None, role: GlobalRole::User })
+        .await
+        .unwrap();
+    store.add_sso_identity("dave@example.org", Some("github"), dave.id).await.unwrap();
+    store.pin_sso_subject("dave@example.org", Some("github"), "gh-42").await.unwrap();
+    let r = app.login("dave", "dave-secret-1").await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{:?}", r.body);
+    let log = store.auth_log(&crane_store::LogFilter { limit: 5, ..Default::default() }).await.unwrap();
+    assert_eq!(log[0].reason, "account is linked to single sign-on", "{log:?}");
+
     // Injection: wildcards and filter fragments in the username match nothing.
     for evil in ["*", "al*", "alice)(uid=*", "*)(|(uid=*", "alice)(|(objectClass=*"] {
         let r = app.login(evil, "alice-secret-1").await;
