@@ -11,6 +11,7 @@
 mod apps;
 mod cluster;
 mod config;
+mod deploy_write;
 mod describe;
 mod ingress_ctl;
 mod manifests;
@@ -101,8 +102,14 @@ pub fn routes() -> Router<AppState> {
         .route(&r("/volumes/{ns}/{name}"), get(workloads::volume))
         .route(&r("/namespaces/{ns}/volumes"), get(workloads::ns_volumes))
         .route(&r("/deployments"), get(apps::deployments))
-        .route(&r("/namespaces/{ns}/deployments"), get(apps::ns_deployments))
-        .route(&r("/namespaces/{ns}/deployments/{name}"), get(apps::deployment).delete(apps::delete_deployment))
+        .route(&r("/namespaces/{ns}/deployments"), get(apps::ns_deployments).post(deploy_write::create))
+        .route(
+            &r("/namespaces/{ns}/deployments/{name}"),
+            get(apps::deployment)
+                .delete(apps::delete_deployment)
+                .put(deploy_write::update)
+                .patch(deploy_write::annotate),
+        )
         .route(&r("/namespaces/{ns}/deployments/{name}/scale"), put(apps::scale_deployment))
         .route(&r("/namespaces/{ns}/deployments/{name}/rollback"), post(apps::rollback_deployment))
         .route(&r("/namespaces/{ns}/replicasets"), get(apps::ns_replica_sets))
@@ -113,7 +120,7 @@ pub fn routes() -> Router<AppState> {
         .route(&r("/cron_jobs/delete"), post(apps::delete_cron_jobs))
         .route(&r("/persistent_volume_claims"), get(apps::pvcs))
         .route(&r("/persistent_volume_claims/delete"), post(apps::delete_pvcs))
-        .route(&r("/namespaces/{ns}/persistent_volume_claims"), get(apps::ns_pvcs))
+        .route(&r("/namespaces/{ns}/persistent_volume_claims"), get(apps::ns_pvcs).post(deploy_write::create_claim))
         .route(&r("/persistent_volumes"), get(apps::pvs))
         .route(&r("/storage_classes"), get(apps::storage_classes))
         .route(&r("/storage_classes/{name}"), get(workloads::storage_class))

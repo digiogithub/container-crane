@@ -783,3 +783,135 @@ pub struct CronJob {
     /// Jobs it created.
     pub jobs: Vec<Job>,
 }
+
+/// Extra opaque keys of the deployment write and patch bodies (user maps).
+pub const DEPLOYMENT_OPAQUE_KEYS: &[&str] = &["selector", "limits", "requests", "podannotations"];
+
+/// `POST`/`PUT /api/kubernetes/{id}/namespaces/{ns}/deployments[/{name}]` body
+/// (`K8sDeploymentWriteRequest`): the fields the deployment forms drive. On update a
+/// field left out keeps the live value.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct DeploymentWrite {
+    #[serde(default)]
+    pub name: String,
+    pub labels: Option<StringMap>,
+    pub annotations: Option<StringMap>,
+    pub replicas: Option<i32>,
+    /// Only read on create (immutable afterwards).
+    pub selector: Option<StringMap>,
+    pub pod: Option<PodWrite>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct PodWrite {
+    pub labels: Option<StringMap>,
+    pub annotations: Option<StringMap>,
+    pub containers: Option<Vec<ContainerWrite>>,
+    /// Persistent volume claims mounted by the containers.
+    pub volumes: Option<Vec<ClaimVolume>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct ContainerWrite {
+    #[serde(default)]
+    pub name: String,
+    pub image: Option<String>,
+    pub imagepullpolicy: Option<String>,
+    pub command: Option<Vec<String>>,
+    pub args: Option<Vec<String>>,
+    pub workingdir: Option<String>,
+    /// Keys are kept as sent (`env` is opaque to the case folding).
+    pub env: Option<Vec<EnvWrite>>,
+    pub envfromsecrets: Option<Vec<String>>,
+    pub ports: Option<Vec<PortWrite>>,
+    pub resources: Option<ResourcesWrite>,
+    pub volumemounts: Option<Vec<MountWrite>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct EnvWrite {
+    #[serde(alias = "Name")]
+    pub name: String,
+    #[serde(default, alias = "Value")]
+    pub value: Option<String>,
+    #[serde(default, rename = "secretRef", alias = "secretref", alias = "SecretRef")]
+    pub secret_ref: Option<SecretKeyRef>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct SecretKeyRef {
+    #[serde(alias = "Name")]
+    pub name: String,
+    #[serde(alias = "Key")]
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct PortWrite {
+    #[serde(default)]
+    pub name: String,
+    pub containerport: i32,
+    #[serde(default)]
+    pub protocol: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct ResourcesWrite {
+    #[serde(default)]
+    pub limits: StringMap,
+    #[serde(default)]
+    pub requests: StringMap,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct MountWrite {
+    pub name: String,
+    pub mountpath: String,
+    #[serde(default)]
+    pub subpath: String,
+    #[serde(default)]
+    pub readonly: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct ClaimVolume {
+    pub name: String,
+    pub claimname: String,
+}
+
+/// `PATCH /api/kubernetes/{id}/namespaces/{ns}/deployments/{name}` body.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct DeploymentPatch {
+    #[serde(default)]
+    pub annotations: StringMap,
+    #[serde(default)]
+    pub podannotations: StringMap,
+}
+
+/// `POST /api/kubernetes/{id}/namespaces/{ns}/persistent_volume_claims` body.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub struct PvcCreate {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub storage: String,
+    #[serde(default)]
+    pub accessmodes: Vec<String>,
+    #[serde(default)]
+    pub storageclass: String,
+    #[serde(default)]
+    pub volumemode: String,
+    #[serde(default)]
+    pub labels: StringMap,
+    #[serde(default)]
+    pub annotations: StringMap,
+}

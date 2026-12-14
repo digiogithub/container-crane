@@ -125,14 +125,27 @@ pub async fn rollback_deployment(
     auth: Auth,
     Path((id, ns, name)): Path<(i64, String, String)>,
     Query(q): Q,
+    body: Bytes,
 ) -> ApiResult<Json<Deployment>> {
     let ctx = Ctx::new(&state, &auth, id, Permission::Operate).await?;
     ctx.namespace(&ns)?;
     object_name(&name)?;
-    let want = match q.get("revision").filter(|r| !r.is_empty()) {
-        Some(r) => Some(r.parse::<i64>().map_err(|_| ApiError::bad_request("revision must be a number"))?),
-        None => None,
+    // `{"revision": n}` (the reference's body) or `?revision=n`; 0 or none: the previous one.
+    let from_body = if body.iter().all(u8::is_ascii_whitespace) {
+        None
+    } else {
+        let v: Value = crane_compat::input::parse(&body).map_err(|e| ApiError::bad_request(e.to_string()))?;
+        match &v["revision"] {
+            Value::Null => None,
+            r => Some(r.as_i64().ok_or_else(|| ApiError::bad_request("revision must be a number"))?),
+        }
     };
+    let want = match (from_body, q.get("revision").filter(|r| !r.is_empty())) {
+        (Some(r), _) => Some(r),
+        (None, Some(r)) => Some(r.parse::<i64>().map_err(|_| ApiError::bad_request("revision must be a number"))?),
+        (None, None) => None,
+    }
+    .filter(|r| *r != 0);
     let api = ctx.api::<Deployment>(Some(&ns));
     let mut d = api.get(&name).await.map_err(kube_err)?;
     let uid = d.metadata.uid.clone().unwrap_or_default();

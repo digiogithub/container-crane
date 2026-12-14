@@ -1002,3 +1002,106 @@ async fn rbac_objects_are_deleted() {
     let gone = || async { s.req(&admin, M::GET, &k(&format!("/namespaces/{d}")), None).await.0 == 404 };
     assert!(eventually(gone).await, "namespace {d} is deleted");
 }
+
+#[tokio::test]
+#[ignore = "needs CRANE_TEST_KUBECONFIG pointing at a throwaway cluster"]
+async fn deployment_and_claim_writes() {
+    if std::env::var_os("CRANE_TEST_KUBECONFIG").is_none() {
+        eprintln!("CRANE_TEST_KUBECONFIG not set; skipping");
+        return;
+    }
+    use Method as M;
+    let _turn = CLUSTER.lock().await;
+    let (s, _dir, admin, id) = start().await;
+    let k = |p: &str| format!("/api/kubernetes/{id}{p}");
+    let raw = |p: &str| format!("/api/endpoints/{id}/kubernetes{p}");
+    let w = "crane-kc-w";
+    assert_eq!(s.req(&admin, M::POST, &k("/namespaces"), Some(json!({"name": w}))).await.0, 200);
+    let deps = k(&format!("/namespaces/{w}/deployments"));
+    let one = format!("{deps}/api");
+
+    // Claim creation: defaults, validation, conflict.
+    let claims = k(&format!("/namespaces/{w}/persistent_volume_claims"));
+    let claim = json!({"name": "files", "storage": "1Gi", "labels": {"Team": "a"}});
+    let (st, c) = s.req(&admin, M::POST, &claims, Some(claim.clone())).await;
+    assert_eq!(st, 200, "{c}");
+    assert_eq!(
+        (&c["name"], &c["accessModes"], &c["storageRequest"]),
+        (&json!("files"), &json!(["ReadWriteOnce"]), &json!("1Gi"))
+    );
+    assert_eq!(c["labels"]["Team"], "a", "label keys keep their case");
+    assert_eq!(s.req(&admin, M::POST, &claims, Some(claim)).await.0, 409);
+    assert_eq!(s.req(&admin, M::POST, &claims, Some(json!({"name": "x", "storage": "lots"}))).await.0, 400);
+    let bad_mode = json!({"name": "x", "storage": "1Gi", "accessModes": ["Sometimes"]});
+    assert_eq!(s.req(&admin, M::POST, &claims, Some(bad_mode)).await.0, 400);
+
+    // Creation from the form model.
+    let body = json!({
+        "name": "api", "replicas": 2, "labels": {"tier": "backend"},
+        "pod": {"labels": {"app": "api", "Role": "web"}, "annotations": {"note": "x"},
+            "volumes": [{"name": "files", "claimName": "files"}],
+            "containers": [{"name": "main", "image": "rancher/mirrored-pause:3.6", "imagePullPolicy": "IfNotPresent",
+                "command": ["/pause"], "workingDir": "/",
+                "env": [{"name": "MODE", "value": "prod"}, {"name": "TOKEN", "secretRef": {"name": "creds", "key": "token"}}],
+                "envFromSecrets": ["more"], "ports": [{"name": "http", "containerPort": 8080}],
+                "resources": {"limits": {"cpu": "200m", "memory": "64Mi"}, "requests": {"cpu": "100m"}},
+                "volumeMounts": [{"name": "files", "mountPath": "/data", "readOnly": true}]}]}});
+    let (st, d) = s.req(&admin, M::POST, &deps, Some(body.clone())).await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(d["spec"]["selector"]["matchLabels"], json!({"app": "api", "Role": "web"}));
+    let c0 = &d["spec"]["template"]["spec"]["containers"][0];
+    assert_eq!((&c0["ports"][0]["protocol"], &c0["resources"]["limits"]["cpu"]), (&json!("TCP"), &json!("200m")));
+    assert_eq!(c0["env"][1]["valueFrom"]["secretKeyRef"], json!({"name": "creds", "key": "token"}));
+    assert_eq!(c0["envFrom"], json!([{"secretRef": {"name": "more"}}]));
+    assert_eq!(d["spec"]["template"]["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"], "files");
+    assert_eq!(s.req(&admin, M::POST, &deps, Some(body)).await.0, 409);
+    let no_image = json!({"name": "x", "pod": {"containers": [{"name": "c"}]}});
+    assert_eq!(s.req(&admin, M::POST, &deps, Some(no_image)).await.0, 400);
+    assert_eq!(s.req(&admin, M::POST, &deps, Some(json!({"name": "x"}))).await.0, 400, "no containers");
+    let bad_q = json!({"name": "x", "pod": {"containers": [{"name": "c", "image": "i", "resources": {"limits": {"cpu": "fast"}}}]}});
+    assert_eq!(s.req(&admin, M::POST, &deps, Some(bad_q)).await.0, 400);
+
+    // Something the forms do not model, set behind their back: kept by an update.
+    let live = raw(&format!("/apis/apps/v1/namespaces/{w}/deployments/api"));
+    let (_, mut obj) = s.req(&admin, M::GET, &live, None).await;
+    obj["metadata"].as_object_mut().unwrap().remove("resourceVersion");
+    obj["spec"]["strategy"] = json!({"type": "Recreate"});
+    obj["spec"]["template"]["spec"]["containers"][0]["readinessProbe"] = json!({"tcpSocket": {"port": 8080}});
+    let (st, v) = s.req(&admin, M::PUT, &live, Some(obj)).await;
+    assert_eq!(st, 200, "{v}");
+    let update = json!({"replicas": 1, "pod": {"labels": {"extra": "yes"},
+        "containers": [{"name": "main", "image": "rancher/mirrored-pause:3.6", "env": [{"name": "MODE", "value": "dev"}]},
+                       {"name": "side", "image": "rancher/mirrored-pause:3.6"}]}});
+    let (st, d) = s.req(&admin, M::PUT, &one, Some(update)).await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!((&d["spec"]["replicas"], &d["spec"]["strategy"]["type"]), (&json!(1), &json!("Recreate")));
+    assert_eq!(d["metadata"]["labels"]["tier"], "backend", "labels left out are kept");
+    assert_eq!(d["spec"]["template"]["metadata"]["labels"], json!({"app": "api", "Role": "web", "extra": "yes"}));
+    let cs = d["spec"]["template"]["spec"]["containers"].as_array().unwrap();
+    assert_eq!(cs.len(), 2);
+    assert_eq!(cs[0]["env"], json!([{"name": "MODE", "value": "dev"}]));
+    assert_eq!(cs[0]["readinessProbe"]["tcpSocket"]["port"], 8080, "unmodelled container fields are kept");
+    assert_eq!(cs[0]["volumeMounts"][0]["mountPath"], "/data", "unnamed fields keep their live value");
+    assert_eq!(s.req(&admin, M::PUT, &one, Some(json!({"name": "other"}))).await.0, 400);
+    assert_eq!(s.req(&admin, M::PUT, &format!("{deps}/missing"), Some(json!({"replicas": 1}))).await.0, 404);
+
+    // Annotations: merged, pod annotations roll the pods.
+    let patch =
+        json!({"annotations": {"Owner": "ops"}, "podAnnotations": {"kubectl.kubernetes.io/restartedAt": "now"}});
+    let (st, d) = s.req(&admin, M::PATCH, &one, Some(patch)).await;
+    assert_eq!(st, 200, "{d}");
+    assert_eq!(d["metadata"]["annotations"]["Owner"], "ops");
+    let pod_ann = &d["spec"]["template"]["metadata"]["annotations"];
+    assert_eq!((&pod_ann["note"], &pod_ann["kubectl.kubernetes.io/restartedAt"]), (&json!("x"), &json!("now")));
+    assert_eq!(s.req(&admin, M::PATCH, &one, Some(json!({}))).await.0, 400);
+    assert_eq!(s.req(&admin, M::PATCH, &one, Some(json!({"annotations": {"bad key!": "x"}}))).await.0, 400);
+
+    // Rollback with the reference's body.
+    let rolled =
+        || async { s.req(&admin, M::POST, &format!("{one}/rollback"), Some(json!({"revision": 0}))).await.0 == 200 };
+    assert!(eventually(rolled).await, "rolls back once the controller recorded the revisions");
+    assert_eq!(s.req(&admin, M::POST, &format!("{one}/rollback"), Some(json!({"revision": "x"}))).await.0, 400);
+
+    let (st, v) = s.req(&admin, M::DELETE, &k("/namespaces"), Some(json!([w]))).await;
+    assert_eq!(st, 200, "{v}");
+}
