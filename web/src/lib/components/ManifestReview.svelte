@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import Badge from './Badge.svelte';
 	import ManifestDiff from './ManifestDiff.svelte';
 	import { describeError, executePlan, reviewPlan, type Review, type StepResult } from '#lib/api/kube-apply.ts';
@@ -35,7 +36,7 @@
 		review = null;
 		results = null;
 		let stale = false;
-		void reviewPlan(env, plan, ns).then(
+		void untrack(() => reviewPlan(env, plan, ns)).then(
 			(r) => {
 				if (stale) return;
 				loading = false;

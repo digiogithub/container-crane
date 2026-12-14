@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { createVirtualizer } from '@tanstack/svelte-virtual';
 	import { changeStarts, nextChange, toSplit, type DiffRow, type LineDiff, type SplitRow } from '#lib/manifest-diff.ts';
 
@@ -31,8 +32,11 @@
 
 	$effect(() => {
 		const count = rows.length;
-		$virtualizer.setOptions({ count });
-		current = -1;
+		// Untracked: setOptions updates the store this effect would otherwise depend on.
+		untrack(() => {
+			$virtualizer.setOptions({ count });
+			current = -1;
+		});
 	});
 
 	const items = $derived($virtualizer.getVirtualItems());
