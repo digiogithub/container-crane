@@ -9,6 +9,7 @@
 	import ShortcutHelp from '#lib/components/ShortcutHelp.svelte';
 	import UpdatePrompt from '#lib/components/UpdatePrompt.svelte';
 	import Toasts from '#lib/components/Toasts.svelte';
+	import NotificationsPanel from '#lib/components/NotificationsPanel.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import { allNav, demoNav, dockerActions, globalActions, kubeActions, navVisible } from '#lib/commands/navigation.ts';
 	import { swarmStore } from '#lib/stores/swarm.svelte.ts';
@@ -27,6 +28,7 @@
 
 	let paletteOpen = $state(false);
 	let helpOpen = $state(false);
+	let notificationsOpen = $state(false);
 	let navOpen = $state(false);
 	let online = $state(true);
 
@@ -67,6 +69,12 @@
 			group: 'Theme',
 			run: () => theme.set(pref)
 		})),
+		{
+			id: 'notifications',
+			label: `Show notifications${toasts.unread ? ` (${toasts.unread} unread)` : ''}`,
+			group: 'Help',
+			run: () => (notificationsOpen = true)
+		},
 		{ id: 'help', label: 'Show keyboard shortcuts', group: 'Help', keys: '?', run: () => (helpOpen = true) },
 		{ id: 'logout', label: 'Sign out', group: 'Session', run: () => void logout() }
 	]);
@@ -116,7 +124,7 @@
 			if (e.defaultPrevented || e.isComposing) return;
 			if (session.state !== 'authenticated') return;
 			// Dialogs handle their own keys (Esc, arrows) while open.
-			if ((paletteOpen || helpOpen) && !(e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey))) return;
+			if ((paletteOpen || helpOpen || notificationsOpen) && !(e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey))) return;
 			shortcuts.handle(e);
 		};
 		window.addEventListener('keydown', onkeydown);
@@ -167,7 +175,7 @@
 			<Sidebar />
 		</aside>
 		<div class="content">
-			<TopBar {online} onpalette={() => (paletteOpen = true)} onhelp={() => (helpOpen = true)} onmenu={() => (navOpen = !navOpen)} onlogout={logout} />
+			<TopBar {online} onpalette={() => (paletteOpen = true)} onhelp={() => (helpOpen = true)} onnotifications={() => (notificationsOpen = !notificationsOpen)} onmenu={() => (navOpen = !navOpen)} onlogout={logout} />
 			<main id="main" tabindex="-1">
 				{@render children()}
 			</main>
@@ -175,6 +183,7 @@
 	</div>
 	<CommandPalette bind:open={paletteOpen} {commands} />
 	<ShortcutHelp bind:open={helpOpen} />
+	<NotificationsPanel bind:open={notificationsOpen} />
 {:else}
 	<div class="splash" role="status" aria-live="polite">
 		<img src="/favicon.svg" alt="" width="40" height="40" />

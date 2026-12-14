@@ -40,6 +40,8 @@ pub struct LogFilter {
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub search: Option<String>,
+    /// Authentication log only: `success` or `failure`.
+    pub result: Option<String>,
 }
 
 /// One authentication attempt.
@@ -78,13 +80,13 @@ impl Store {
     }
 
     /// Newest first, filtered: `user` (exact username), `environment_id`, `since`/`until`
-    /// (unix seconds, inclusive), `search` (substring of action, target or result).
+    /// (unix seconds, inclusive), `search` (substring of user, action, target or result).
     pub async fn activity_filtered(&self, f: &LogFilter) -> Result<Vec<ActivityEntry>> {
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT id, ts, user_id, username, action, target, environment_id, result FROM activity_log \
              WHERE id < ?1 AND (?2 IS NULL OR username = ?2) AND (?3 IS NULL OR environment_id = ?3) \
              AND (?4 IS NULL OR ts >= ?4) AND (?5 IS NULL OR ts <= ?5) \
-             AND (?6 IS NULL OR instr(lower(action || ' ' || target || ' ' || result), lower(?6)) > 0) \
+             AND (?6 IS NULL OR instr(lower(username || ' ' || action || ' ' || target || ' ' || result), lower(?6)) > 0) \
              ORDER BY id DESC LIMIT ?7",
         )
         .bind(f.before.unwrap_or(i64::MAX))
@@ -118,7 +120,8 @@ impl Store {
             "SELECT id, ts, username, origin, method, result, reason FROM auth_log \
              WHERE id < ?1 AND (?2 IS NULL OR username = ?2) \
              AND (?3 IS NULL OR ts >= ?3) AND (?4 IS NULL OR ts <= ?4) \
-             AND (?5 IS NULL OR instr(lower(origin || ' ' || method || ' ' || result || ' ' || reason), lower(?5)) > 0) \
+             AND (?5 IS NULL OR instr(lower(username || ' ' || origin || ' ' || method || ' ' || result || ' ' || reason), lower(?5)) > 0) \
+             AND (?7 IS NULL OR result = ?7) \
              ORDER BY id DESC LIMIT ?6",
         )
         .bind(f.before.unwrap_or(i64::MAX))
@@ -127,6 +130,7 @@ impl Store {
         .bind(f.until)
         .bind(f.search.as_deref())
         .bind(f.limit.clamp(1, MAX_PAGE))
+        .bind(f.result.as_deref())
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -207,5 +211,8 @@ mod tests {
         s.log_auth("ana", "10.0.0.1", "password", true, "").await.unwrap();
         let fails = s.auth_log(&f(Some("ana"), None, Some("failure"))).await.unwrap();
         assert_eq!((fails.len(), fails[0].reason.as_str()), (1, "bad password"));
+        let ok =
+            LogFilter { limit: 100, result: Some("success".into()), search: Some("10.0".into()), ..Default::default() };
+        assert_eq!(s.auth_log(&ok).await.unwrap().len(), 1);
     }
 }

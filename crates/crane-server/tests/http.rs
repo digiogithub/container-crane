@@ -289,8 +289,10 @@ async fn logs_filter_and_export_as_csv() {
     assert_eq!(res.headers()["content-type"], "text/csv; charset=utf-8");
     let csv = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     let mut lines = csv.lines();
-    assert_eq!(lines.next(), Some("time,user,action,target,environment,result"));
-    assert!(lines.any(|l| l.ends_with(",admin,DELETE,/api/users/1,,409")), "{csv}");
+    assert_eq!(lines.next(), Some("time,user,action,target,environment_id,environment,result"));
+    assert!(lines.any(|l| l.ends_with(",admin,DELETE,/api/users/1,,,409")), "{csv}");
+    let ok = a.get("/api/crane/auth-log?result=success", Some(("Authorization", &bearer))).await.body;
+    assert!(ok.as_array().unwrap().iter().all(|e| e["result"] == "success") && !ok.as_array().unwrap().is_empty());
     let req = Request::get("/api/crane/auth-log/export").header("Authorization", &bearer).body(Body::empty()).unwrap();
     let csv = a.router.clone().oneshot(req).await.unwrap().into_body().collect().await.unwrap().to_bytes();
     assert!(String::from_utf8_lossy(&csv).contains(",admin,"));

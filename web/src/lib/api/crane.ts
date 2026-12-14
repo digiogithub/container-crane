@@ -2,6 +2,7 @@
 import { http, request, send, type RequestOptions } from './client';
 import type {
 	ActivityEntry,
+	AuthLogEntry,
 	DrainReport,
 	EndpointGroup,
 	EndpointUpdate,
@@ -91,8 +92,20 @@ export const tags = {
 	remove: (id: number) => http.delete(`/api/tags/${id}`)
 };
 
+/** Server-side filters of the activity and sign-in logs (see `logQuery` in `routes/settings/activity.ts`). */
+export type LogQuery = Record<string, string | number | undefined>;
+
+const csv: RequestOptions = { headers: { Accept: 'text/csv' }, timeout: 120_000 };
+
 export const activity = {
-	list: (before?: number, limit = 100) => http.get<ActivityEntry[]>('/api/crane/activity', { query: { before, limit } })
+	list: (query: LogQuery = {}, before?: number, limit = 100) => http.get<ActivityEntry[]>('/api/crane/activity', { query: { ...query, before, limit } }),
+	/** CSV of every matching entry (raw response: the caller saves the blob). */
+	export: (query: LogQuery = {}) => send('GET', '/api/crane/activity/export', { ...csv, query })
+};
+
+export const authLog = {
+	list: (query: LogQuery = {}, before?: number, limit = 100) => http.get<AuthLogEntry[]>('/api/crane/auth-log', { query: { ...query, before, limit } }),
+	export: (query: LogQuery = {}) => send('GET', '/api/crane/auth-log/export', { ...csv, query })
 };
 
 export const namespaceAccess = {

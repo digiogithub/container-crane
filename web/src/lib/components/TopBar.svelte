@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { formatKeys } from '#lib/commands/shortcuts.ts';
 	import { session } from '#lib/stores/session.svelte.ts';
+	import { toasts } from '#lib/stores/toast.svelte.ts';
 	import EnvSwitcher from './EnvSwitcher.svelte';
 	import ThemeSelect from './ThemeSelect.svelte';
 	import Icon from './Icon.svelte';
@@ -10,10 +11,11 @@
 		online: boolean;
 		onpalette: () => void;
 		onhelp: () => void;
+		onnotifications: () => void;
 		onmenu: () => void;
 		onlogout: () => void;
 	}
-	let { online, onpalette, onhelp, onmenu, onlogout }: Props = $props();
+	let { online, onpalette, onhelp, onnotifications, onmenu, onlogout }: Props = $props();
 </script>
 
 <header class="topbar">
@@ -27,6 +29,17 @@
 		{#if !online}
 			<span class="offline" role="status">Offline</span>
 		{/if}
+		<button
+			class="btn bell"
+			type="button"
+			onclick={onnotifications}
+			aria-haspopup="dialog"
+			aria-label={toasts.unread ? `Notifications, ${toasts.unread} unread` : 'Notifications'}
+			title="Notifications"
+		>
+			<Icon path={ICONS.bell} size={16} />
+			{#if toasts.unread}<span class="count" aria-hidden="true">{toasts.unread > 99 ? '99+' : toasts.unread}</span>{/if}
+		</button>
 		<button class="btn" type="button" onclick={onhelp} aria-label="Keyboard shortcuts" aria-keyshortcuts="?">?</button>
 		<ThemeSelect id="topbar-theme" />
 		{#if session.user}
@@ -87,6 +100,23 @@
 		background: var(--accent-soft);
 		font-size: 11px;
 		font-weight: 600;
+	}
+	.bell {
+		position: relative;
+	}
+	.count {
+		position: absolute;
+		top: -6px;
+		right: -6px;
+		min-width: 18px;
+		padding: 0 5px;
+		border-radius: 999px;
+		background: var(--danger);
+		color: #fff;
+		font-size: 11px;
+		font-weight: 700;
+		line-height: 18px;
+		text-align: center;
 	}
 	.menu {
 		display: none;

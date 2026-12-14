@@ -294,12 +294,26 @@ export interface Tag {
 
 export interface ActivityEntry {
 	id: number;
+	/** Unix seconds. */
 	ts: number;
+	user_id?: number | null;
 	username: string;
 	action: string;
 	target: string;
 	environment_id: number | null;
 	result: string;
+}
+
+/** A sign-in attempt (`GET /api/crane/auth-log`). */
+export interface AuthLogEntry {
+	id: number;
+	/** Unix seconds. */
+	ts: number;
+	username: string;
+	origin: string;
+	method: string;
+	result: 'success' | 'failure' | string;
+	reason: string;
 }
 
 export interface NamespaceAccess {

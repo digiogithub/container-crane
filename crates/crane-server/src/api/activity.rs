@@ -85,6 +85,8 @@ pub struct Page {
     since: Option<i64>,
     until: Option<i64>,
     search: Option<String>,
+    /// Authentication log: `success` or `failure`.
+    result: Option<String>,
 }
 
 impl Page {
@@ -98,6 +100,7 @@ impl Page {
             since: self.since,
             until: self.until,
             search: text(&self.search),
+            result: text(&self.result).filter(|r| r == "success" || r == "failure"),
         }
     }
 }
@@ -147,9 +150,12 @@ fn rfc3339(ts: i64) -> String {
         .unwrap_or_default()
 }
 
-fn csv_response(name: &str, body: String) -> Response {
+fn csv_response(name: &str, body: String, truncated: bool) -> Response {
     let mut res = Response::new(axum::body::Body::from(body));
     let h = res.headers_mut();
+    if truncated {
+        h.insert("x-truncated", HeaderValue::from_static("true"));
+    }
     h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/csv; charset=utf-8"));
     if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
         h.insert(header::CONTENT_DISPOSITION, v);
@@ -161,21 +167,25 @@ fn csv_response(name: &str, body: String) -> Response {
 pub async fn export(State(state): State<AppState>, auth: Auth, Query(p): Query<Page>) -> ApiResult<Response> {
     auth.require_admin()?;
     let mut f = p.filter(crane_store::LOG_MAX_PAGE);
-    let mut out = csv_line(&["time", "user", "action", "target", "environment", "result"]);
+    let names: std::collections::HashMap<i64, String> =
+        state.store().environments().await?.into_iter().map(|e| (e.id, e.name)).collect();
+    let mut out = csv_line(&["time", "user", "action", "target", "environment_id", "environment", "result"]);
     let mut n = 0;
-    loop {
+    let truncated = loop {
         let page = state.store().activity_filtered(&f).await?;
         for a in &page {
-            let env = a.environment_id.map(|e| e.to_string()).unwrap_or_default();
-            out.push_str(&csv_line(&[&rfc3339(a.ts), &a.username, &a.action, &a.target, &env, &a.result]));
+            let id = a.environment_id.map(|e| e.to_string()).unwrap_or_default();
+            let name = a.environment_id.and_then(|e| names.get(&e).cloned()).unwrap_or_default();
+            out.push_str(&csv_line(&[&rfc3339(a.ts), &a.username, &a.action, &a.target, &id, &name, &a.result]));
         }
         n += page.len();
         match page.last() {
             Some(last) if page.len() as i64 == f.limit && n < EXPORT_MAX => f.before = Some(last.id),
-            _ => break,
+            Some(_) if page.len() as i64 == f.limit => break true,
+            _ => break false,
         }
-    }
-    Ok(csv_response("activity.csv", out))
+    };
+    Ok(csv_response("activity.csv", out, truncated))
 }
 
 /// `GET /api/crane/auth-log/export` (admin).
@@ -184,7 +194,7 @@ pub async fn auth_log_export(State(state): State<AppState>, auth: Auth, Query(p)
     let mut f = p.filter(crane_store::LOG_MAX_PAGE);
     let mut out = csv_line(&["time", "user", "origin", "method", "result", "reason"]);
     let mut n = 0;
-    loop {
+    let truncated = loop {
         let page = state.store().auth_log(&f).await?;
         for a in &page {
             out.push_str(&csv_line(&[&rfc3339(a.ts), &a.username, &a.origin, &a.method, &a.result, &a.reason]));
@@ -192,10 +202,11 @@ pub async fn auth_log_export(State(state): State<AppState>, auth: Auth, Query(p)
         n += page.len();
         match page.last() {
             Some(last) if page.len() as i64 == f.limit && n < EXPORT_MAX => f.before = Some(last.id),
-            _ => break,
+            Some(_) if page.len() as i64 == f.limit => break true,
+            _ => break false,
         }
-    }
-    Ok(csv_response("auth-log.csv", out))
+    };
+    Ok(csv_response("auth-log.csv", out, truncated))
 }
 
 #[cfg(test)]
