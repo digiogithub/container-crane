@@ -48,8 +48,16 @@ const CLUSTER_SCOPED: &[&str] = &[
     "componentstatuses",
 ];
 
+/// Whether the query asks for a watch. The API server parses `watch` as a Go boolean
+/// (`1`, `t`, `T`, `TRUE`, `true`, `True`, ...), so anything but an explicit false value
+/// counts: a watch taken for a list would stream past the list filter.
 fn is_watch(query: Option<&str>) -> bool {
-    query.is_some_and(|q| q.split('&').any(|kv| kv == "watch=true" || kv == "watch=1" || kv == "watch"))
+    query.is_some_and(|q| {
+        q.split('&').any(|kv| {
+            let (k, v) = kv.split_once('=').unwrap_or((kv, ""));
+            k == "watch" && !matches!(v, "0" | "f" | "F" | "false" | "FALSE" | "False")
+        })
+    })
 }
 
 /// Classifies `method path?query`. Returns `None` when the request cannot be allowed to a
@@ -111,6 +119,12 @@ mod tests {
         assert_eq!(c(Method::GET, "/api/v1/pods"), Some(ClusterList));
         assert_eq!(c(Method::GET, "/apis/apps/v1/deployments?limit=5"), Some(ClusterList));
         assert_eq!(c(Method::GET, "/api/v1/pods?watch=1"), Some(Cluster));
+        for q in ["watch=True", "watch=t", "watch=TRUE", "watch", "watch=", "limit=5&watch=T"] {
+            assert_eq!(c(Method::GET, &format!("/api/v1/pods?{q}")), Some(Cluster), "{q}");
+        }
+        for q in ["watch=false", "watch=0", "watch=F", "watchy=true"] {
+            assert_eq!(c(Method::GET, &format!("/api/v1/pods?{q}")), Some(ClusterList), "{q}");
+        }
         assert_eq!(c(Method::GET, "/api/v1/persistentvolumes"), Some(Cluster));
         assert_eq!(c(Method::GET, "/apis/rbac.authorization.k8s.io/v1/clusterroles"), Some(Cluster));
         assert_eq!(c(Method::GET, "/metrics"), None);
