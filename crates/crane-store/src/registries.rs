@@ -93,6 +93,27 @@ impl Store {
         self.registry(id).await
     }
 
+    /// Secret id of the registry's management configuration, if one is set.
+    pub async fn registry_management(&self, id: i64) -> Result<Option<i64>> {
+        let row: Option<(Option<i64>,)> = sqlx::query_as("SELECT management_secret FROM registries WHERE id = ?")
+            .bind(id)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|r| r.0).ok_or(StoreError::NotFound)
+    }
+
+    /// Points the registry at a new management secret (or none); returns the previous
+    /// one so the caller can delete it.
+    pub async fn set_registry_management(&self, id: i64, secret: Option<i64>) -> Result<Option<i64>> {
+        let previous = self.registry_management(id).await?;
+        sqlx::query("UPDATE registries SET management_secret = ? WHERE id = ?")
+            .bind(secret)
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(previous)
+    }
+
     pub async fn delete_registry(&self, id: i64) -> Result<()> {
         let n = sqlx::query("DELETE FROM registries WHERE id = ?").bind(id).execute(&self.pool).await?;
         if n.rows_affected() == 0 {
@@ -116,6 +137,19 @@ mod tests {
             username: "u".into(),
             password_secret: None,
         }
+    }
+
+    #[tokio::test]
+    async fn management_secret_is_replaced_and_reported() {
+        let store = Store::in_memory().await.unwrap();
+        let r = store.create_registry(new("m")).await.unwrap();
+        assert_eq!(store.registry_management(r.id).await.unwrap(), None);
+        let a = store.put_secret("registry-management", b"a").await.unwrap();
+        let b = store.put_secret("registry-management", b"b").await.unwrap();
+        assert_eq!(store.set_registry_management(r.id, Some(a)).await.unwrap(), None);
+        assert_eq!(store.set_registry_management(r.id, Some(b)).await.unwrap(), Some(a));
+        assert_eq!(store.registry_management(r.id).await.unwrap(), Some(b));
+        assert!(matches!(store.registry_management(999).await, Err(StoreError::NotFound)));
     }
 
     #[tokio::test]

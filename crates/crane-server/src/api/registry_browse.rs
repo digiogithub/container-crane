@@ -36,19 +36,39 @@ fn unreachable(e: reqwest::Error) -> ApiError {
 }
 
 impl Session {
+    /// Uses the registry's management configuration when one is set
+    /// (`POST /api/registries/{id}/configure`), else its pull credentials.
     async fn open(state: &AppState, id: i64) -> ApiResult<Self> {
         let r = state.store().registry(id).await?;
-        let auth = state.registry_auth(&r).await.map_err(ApiError::internal)?;
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(30))
-            .build()
-            .map_err(ApiError::internal)?;
-        Ok(Self {
-            http,
-            base: super::registries::api_base(&r.url),
-            creds: auth.map(|a| (a.username, a.password)),
-            authorization: None,
-        })
+        let mut base = super::registries::api_base(&r.url);
+        let mut http = None;
+        let creds = match super::registries::management(state, id).await? {
+            Some(m) => {
+                http = Some(m.client()?);
+                if m.tls && base.starts_with("http://") {
+                    base = base.replacen("http://", "https://", 1);
+                }
+                match m.credentials {
+                    Some((user, pass)) if r.kind == crane_compat::registries::registry_type::ECR => {
+                        let keys = crate::sigv4::Credentials { access_key_id: user, secret_access_key: pass };
+                        let t = crate::ecr::token(id, &r.url, &keys, state.config().ecr_endpoint.as_deref())
+                            .await
+                            .map_err(ApiError::internal)?;
+                        Some((t.username, t.password))
+                    }
+                    other => other,
+                }
+            }
+            None => state.registry_auth(&r).await.map_err(ApiError::internal)?.map(|a| (a.username, a.password)),
+        };
+        let http = match http {
+            Some(h) => h,
+            None => reqwest::Client::builder()
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(ApiError::internal)?,
+        };
+        Ok(Self { http, base, creds, authorization: None })
     }
 
     fn request(&self, method: &Method, path: &str, accept: &[&str]) -> reqwest::RequestBuilder {

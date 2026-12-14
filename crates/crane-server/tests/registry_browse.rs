@@ -261,3 +261,47 @@ async fn browse_tags_manifests_and_delete() {
     assert!(m.scopes.contains(&"registry:catalog:*".to_owned()), "{:?}", m.scopes);
     assert!(m.scopes.contains(&"repository:app/web:delete".to_owned()), "{:?}", m.scopes);
 }
+
+#[tokio::test]
+async fn management_configuration_drives_browsing() {
+    let (base, _mock) = start_mock().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = Config::parse_from(["container-crane", "--data", tmp.path().to_str().unwrap(), "--no-setup-token"]);
+    let app = crane_server::api::router(AppState::open(cfg).await.unwrap());
+    let creds = json!({"Username": "root", "Password": "a-very-long-password"});
+    assert!(call(&app, "POST", "/api/users/admin/init", None, Some(creds)).await.0.is_success());
+    let admin = login(&app, "root", "a-very-long-password").await;
+    let user = json!({"Username": "dev", "Password": "dev-password-123", "Role": 2});
+    assert!(call(&app, "POST", "/api/users", Some(&admin), Some(user)).await.0.is_success());
+    let dev = login(&app, "dev", "dev-password-123").await;
+    // Pull credentials are wrong; the management configuration carries the right ones.
+    let reg = json!({"Name": "mock", "Type": 3, "URL": base, "Authentication": true, "Username": USER,
+        "Password": "wrong"});
+    let (s, reg) = call(&app, "POST", "/api/registries", Some(&admin), Some(reg)).await;
+    assert_eq!(s, StatusCode::OK, "{reg}");
+    let id = reg["Id"].as_i64().unwrap();
+    let catalog = format!("/api/crane/registries/{id}/catalog");
+    let configure = format!("/api/registries/{id}/configure");
+    assert_eq!(call(&app, "GET", &catalog, Some(&admin), None).await.0, StatusCode::BAD_REQUEST);
+
+    let good = json!({"Authentication": true, "Username": USER, "Password": PASS});
+    assert_eq!(call(&app, "POST", &configure, Some(&dev), Some(good.clone())).await.0, StatusCode::FORBIDDEN);
+    let missing = format!("/api/registries/{}/configure", id + 100);
+    assert_eq!(call(&app, "POST", &missing, Some(&admin), Some(good.clone())).await.0, StatusCode::NOT_FOUND);
+    let no_password = json!({"Authentication": true, "Username": USER});
+    assert_eq!(call(&app, "POST", &configure, Some(&admin), Some(no_password)).await.0, StatusCode::BAD_REQUEST);
+    let bad_ca = json!({"Authentication": false, "TLS": true, "TLSCACertFile": "-----BEGIN CERTIFICATE-----\nx\n"});
+    assert_eq!(call(&app, "POST", &configure, Some(&admin), Some(bad_ca)).await.0, StatusCode::BAD_REQUEST);
+    let half = json!({"Authentication": false, "TLS": true, "TLSCertFile": "-----BEGIN CERTIFICATE-----\nx\n"});
+    assert_eq!(call(&app, "POST", &configure, Some(&admin), Some(half)).await.0, StatusCode::BAD_REQUEST);
+
+    assert_eq!(call(&app, "POST", &configure, Some(&admin), Some(good)).await.0, StatusCode::NO_CONTENT);
+    let (s, v) = call(&app, "GET", &catalog, Some(&admin), None).await;
+    assert_eq!((s, &v["repositories"][0]), (StatusCode::OK, &json!("app/web")), "{v}");
+    // Replacing it with anonymous access makes the registry refuse again.
+    let anon = json!({"Authentication": false});
+    assert_eq!(call(&app, "POST", &configure, Some(&admin), Some(anon)).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(call(&app, "GET", &catalog, Some(&admin), None).await.0, StatusCode::BAD_REQUEST);
+    let del = format!("/api/registries/{id}");
+    assert_eq!(call(&app, "DELETE", &del, Some(&admin), None).await.0, StatusCode::NO_CONTENT);
+}

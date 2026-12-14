@@ -226,7 +226,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 |---|---|---|---|---|
 | GET/POST | `/api/registries` | ✅ | password write-only, stored encrypted; per-environment access via `/api/endpoints/{id}/registries/{registry}` | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | POST | `/api/registries/ping` | ✅ | administrators; `GET /v2/` following Basic or Bearer token challenges; `Id` reuses the stored password; 204, 400 (refused/needs auth), 502 (unreachable); `TLSSkipVerify` | `docker_proxy.rs::registry_ping_follows_token_challenges` |
-| POST | `/api/registries/{id}/configure` | ⛔ | registry browsing is not implemented | |
+| POST | `/api/registries/{id}/configure` | ✅ | admin; `{Authentication, Username, Password, Region, TLS, TLSSkipVerify, TLSCACertFile, TLSCertFile, TLSKeyFile}` (files as base64, PEM text or byte arrays) → 204; stored encrypted and used by registry browsing instead of the pull credentials; PEM checked (400); not read from imported `portainer.db` files | `registry_browse.rs::management_configuration_drives_browsing` |
 | GET/PUT/DELETE | `/api/registries/{id}` | ✅ | empty password on update keeps the stored one | `docker_proxy.rs::registries_crud_and_pull_credentials` |
 | — | pull credentials | ✅ | `images/create` gets `X-Registry-Auth` by image host, or from an upstream `{"registryId": N}` reference; compose gets a temporary `config.json` | `stacks.rs::private_registry_pulls_and_compose_deploys` (ignored, local registry) |
 | — | build credentials | ✅ | `POST /build` through the Docker proxy streams the context and gets `X-Registry-Config` with the stored credentials (unless the client sent one) | `docker_proxy.rs::registries_crud_and_pull_credentials` |

@@ -120,11 +120,121 @@ pub async fn update(
 pub async fn delete(State(state): State<AppState>, auth: Auth, Path(id): Path<i64>) -> ApiResult<StatusCode> {
     auth.require_admin()?;
     let current = state.store().registry(id).await?;
+    let management = state.store().registry_management(id).await?;
     state.store().delete_registry(id).await?;
     crate::ecr::forget(id);
-    if let Some(s) = current.password_secret {
+    for s in current.password_secret.into_iter().chain(management) {
         state.store().delete_secret(s).await?;
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// How the registry is browsed (`POST /api/registries/{id}/configure`), stored encrypted.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct Management {
+    /// `None`: browse anonymously.
+    pub credentials: Option<(String, String)>,
+    pub region: String,
+    pub tls: bool,
+    pub tls_skip_verify: bool,
+    pub ca_pem: Vec<u8>,
+    pub cert_pem: Vec<u8>,
+    pub key_pem: Vec<u8>,
+}
+
+impl Management {
+    /// An HTTP client with these TLS settings; a malformed PEM file is a 400.
+    pub fn client(&self) -> ApiResult<reqwest::Client> {
+        let mut b = reqwest::Client::builder().timeout(std::time::Duration::from_secs(30));
+        if self.tls_skip_verify {
+            b = b.danger_accept_invalid_certs(true);
+        }
+        if !self.ca_pem.is_empty() {
+            pem_blocks(&self.ca_pem, "CERTIFICATE", "The TLS CA certificate")?;
+            let ca = reqwest::Certificate::from_pem(&self.ca_pem)
+                .map_err(|_| ApiError::bad_request("The TLS CA certificate is not valid PEM"))?;
+            b = b.add_root_certificate(ca);
+        }
+        if !self.cert_pem.is_empty() {
+            pem_blocks(&self.cert_pem, "CERTIFICATE", "The TLS client certificate")?;
+            pem_blocks(&self.key_pem, "PRIVATE KEY", "The TLS client key")?;
+            let pem = [self.cert_pem.as_slice(), b"\n", self.key_pem.as_slice()].concat();
+            let id = reqwest::Identity::from_pem(&pem)
+                .map_err(|_| ApiError::bad_request("The TLS client certificate or key is not valid PEM"))?;
+            b = b.identity(id);
+        }
+        b.build().map_err(|e| ApiError::bad_request(format!("Invalid TLS configuration: {e}")))
+    }
+}
+
+/// Checks `pem` holds at least one complete, base64-decodable block whose label ends
+/// with `label` (`CERTIFICATE`, `PRIVATE KEY` also matching `RSA PRIVATE KEY`, ...).
+fn pem_blocks(pem: &[u8], label: &str, what: &str) -> ApiResult<()> {
+    use base64::Engine as _;
+    let bad = || ApiError::bad_request(format!("{what} is not valid PEM"));
+    let text = std::str::from_utf8(pem).map_err(|_| bad())?;
+    let mut found = false;
+    let mut rest = text;
+    while let Some(start) = rest.find("-----BEGIN ") {
+        let after = &rest[start + 11..];
+        let head_end = after.find("-----").ok_or_else(bad)?;
+        let name = &after[..head_end];
+        let body_and_rest = &after[head_end + 5..];
+        let end_marker = format!("-----END {name}-----");
+        let end = body_and_rest.find(&end_marker).ok_or_else(bad)?;
+        let body: String = body_and_rest[..end].split_whitespace().collect();
+        base64::engine::general_purpose::STANDARD.decode(&body).map_err(|_| bad())?;
+        if body.is_empty() {
+            return Err(bad());
+        }
+        found |= name.ends_with(label);
+        rest = &body_and_rest[end + end_marker.len()..];
+    }
+    if found { Ok(()) } else { Err(bad()) }
+}
+
+/// The registry's management configuration, if one was set.
+pub async fn management(state: &AppState, id: i64) -> ApiResult<Option<Management>> {
+    let Some(sid) = state.store().registry_management(id).await? else { return Ok(None) };
+    let plain = state.secrets().decrypt(&state.store().secret(sid).await?).map_err(ApiError::internal)?;
+    Ok(Some(serde_json::from_slice(&plain).map_err(ApiError::internal)?))
+}
+
+/// `POST /api/registries/{id}/configure` (admin): credentials and TLS settings used to
+/// browse the registry, independent of the ones used to pull. 204.
+pub async fn configure(
+    State(state): State<AppState>,
+    auth: Auth,
+    Path(id): Path<i64>,
+    body: axum::body::Bytes,
+) -> ApiResult<StatusCode> {
+    auth.require_admin()?;
+    state.store().registry(id).await?;
+    let p: crane_compat::registries::RegistryConfigurePayload =
+        crane_compat::input::parse(&body).map_err(|e| ApiError::bad_request(e.to_string()))?;
+    if p.authentication && (p.username.trim().is_empty() || p.password.is_empty()) {
+        return Err(ApiError::bad_request("Username and password are required with authentication"));
+    }
+    if p.tlscertfile.is_empty() != p.tlskeyfile.is_empty() {
+        return Err(ApiError::bad_request("A TLS client certificate needs its key, and the other way round"));
+    }
+    let m = Management {
+        credentials: p.authentication.then(|| (p.username.trim().to_owned(), p.password)),
+        region: p.region.trim().to_owned(),
+        tls: p.tls,
+        tls_skip_verify: p.tlsskipverify,
+        ca_pem: p.tlscacertfile,
+        cert_pem: p.tlscertfile,
+        key_pem: p.tlskeyfile,
+    };
+    m.client()?;
+    let plain = serde_json::to_vec(&m).map_err(ApiError::internal)?;
+    let ct = state.secrets().encrypt(&plain).map_err(ApiError::internal)?;
+    let sid = state.store().put_secret("registry_management", &ct).await?;
+    if let Some(old) = state.store().set_registry_management(id, Some(sid)).await? {
+        state.store().delete_secret(old).await?;
+    }
+    tracing::info!(registry = id, auth = m.credentials.is_some(), tls = m.tls, "registry management configured");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -454,4 +564,33 @@ fn with_access(mut r: Registry, rows: &AccessView) -> Registry {
         })
         .collect();
     r
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn management_tls_material_is_checked() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["registry.test".into()]).unwrap().self_signed(&key).unwrap();
+        let (cert, key) = (cert.pem().into_bytes(), key.serialize_pem().into_bytes());
+        let m = Management {
+            tls: true,
+            ca_pem: cert.clone(),
+            cert_pem: cert.clone(),
+            key_pem: key.clone(),
+            ..Default::default()
+        };
+        assert!(m.client().is_ok());
+        assert!(pem_blocks(&key, "PRIVATE KEY", "key").is_ok());
+        assert!(pem_blocks(&cert, "PRIVATE KEY", "key").is_err(), "wrong block type");
+        assert!(pem_blocks(b"-----BEGIN CERTIFICATE-----\nx\n", "CERTIFICATE", "ca").is_err(), "no end");
+        assert!(
+            pem_blocks(b"-----BEGIN CERTIFICATE-----\n!!\n-----END CERTIFICATE-----", "CERTIFICATE", "ca").is_err()
+        );
+        assert!(pem_blocks(b"plain text", "CERTIFICATE", "ca").is_err());
+        let swapped = Management { cert_pem: key, key_pem: cert, ..Default::default() };
+        assert!(swapped.client().is_err());
+    }
 }
