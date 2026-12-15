@@ -2022,3 +2022,177 @@ async fn mcp_pods_show_what_each_container_runs() {
         "{r}"
     );
 }
+
+/// ADR 0019: projects pick resources per namespace; leaders of teams with access manage
+/// the project's alert channels, limited to public addresses.
+#[tokio::test]
+async fn project_resources_and_leader_managed_channels() {
+    let t = setup().await;
+    let kc = mock_kube_api().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "k", "kind": "kubernetes_kubeconfig", "url": "", "kubeconfig": kc})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let base = json!({"name": "Meritus", "environment_id": id, "namespaces": ["meritus", "meritus-prod"]});
+    let with = |resources: Value| {
+        let mut p = base.clone();
+        p["resources"] = resources;
+        p
+    };
+    for bad in [
+        json!([{"namespace": "other", "kind": "deployment", "name": "web"}]),
+        json!([{"namespace": "meritus", "kind": "pod", "name": "web"}]),
+        json!([{"namespace": "meritus", "kind": "deployment", "name": "Web_1"}]),
+    ] {
+        let (s, b) = call(&t.router, Method::POST, "/api/crane/projects", &t.admin, Some(with(bad.clone()))).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad} -> {b}");
+    }
+    let picks = json!([
+        {"namespace": "meritus", "kind": "deployment", "name": "web"},
+        {"namespace": "meritus", "kind": "cronjob", "name": "backup"},
+        {"namespace": "meritus", "kind": "deployment", "name": "web"}
+    ]);
+    let (s, p) = call(&t.router, Method::POST, "/api/crane/projects", &t.admin, Some(with(picks))).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(
+        p["resources"],
+        json!([
+            {"namespace": "meritus", "kind": "cronjob", "name": "backup"},
+            {"namespace": "meritus", "kind": "deployment", "name": "web"}
+        ]),
+        "sorted and deduplicated"
+    );
+    let pid = p["id"].as_i64().unwrap();
+
+    // lead leads team "devs", member is a plain member, outsider has no access at all.
+    let mut ids = vec![];
+    for name in ["lead", "member", "outsider"] {
+        let (_, u) = call(
+            &t.router,
+            Method::POST,
+            "/api/users",
+            &t.admin,
+            Some(json!({"Username": name, "Password": format!("{name}-password-123"), "Role": 2})),
+        )
+        .await;
+        ids.push(u["Id"].as_i64().unwrap());
+    }
+    let (_, team) =
+        call(&t.router, Method::POST, "/api/teams", &t.admin, Some(json!({"Name": "devs", "TeamLeaders": [ids[0]]})))
+            .await;
+    let tid = team["Id"].as_i64().unwrap();
+    let (s, _) = call(
+        &t.router,
+        Method::POST,
+        "/api/team_memberships",
+        &t.admin,
+        Some(json!({"UserID": ids[1], "TeamID": tid, "Role": 2})),
+    )
+    .await;
+    assert!(s.is_success());
+    call(
+        &t.router,
+        Method::POST,
+        "/api/crane/role-bindings",
+        &t.admin,
+        Some(json!({"subject": {"kind": "team", "id": tid}, "scope": {"kind": "environment", "id": id}, "role": "standard_user"})),
+    )
+    .await;
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/crane/environments/{id}/namespaces/meritus/access"),
+        &t.admin,
+        Some(json!({"teams": [tid]})),
+    )
+    .await;
+    let lead = login(&t.router, "lead", "lead-password-123").await;
+    let member = login(&t.router, "member", "member-password-123").await;
+    let outsider = login(&t.router, "outsider", "outsider-password-123").await;
+
+    // The leader manages the project for the namespaces the team reaches.
+    let (s, managed) = call(&t.router, Method::GET, "/api/crane/projects/managed", &lead, None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(managed, json!([{"id": pid, "name": "Meritus", "environmentId": id, "namespaces": ["meritus"]}]));
+    assert_eq!(call(&t.router, Method::GET, "/api/crane/projects/managed", &member, None).await.1, json!([]));
+    let channels = format!("/api/crane/projects/{pid}/channels");
+    assert_eq!(call(&t.router, Method::GET, &channels, &member, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&t.router, Method::GET, &channels, &outsider, None).await.0, StatusCode::NOT_FOUND);
+
+    // Private targets are refused for leaders.
+    for url in [
+        "http://10.0.0.5/hook",
+        "http://169.254.169.254/latest",
+        "http://localhost:9000/x",
+        "http://api.svc/x",
+        "http://[::1]/x",
+    ] {
+        let (s, b) = call(
+            &t.router,
+            Method::POST,
+            &channels,
+            &lead,
+            Some(json!({"name": "x", "url": url, "format": "google_chat"})),
+        )
+        .await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{url} -> {b}");
+    }
+    let (s, c) = call(
+        &t.router,
+        Method::POST,
+        &channels,
+        &lead,
+        Some(json!({
+            "name": "Meritus alerts",
+            "url": "https://chat.googleapis.com/v1/spaces/AAA/messages?key=k&token=t",
+            "format": "google_chat",
+            "minLevel": "warning"
+        })),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "{c}");
+    assert_eq!((c["projectId"].as_i64(), c["url"].as_str()), (Some(pid), Some("https://chat.googleapis.com/…")));
+    let cid = c["id"].as_i64().unwrap();
+    // The same name may exist globally and in another project, not twice in one project.
+    let (s, _) = call(
+        &t.router,
+        Method::POST,
+        &channels,
+        &lead,
+        Some(json!({"name": "Meritus alerts", "url": "https://example.com/h"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CONFLICT);
+    let (s, _) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/notification-channels",
+        &t.admin,
+        Some(json!({"name": "Meritus alerts", "url": "http://10.0.0.5/hook"})),
+    )
+    .await;
+    assert_eq!(s, StatusCode::CREATED, "administrators may target private addresses in global channels");
+    let (s, u) =
+        call(&t.router, Method::PUT, &format!("{channels}/{cid}"), &lead, Some(json!({"minLevel": "error"}))).await;
+    assert_eq!((s, &u["minLevel"]), (StatusCode::OK, &json!("error")));
+    // Not reachable through another project's path, nor through the admin-only routes.
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/crane/notification-channels/{cid}"), &lead, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (_, all) = call(&t.router, Method::GET, "/api/crane/notification-channels", &t.admin, None).await;
+    assert_eq!(all.as_array().unwrap().len(), 2);
+
+    // Deleting the project deletes its channels.
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/crane/projects/{pid}"), &t.admin, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, all) = call(&t.router, Method::GET, "/api/crane/notification-channels", &t.admin, None).await;
+    assert_eq!(all.as_array().unwrap().len(), 1);
+}

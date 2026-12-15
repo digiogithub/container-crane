@@ -16,6 +16,8 @@
 	import GroupsTags from './GroupsTags.svelte';
 	import NamespaceAccess from './NamespaceAccess.svelte';
 	import Projects from './Projects.svelte';
+	import ProjectAlerts from './ProjectAlerts.svelte';
+	import { managedProjects } from '#lib/api/notifications.ts';
 	import Activity from './Activity.svelte';
 	import NotificationChannels from './NotificationChannels.svelte';
 	import SignIns from './SignIns.svelte';
@@ -41,12 +43,18 @@
 		{ id: 'registries', label: 'Registries', admin: true },
 		{ id: 'backup', label: 'Backup', admin: true },
 		{ id: 'notifications', label: 'Notifications', admin: true },
+		{ id: 'alerts', label: 'Project alerts', admin: false },
 		{ id: 'activity', label: 'Activity log', admin: true },
 		{ id: 'signins', label: 'Sign-ins', admin: true }
 	] as const;
 	type Tab = (typeof TABS)[number]['id'];
 
-	const visible = $derived(TABS.filter((t) => !t.admin || session.isAdmin));
+	/** Non-administrators see "Project alerts" only when they lead a team with access to a project. */
+	let leads = $state(false);
+	$effect(() => {
+		if (session.user && !session.isAdmin) void managedProjects({ quiet: true }).then((r) => (leads = r.ok && (r.data?.length ?? 0) > 0));
+	});
+	const visible = $derived(TABS.filter((t) => (t.id === 'alerts' ? session.isAdmin || leads : !t.admin || session.isAdmin)));
 	const tab = $derived<Tab>((visible.find((t) => t.id === page.url.searchParams.get('tab'))?.id ?? 'general') as Tab);
 
 	$effect(() => {
@@ -136,6 +144,8 @@
 		<NamespaceAccess />
 	{:else if tab === 'projects'}
 		<Projects />
+	{:else if tab === 'alerts'}
+		<ProjectAlerts />
 	{:else if tab === 'groups'}
 		<GroupsTags />
 	{:else if tab === 'registries'}

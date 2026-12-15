@@ -30,21 +30,40 @@ export interface Pod {
 	};
 }
 
+/** Pod selector and template labels shared by the workload kinds. */
+interface WorkloadSpec {
+	selector?: { matchLabels?: Record<string, string> };
+	template?: { metadata?: { labels?: Record<string, string> } };
+}
+
 export interface Deployment {
 	metadata: ObjectMeta;
-	spec?: { replicas?: number };
+	spec?: { replicas?: number } & WorkloadSpec;
 	status?: { replicas?: number; readyReplicas?: number; updatedReplicas?: number; availableReplicas?: number };
 }
 
 export interface StatefulSet {
 	metadata: ObjectMeta;
-	spec?: { replicas?: number };
+	spec?: { replicas?: number } & WorkloadSpec;
 	status?: { replicas?: number; readyReplicas?: number; updatedReplicas?: number };
+}
+
+export interface DaemonSet {
+	metadata: ObjectMeta;
+	spec?: WorkloadSpec;
+	status?: { desiredNumberScheduled?: number; numberReady?: number };
+}
+
+export interface CronJob {
+	metadata: ObjectMeta;
+	spec?: { schedule?: string; suspend?: boolean };
+	status?: { lastScheduleTime?: string; lastSuccessfulTime?: string; active?: unknown[] };
 }
 
 export interface Service {
 	metadata: ObjectMeta;
-	spec?: { type?: string; clusterIP?: string; ports?: { name?: string; port: number; targetPort?: number | string; nodePort?: number; protocol?: string }[] };
+	spec?: {
+		selector?: Record<string, string>; type?: string; clusterIP?: string; ports?: { name?: string; port: number; targetPort?: number | string; nodePort?: number; protocol?: string }[] };
 }
 
 export interface Node {
@@ -114,6 +133,8 @@ export function kube(env: number) {
 		pods: (ns?: string, o?: RequestOptions) => list<Pod>(nsPath('/api/v1', 'pods', ns), o),
 		deployments: (ns?: string, o?: RequestOptions) => list<Deployment>(nsPath('/apis/apps/v1', 'deployments', ns), o),
 		statefulSets: (ns?: string, o?: RequestOptions) => list<StatefulSet>(nsPath('/apis/apps/v1', 'statefulsets', ns), o),
+		daemonSets: (ns?: string, o?: RequestOptions) => list<DaemonSet>(nsPath('/apis/apps/v1', 'daemonsets', ns), o),
+		cronJobs: (ns?: string, o?: RequestOptions) => list<CronJob>(nsPath('/apis/batch/v1', 'cronjobs', ns), o),
 		services: (ns?: string, o?: RequestOptions) => list<Service>(nsPath('/api/v1', 'services', ns), o),
 		nodes: (o?: RequestOptions) => list<Node>('/api/v1/nodes', o),
 		events: (ns?: string, o?: RequestOptions) => list<KubeEvent>(nsPath('/api/v1', 'events', ns), o),
@@ -132,7 +153,7 @@ export function kube(env: number) {
 				{ headers: { 'Content-Type': 'application/merge-patch+json' } }
 			),
 		/** Rolling restart, as `kubectl rollout restart` does: stamps the pod template. */
-		restart: (kind: 'deployments' | 'statefulsets', ns: string, name: string) =>
+		restart: (kind: 'deployments' | 'statefulsets' | 'daemonsets', ns: string, name: string) =>
 			http.patch<unknown>(
 				`${base}/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/${kind}/${encodeURIComponent(name)}`,
 				{ spec: { template: { metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } } } } },

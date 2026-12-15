@@ -46,7 +46,7 @@ pub use notifications::{
     NOTIFICATION_KEEP_MAX, NOTIFICATION_RETENTION_SECS, NewNotification, NewNotificationChannel, Notification,
     NotificationChannel, NotificationFilter, NotificationLevel, NotificationScope,
 };
-pub use projects::{Project, ProjectLink};
+pub use projects::{Project, ProjectLink, ProjectResource};
 pub use registries::{NewRegistry, RegistryAccess, RegistryRecord};
 pub use snapshots::Snapshot;
 pub use sso::{SsoDomainRule, SsoIdentity, SsoPending};

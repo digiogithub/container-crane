@@ -393,7 +393,17 @@ export interface Project {
   environment_id: number;
   namespaces: string[];
   links: { label: string; url: string }[];
+  /** Picked workloads; a namespace without entries contributes all of its resources. */
+  resources: ProjectResource[];
   created_at: number;
+}
+
+export type ProjectResourceKind = 'deployment' | 'statefulset' | 'daemonset' | 'cronjob';
+
+export interface ProjectResource {
+  namespace: string;
+  kind: ProjectResourceKind;
+  name: string;
 }
 
 export type ProjectInput = Omit<Project, 'id' | 'created_at'>;

@@ -2,7 +2,8 @@
 	import { onMount } from 'svelte';
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import type { ApiError } from '#lib/api/client.ts';
-	import { notificationChannels } from '#lib/api/notifications.ts';
+	import { notificationChannels, type ChannelApi } from '#lib/api/notifications.ts';
+	import type { Snippet } from 'svelte';
 	import {
 		FORMATS,
 		KINDS,
@@ -20,6 +21,18 @@
 	import { confirmer } from '#lib/stores/confirm.svelte.ts';
 	import { toasts } from '#lib/stores/toast.svelte.ts';
 
+	interface Props {
+		/** Defaults to the global channels. */
+		api?: ChannelApi;
+		title?: string;
+		/** Replaces the default description. */
+		intro?: Snippet;
+		/** Event kinds offered. */
+		kinds?: { id: string; label: string }[];
+		urlHint?: string;
+	}
+	let { api = notificationChannels, title = 'Notification channels', intro, kinds = KINDS, urlHint }: Props = $props();
+
 	let channels = $state<NotificationChannel[] | null>(null);
 	let error = $state<ApiError | null>(null);
 	/** Channel being edited (null: adding a new one). */
@@ -30,7 +43,7 @@
 	let testing = $state<number | null>(null);
 
 	async function load() {
-		const r = await notificationChannels.list();
+		const r = await api.list();
 		if (r.ok) {
 			channels = r.data ?? [];
 			error = null;
@@ -61,7 +74,7 @@
 		if (formError) return;
 		busy = true;
 		const p = channelPayload(form);
-		const r = editing ? await notificationChannels.update(editing.id, p) : await notificationChannels.create(p);
+		const r = editing ? await api.update(editing.id, p) : await api.create(p);
 		busy = false;
 		if (!r.ok) return void (formError = r.error.text);
 		toasts.success(editing ? `Channel ${p.name} saved.` : `Channel ${p.name} added.`);
@@ -70,14 +83,14 @@
 	}
 
 	async function setEnabled(c: NotificationChannel, enabled: boolean) {
-		const r = await notificationChannels.update(c.id, { enabled });
+		const r = await api.update(c.id, { enabled });
 		if (r.ok) toasts.success(`Channel ${c.name} ${enabled ? 'enabled' : 'disabled'}.`);
 		void load();
 	}
 
 	async function test(c: NotificationChannel) {
 		testing = c.id;
-		const r = await notificationChannels.test(c.id);
+		const r = await api.test(c.id);
 		testing = null;
 		if (!r.ok) return;
 		if (r.data?.ok) toasts.success(`Test message sent to ${c.name}.`);
@@ -87,7 +100,7 @@
 
 	async function remove(c: NotificationChannel) {
 		if (!(await confirmer.confirm({ title: 'Delete channel', message: `Delete the channel ${c.name}? Notifications stop being sent to it.`, confirmLabel: 'Delete', danger: true }))) return;
-		const r = await notificationChannels.remove(c.id);
+		const r = await api.remove(c.id);
 		if (r.ok) toasts.success(`Channel ${c.name} deleted.`);
 		if (editing?.id === c.id) cancel();
 		void load();
@@ -97,10 +110,10 @@
 {#if error}<ErrorState {error} onretry={load} />{/if}
 
 <section class="card">
-	<h2>Notification channels</h2>
-	<p class="muted">
-		Webhooks that receive server events (environments going down or coming back, failed stack deployments and git auto-updates, failed scheduled backups). Every user sees the events of their environments under the bell; channels forward them to a chat or another system. The URL is stored encrypted and only its host is shown.
-	</p>
+	<h2>{title}</h2>
+	{#if intro}{@render intro()}{:else}<p class="muted">
+		Webhooks that receive server events (environments going down or coming back, failed stack deployments and git auto-updates, failed scheduled backups). Every user sees the events of their environments under the bell; channels forward them to a chat or another system. The URL is stored encrypted and only its host is shown. Project channels, set up by team leaders, appear here too.
+	</p>{/if}
 	{#if channels && channels.length}
 		<table class="simple">
 			<thead><tr><th>Name</th><th>URL</th><th>Format</th><th>Sends</th><th>Last delivery</th><th></th></tr></thead>
@@ -108,7 +121,7 @@
 				{#each channels as c (c.id)}
 					{@const status = deliveryStatus(c)}
 					<tr class:disabled={!c.enabled}>
-						<td class="name">{c.name}{#if !c.enabled} <span class="muted">(disabled)</span>{/if}</td>
+						<td class="name">{c.name}{#if c.projectId && api === notificationChannels} <span class="muted">(project)</span>{/if}{#if !c.enabled} <span class="muted">(disabled)</span>{/if}</td>
 						<td class="mono url" title={c.url}>{c.url}</td>
 						<td>{FORMATS.find((f) => f.id === c.format)?.label ?? c.format}</td>
 						<td>{levelLabel(c.minLevel)} and above{#if c.kinds.length}; {c.kinds.map(kindLabel).join(', ')}{/if}</td>
@@ -134,7 +147,7 @@
 		<label>Name <input class="input" required maxlength="100" bind:value={form.name} placeholder="ops-chat" /></label>
 		<label
 			>Webhook URL
-			<span class="hint">{editing ? `Stored: ${editing.url} Leave empty to keep it.` : 'It may contain a token: it is stored encrypted.'}</span>
+			<span class="hint">{editing ? `Stored: ${editing.url} Leave empty to keep it.` : (urlHint ?? 'It may contain a token: it is stored encrypted.')}</span>
 			<input class="input mono" type="url" required={!editing} bind:value={form.url} placeholder="https://hooks.example.com/services/…" autocomplete="off" />
 		</label>
 		<label
@@ -152,7 +165,7 @@
 		</label>
 		<fieldset>
 			<legend>Events <span class="hint">None selected: every event.</span></legend>
-			{#each KINDS as k (k.id)}
+			{#each kinds as k (k.id)}
 				<label class="check"
 					><input type="checkbox" checked={form.kinds.includes(k.id)} onchange={(e) => toggleKind(k.id, e.currentTarget.checked)} />
 					{k.label}</label

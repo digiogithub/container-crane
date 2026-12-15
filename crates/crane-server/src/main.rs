@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
     crane_server::jobs::spawn_snapshots(state.clone(), shutdown_rx.clone());
     crane_server::backup_s3::spawn_scheduler(state.clone(), shutdown_rx.clone());
     crane_server::jobs::spawn_git_auto_update(state.clone(), shutdown_rx.clone());
+    crane_server::project_watch::spawn(state.clone(), shutdown_rx.clone());
     if !config.tunnel_disabled {
         let addr = config.tunnel_listen();
         let listener =

@@ -23,7 +23,7 @@ pub(crate) mod ldap;
 pub(crate) mod mcp_access;
 mod notifications;
 mod ownership;
-mod projects;
+pub(crate) mod projects;
 mod registries;
 mod registry_browse;
 mod security;
@@ -183,6 +183,16 @@ fn api_router(state: AppState) -> Router {
             put(notifications::update_channel).delete(notifications::delete_channel),
         )
         .route("/api/crane/notification-channels/{id}/test", post(notifications::test_channel))
+        .route("/api/crane/projects/managed", get(projects::managed))
+        .route(
+            "/api/crane/projects/{id}/channels",
+            get(notifications::list_project_channels).post(notifications::create_project_channel),
+        )
+        .route(
+            "/api/crane/projects/{id}/channels/{channel}",
+            put(notifications::update_project_channel).delete(notifications::delete_project_channel),
+        )
+        .route("/api/crane/projects/{id}/channels/{channel}/test", post(notifications::test_project_channel))
         .route("/api/crane/activity", get(activity::list))
         .route("/api/crane/activity/export", get(activity::export))
         .route("/api/crane/auth-log", get(activity::auth_log))

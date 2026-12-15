@@ -11,6 +11,15 @@ pub struct ProjectLink {
     pub url: String,
 }
 
+/// A workload picked for a project (ADR 0019).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ProjectResource {
+    pub namespace: String,
+    /// `deployment`, `statefulset`, `daemonset` or `cronjob`.
+    pub kind: String,
+    pub name: String,
+}
+
 /// A named view over namespaces of one Kubernetes environment.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Project {
@@ -23,15 +32,34 @@ pub struct Project {
     pub namespaces: Vec<String>,
     #[serde(default)]
     pub links: Vec<ProjectLink>,
+    /// Picked resources. A namespace without entries contributes all of its resources.
+    #[serde(default)]
+    pub resources: Vec<ProjectResource>,
     #[serde(default)]
     pub created_at: i64,
 }
 
-type Row = (i64, String, String, i64, String, String, i64);
+impl Project {
+    /// The picked resources of `namespace`; empty means every resource.
+    pub fn picked(&self, namespace: &str) -> Vec<&ProjectResource> {
+        self.resources.iter().filter(|r| r.namespace == namespace).collect()
+    }
+
+    /// Whether the project covers the workload `kind`/`name` in `namespace`.
+    pub fn covers(&self, namespace: &str, kind: &str, name: &str) -> bool {
+        if !self.namespaces.iter().any(|n| n == namespace) {
+            return false;
+        }
+        let picked = self.picked(namespace);
+        picked.is_empty() || picked.iter().any(|r| r.kind == kind && r.name == name)
+    }
+}
+
+type Row = (i64, String, String, i64, String, String, i64, String);
 
 macro_rules! columns {
     () => {
-        "id, name, description, environment_id, namespaces, links, created_at"
+        "id, name, description, environment_id, namespaces, links, created_at, resources"
     };
 }
 
@@ -44,6 +72,7 @@ fn from_row(r: Row) -> Project {
         namespaces: serde_json::from_str(&r.4).unwrap_or_default(),
         links: serde_json::from_str(&r.5).unwrap_or_default(),
         created_at: r.6,
+        resources: serde_json::from_str(&r.7).unwrap_or_default(),
     }
 }
 
@@ -69,14 +98,15 @@ impl Store {
     /// Inserts `p` (its `id` and `created_at` are ignored).
     pub async fn create_project(&self, p: &Project) -> Result<Project> {
         let (id,): (i64,) = sqlx::query_as(
-            "INSERT INTO projects (name, description, environment_id, namespaces, links) \
-             VALUES (?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO projects (name, description, environment_id, namespaces, links, resources) \
+             VALUES (?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(&p.name)
         .bind(&p.description)
         .bind(p.environment_id)
         .bind(serde_json::to_string(&p.namespaces)?)
         .bind(serde_json::to_string(&p.links)?)
+        .bind(serde_json::to_string(&p.resources)?)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| conflict_or(e, DUPLICATE))?;
@@ -85,13 +115,15 @@ impl Store {
 
     pub async fn update_project(&self, p: &Project) -> Result<Project> {
         let n = sqlx::query(
-            "UPDATE projects SET name = ?, description = ?, environment_id = ?, namespaces = ?, links = ? WHERE id = ?",
+            "UPDATE projects SET name = ?, description = ?, environment_id = ?, namespaces = ?, links = ?, resources = ? \
+             WHERE id = ?",
         )
         .bind(&p.name)
         .bind(&p.description)
         .bind(p.environment_id)
         .bind(serde_json::to_string(&p.namespaces)?)
         .bind(serde_json::to_string(&p.links)?)
+        .bind(serde_json::to_string(&p.resources)?)
         .bind(p.id)
         .execute(&self.pool)
         .await
@@ -102,8 +134,17 @@ impl Store {
         self.project(p.id).await
     }
 
+    /// Deletes the project, its notification channels and their URL secrets.
     pub async fn delete_project(&self, id: i64) -> Result<()> {
-        let n = sqlx::query("DELETE FROM projects WHERE id = ?").bind(id).execute(&self.pool).await?;
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "DELETE FROM secrets WHERE id IN (SELECT url_secret FROM notification_channels WHERE project_id = ?)",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        let n = sqlx::query("DELETE FROM projects WHERE id = ?").bind(id).execute(&mut *tx).await?;
+        tx.commit().await?;
         if n.rows_affected() == 0 {
             return Err(StoreError::NotFound);
         }
@@ -141,8 +182,14 @@ mod tests {
         let p = s.create_project(&new).await.unwrap();
         assert_eq!((p.namespaces.as_slice(), p.links.len()), (&["meritus".to_owned()][..], 1));
         assert!(matches!(s.create_project(&new).await, Err(StoreError::Conflict(_))));
-        let u = s.update_project(&Project { description: "d".into(), ..p.clone() }).await.unwrap();
-        assert_eq!(u.description, "d");
+        let pick = ProjectResource { namespace: "meritus".into(), kind: "deployment".into(), name: "web".into() };
+        let u = s
+            .update_project(&Project { description: "d".into(), resources: vec![pick.clone()], ..p.clone() })
+            .await
+            .unwrap();
+        assert_eq!((u.description.as_str(), u.resources.as_slice()), ("d", &[pick][..]));
+        assert!(u.covers("meritus", "deployment", "web") && !u.covers("meritus", "deployment", "db"));
+        assert!(!u.covers("other", "deployment", "web"));
         s.delete_environment(env.id).await.unwrap();
         assert!(s.projects().await.unwrap().is_empty(), "removed with its environment");
         assert!(matches!(s.delete_project(p.id).await, Err(StoreError::NotFound)));

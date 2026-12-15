@@ -35,6 +35,8 @@ export interface NotificationChannel {
 	lastDeliveryAt: number | null;
 	lastDeliveryOk: boolean | null;
 	lastError: string;
+	/** Set on project channels (ADR 0019). */
+	projectId?: number | null;
 }
 
 export interface ChannelPayload {
@@ -71,8 +73,14 @@ export const KINDS: { id: string; label: string }[] = [
 	{ id: 'environment.up', label: 'Environment reachable again' },
 	{ id: 'stack.deploy_failed', label: 'Stack operation failed' },
 	{ id: 'stack.auto_update_failed', label: 'Git stack auto-update failed' },
-	{ id: 'backup.s3_failed', label: 'Scheduled S3 backup failed' }
+	{ id: 'backup.s3_failed', label: 'Scheduled S3 backup failed' },
+	{ id: 'workload.degraded', label: 'Project workload degraded' },
+	{ id: 'workload.recovered', label: 'Project workload recovered' },
+	{ id: 'job.failed', label: 'Project job failed' }
 ];
+
+/** Events a project channel can carry. */
+export const PROJECT_KINDS = KINDS.filter((k) => k.id.startsWith('environment.') || k.id.startsWith('workload.') || k.id === 'job.failed');
 
 export const kindLabel = (kind: string): string => KINDS.find((k) => k.id === kind)?.label ?? kind;
 export const levelLabel = (level: NotificationLevel): string => LEVELS.find((l) => l.id === level)?.label ?? level;

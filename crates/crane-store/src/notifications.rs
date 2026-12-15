@@ -43,6 +43,10 @@ pub struct Notification {
     pub message: String,
     pub environment_id: Option<i64>,
     pub link: Option<String>,
+    /// The project the event is about (routes it to the project's channels).
+    pub project_id: Option<i64>,
+    /// The Kubernetes namespace it concerns (hidden from users without access to it).
+    pub namespace: Option<String>,
 }
 
 /// Input for [`Store::add_notification`].
@@ -56,6 +60,8 @@ pub struct NewNotification {
     pub environment_id: Option<i64>,
     /// In-app path, e.g. `/stacks/3`.
     pub link: Option<String>,
+    pub project_id: Option<i64>,
+    pub namespace: Option<String>,
 }
 
 /// Notifications older than this are pruned.
@@ -70,16 +76,49 @@ pub enum NotificationScope {
     All,
     /// Other users: notifications of these environments only (none without one).
     Environments(Vec<i64>),
+    /// Other users, with namespace-restricted access to some environments: every
+    /// notification of `full`; of `restricted`, those without a namespace or about one of
+    /// the listed namespaces.
+    Namespaced { full: Vec<i64>, restricted: Vec<(i64, Vec<String>)> },
 }
 
 impl NotificationScope {
-    /// `(all, environment ids as a JSON array)` for the queries.
-    fn binds(&self) -> Result<(bool, String)> {
+    /// `(all, full environments, restricted environments, "env/namespace" pairs)` as
+    /// JSON arrays for the queries.
+    fn binds(&self) -> Result<(bool, String, String, String)> {
         Ok(match self {
-            Self::All => (true, "[]".into()),
-            Self::Environments(ids) => (false, serde_json::to_string(ids)?),
+            Self::All => (true, "[]".into(), "[]".into(), "[]".into()),
+            Self::Environments(ids) => (false, serde_json::to_string(ids)?, "[]".into(), "[]".into()),
+            Self::Namespaced { full, restricted } => {
+                let envs: Vec<i64> = restricted.iter().map(|r| r.0).collect();
+                let pairs: Vec<String> =
+                    restricted.iter().flat_map(|(e, nss)| nss.iter().map(move |n| format!("{e}/{n}"))).collect();
+                (false, serde_json::to_string(full)?, serde_json::to_string(&envs)?, serde_json::to_string(&pairs)?)
+            }
         })
     }
+}
+
+/// Visibility condition shared by the queries (`?1`..`?4` are [`NotificationScope::binds`]).
+macro_rules! visible {
+    () => {
+        "(?1 OR environment_id IN (SELECT value FROM json_each(?2)) \
+         OR (environment_id IN (SELECT value FROM json_each(?3)) \
+             AND (namespace IS NULL OR (environment_id || '/' || namespace) IN (SELECT value FROM json_each(?4)))))"
+    };
+}
+
+macro_rules! columns {
+    () => {
+        "id, ts, level, kind, title, message, environment_id, link, project_id, namespace"
+    };
+}
+
+macro_rules! channel_columns {
+    () => {
+        "id, name, url_secret, url_hint, format, min_level, kinds, enabled, last_delivery_at, \
+         last_delivery_ok, last_error, project_id, created_by"
+    };
 }
 
 /// Filters of [`Store::notifications`].
@@ -102,11 +141,22 @@ fn rank(l: Option<NotificationLevel>) -> i64 {
     }
 }
 
-type Row = (i64, i64, String, String, String, String, Option<i64>, Option<String>);
+type Row = (i64, i64, String, String, String, String, Option<i64>, Option<String>, Option<i64>, Option<String>);
 
 fn from_row(r: Row) -> Result<Notification> {
     let level = NotificationLevel::parse(&r.2).ok_or_else(|| StoreError::Invalid(format!("level {}", r.2)))?;
-    Ok(Notification { id: r.0, ts: r.1, level, kind: r.3, title: r.4, message: r.5, environment_id: r.6, link: r.7 })
+    Ok(Notification {
+        id: r.0,
+        ts: r.1,
+        level,
+        kind: r.3,
+        title: r.4,
+        message: r.5,
+        environment_id: r.6,
+        link: r.7,
+        project_id: r.8,
+        namespace: r.9,
+    })
 }
 
 /// An outbound webhook.
@@ -127,6 +177,10 @@ pub struct NotificationChannel {
     pub last_delivery_at: Option<i64>,
     pub last_delivery_ok: Option<bool>,
     pub last_error: String,
+    /// `None`: a global channel (every event); otherwise only this project's events.
+    pub project_id: Option<i64>,
+    /// User who created it (project channels).
+    pub created_by: Option<i64>,
 }
 
 /// Input for channel create/update (the caller merges with the current record).
@@ -139,6 +193,9 @@ pub struct NewNotificationChannel {
     pub min_level: NotificationLevel,
     pub kinds: Vec<String>,
     pub enabled: bool,
+    /// Set on create only (a channel does not move between projects).
+    pub project_id: Option<i64>,
+    pub created_by: Option<i64>,
 }
 
 impl NotificationChannel {
@@ -146,9 +203,29 @@ impl NotificationChannel {
     pub fn accepts(&self, level: NotificationLevel, kind: &str) -> bool {
         self.enabled && level >= self.min_level && (self.kinds.is_empty() || self.kinds.iter().any(|k| k == kind))
     }
+
+    /// Whether the channel takes `n`: global channels take every event, project channels
+    /// only their project's.
+    pub fn takes(&self, n: &Notification) -> bool {
+        self.accepts(n.level, &n.kind) && self.project_id.is_none_or(|p| n.project_id == Some(p))
+    }
 }
 
-type ChannelRow = (i64, String, i64, String, String, String, String, bool, Option<i64>, Option<bool>, String);
+type ChannelRow = (
+    i64,
+    String,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    bool,
+    Option<i64>,
+    Option<bool>,
+    String,
+    Option<i64>,
+    Option<i64>,
+);
 
 fn channel_from_row(r: ChannelRow) -> Result<NotificationChannel> {
     Ok(NotificationChannel {
@@ -163,6 +240,8 @@ fn channel_from_row(r: ChannelRow) -> Result<NotificationChannel> {
         last_delivery_at: r.8,
         last_delivery_ok: r.9,
         last_error: r.10,
+        project_id: r.11,
+        created_by: r.12,
     })
 }
 
@@ -170,8 +249,9 @@ impl Store {
     /// Stores a notification and prunes the old ones; returns the stored record.
     pub async fn add_notification(&self, n: &NewNotification) -> Result<Notification> {
         let row: Row = sqlx::query_as(
-            "INSERT INTO notifications (level, kind, title, message, environment_id, link) VALUES (?, ?, ?, ?, ?, ?) \
-             RETURNING id, ts, level, kind, title, message, environment_id, link",
+            "INSERT INTO notifications (level, kind, title, message, environment_id, link, project_id, namespace) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+             RETURNING id, ts, level, kind, title, message, environment_id, link, project_id, namespace",
         )
         .bind(n.level.as_str())
         .bind(&n.kind)
@@ -179,6 +259,8 @@ impl Store {
         .bind(&n.message)
         .bind(n.environment_id)
         .bind(&n.link)
+        .bind(n.project_id)
+        .bind(&n.namespace)
         .fetch_one(&self.pool)
         .await?;
         let stored = from_row(row)?;
@@ -200,16 +282,21 @@ impl Store {
 
     /// Newest first.
     pub async fn notifications(&self, scope: &NotificationScope, f: &NotificationFilter) -> Result<Vec<Notification>> {
-        let (all, envs) = scope.binds()?;
-        let rows: Vec<Row> = sqlx::query_as(
-            "SELECT id, ts, level, kind, title, message, environment_id, link FROM notifications \
-             WHERE (?1 OR environment_id IN (SELECT value FROM json_each(?2))) AND id < ?3 \
-             AND (CASE level WHEN 'info' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END) >= ?4 \
-             AND (?5 IS NULL OR id > COALESCE((SELECT last_read_id FROM notification_reads WHERE user_id = ?5), 0)) \
-             ORDER BY id DESC LIMIT ?6",
-        )
+        let (all, full, restricted, pairs) = scope.binds()?;
+        let rows: Vec<Row> = sqlx::query_as(concat!(
+            "SELECT ",
+            columns!(),
+            " FROM notifications WHERE ",
+            visible!(),
+            " AND id < ?5 \
+             AND (CASE level WHEN 'info' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END) >= ?6 \
+             AND (?7 IS NULL OR id > COALESCE((SELECT last_read_id FROM notification_reads WHERE user_id = ?7), 0)) \
+             ORDER BY id DESC LIMIT ?8"
+        ))
         .bind(all)
-        .bind(envs)
+        .bind(full)
+        .bind(restricted)
+        .bind(pairs)
         .bind(f.before.unwrap_or(i64::MAX))
         .bind(rank(f.min_level))
         .bind(f.unread_for)
@@ -221,13 +308,16 @@ impl Store {
 
     /// Notifications visible in `scope` that `user_id` has not read.
     pub async fn unread_notifications(&self, scope: &NotificationScope, user_id: i64) -> Result<i64> {
-        let (all, envs) = scope.binds()?;
-        let (n,): (i64,) = sqlx::query_as(
-            "SELECT COUNT(*) FROM notifications WHERE (?1 OR environment_id IN (SELECT value FROM json_each(?2))) \
-             AND id > COALESCE((SELECT last_read_id FROM notification_reads WHERE user_id = ?3), 0)",
-        )
+        let (all, full, restricted, pairs) = scope.binds()?;
+        let (n,): (i64,) = sqlx::query_as(concat!(
+            "SELECT COUNT(*) FROM notifications WHERE ",
+            visible!(),
+            " AND id > COALESCE((SELECT last_read_id FROM notification_reads WHERE user_id = ?5), 0)"
+        ))
         .bind(all)
-        .bind(envs)
+        .bind(full)
+        .bind(restricted)
+        .bind(pairs)
         .bind(user_id)
         .fetch_one(&self.pool)
         .await?;
@@ -268,19 +358,28 @@ impl Store {
 
     pub async fn notification_channels(&self) -> Result<Vec<NotificationChannel>> {
         let rows: Vec<ChannelRow> =
-            sqlx::query_as(
-            "SELECT id, name, url_secret, url_hint, format, min_level, kinds, enabled, last_delivery_at, last_delivery_ok, last_error FROM notification_channels ORDER BY name",
-        )
+            sqlx::query_as(concat!("SELECT ", channel_columns!(), " FROM notification_channels ORDER BY name"))
                 .fetch_all(&self.pool)
                 .await?;
         rows.into_iter().map(channel_from_row).collect()
     }
 
+    /// The channels of one project.
+    pub async fn project_channels(&self, project_id: i64) -> Result<Vec<NotificationChannel>> {
+        let rows: Vec<ChannelRow> = sqlx::query_as(concat!(
+            "SELECT ",
+            channel_columns!(),
+            " FROM notification_channels WHERE project_id = ? ORDER BY name"
+        ))
+        .bind(project_id)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter().map(channel_from_row).collect()
+    }
+
     pub async fn notification_channel(&self, id: i64) -> Result<NotificationChannel> {
         let row: Option<ChannelRow> =
-            sqlx::query_as(
-            "SELECT id, name, url_secret, url_hint, format, min_level, kinds, enabled, last_delivery_at, last_delivery_ok, last_error FROM notification_channels WHERE id = ?",
-        )
+            sqlx::query_as(concat!("SELECT ", channel_columns!(), " FROM notification_channels WHERE id = ?"))
                 .bind(id)
                 .fetch_optional(&self.pool)
                 .await?;
@@ -289,8 +388,8 @@ impl Store {
 
     pub async fn create_notification_channel(&self, c: &NewNotificationChannel) -> Result<NotificationChannel> {
         let (id,): (i64,) = sqlx::query_as(
-            "INSERT INTO notification_channels (name, url_secret, url_hint, format, min_level, kinds, enabled) \
-             VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO notification_channels (name, url_secret, url_hint, format, min_level, kinds, enabled, \
+             project_id, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
         )
         .bind(&c.name)
         .bind(c.url_secret)
@@ -299,6 +398,8 @@ impl Store {
         .bind(c.min_level.as_str())
         .bind(serde_json::to_string(&c.kinds)?)
         .bind(c.enabled)
+        .bind(c.project_id)
+        .bind(c.created_by)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| conflict_or(e, "a channel with this name already exists"))?;
@@ -369,6 +470,8 @@ mod tests {
             message: String::new(),
             environment_id: env,
             link: None,
+            project_id: None,
+            namespace: None,
         }
     }
 
@@ -392,6 +495,30 @@ mod tests {
             .await
             .unwrap()
             .id
+    }
+
+    #[tokio::test]
+    async fn namespace_restricted_scope() {
+        let s = Store::in_memory().await.unwrap();
+        let (e1, e2) = (env(&s, "one").await, env(&s, "two").await);
+        let in_ns = |e: i64, ns: Option<&str>, t: &str| NewNotification {
+            namespace: ns.map(Into::into),
+            ..note(NotificationLevel::Warning, Some(e), t)
+        };
+        for n in [
+            in_ns(e1, None, "one down"),
+            in_ns(e1, Some("shop"), "shop web degraded"),
+            in_ns(e1, Some("ops"), "ops job failed"),
+            in_ns(e2, Some("ops"), "two ops"),
+        ] {
+            s.add_notification(&n).await.unwrap();
+        }
+        let page = NotificationFilter { limit: 50, ..Default::default() };
+        let scope = NotificationScope::Namespaced { full: vec![], restricted: vec![(e1, vec!["shop".into()])] };
+        let titles: Vec<_> = s.notifications(&scope, &page).await.unwrap().into_iter().map(|n| n.title).collect();
+        assert_eq!(titles, ["shop web degraded", "one down"]);
+        let scope = NotificationScope::Namespaced { full: vec![e2], restricted: vec![(e1, vec!["shop".into()])] };
+        assert_eq!(s.unread_notifications(&scope, 1).await.unwrap(), 3);
     }
 
     #[tokio::test]
@@ -472,6 +599,8 @@ mod tests {
             min_level: NotificationLevel::Warning,
             kinds: vec![],
             enabled: true,
+            project_id: None,
+            created_by: None,
         };
         let c = s.create_notification_channel(&new).await.unwrap();
         assert!(matches!(s.create_notification_channel(&new).await, Err(StoreError::Conflict(_))));

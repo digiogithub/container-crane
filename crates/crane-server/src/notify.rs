@@ -16,6 +16,11 @@ pub mod kinds {
     pub const STACK_DEPLOY_FAILED: &str = "stack.deploy_failed";
     pub const STACK_AUTO_UPDATE_FAILED: &str = "stack.auto_update_failed";
     pub const BACKUP_S3_FAILED: &str = "backup.s3_failed";
+    /// A project workload below its desired replicas for a while (ADR 0019).
+    pub const WORKLOAD_DEGRADED: &str = "workload.degraded";
+    pub const WORKLOAD_RECOVERED: &str = "workload.recovered";
+    /// A job of a project cron job (or namespace) failed.
+    pub const JOB_FAILED: &str = "job.failed";
     pub const TEST: &str = "test";
 }
 
@@ -36,6 +41,8 @@ pub fn new(level: NotificationLevel, kind: &str, title: impl Into<String>) -> Ne
         message: String::new(),
         environment_id: None,
         link: None,
+        project_id: None,
+        namespace: None,
     }
 }
 
@@ -65,7 +72,16 @@ async fn dispatch(state: &AppState, n: &Notification) {
             return;
         }
     };
-    let targets: Vec<_> = channels.into_iter().filter(|c| c.accepts(n.level, &n.kind)).collect();
+    let mut targets = Vec::new();
+    for c in channels {
+        if c.project_id.is_none() {
+            if c.accepts(n.level, &n.kind) {
+                targets.push(c);
+            }
+        } else if c.accepts(n.level, &n.kind) && project_channel_takes(state, &c, n).await {
+            targets.push(c);
+        }
+    }
     if targets.is_empty() {
         return;
     }
@@ -76,6 +92,33 @@ async fn dispatch(state: &AppState, n: &Notification) {
         set.spawn(async move { deliver(&st, &c, &n, env_name.as_deref()).await });
     }
     while set.join_next().await.is_some() {}
+}
+
+/// Whether the project channel `c` carries `n`: an event of its project in a namespace
+/// its creator may still reach as a leader, or an environment-wide event (no namespace)
+/// of the project's environment.
+async fn project_channel_takes(state: &AppState, c: &NotificationChannel, n: &Notification) -> bool {
+    let Some(pid) = c.project_id else { return false };
+    let Ok(project) = state.store().project(pid).await else { return false };
+    let related = match (n.project_id, &n.namespace) {
+        (Some(p), _) => p == pid,
+        (None, None) => n.environment_id == Some(project.environment_id) && n.kind.starts_with("environment."),
+        (None, Some(_)) => false,
+    };
+    if !related {
+        return false;
+    }
+    let reach = match crate::api::projects::channel_reach_of(state, c.created_by, &project).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::warn!(channel = c.id, error = %e, "checking a project channel's reach failed");
+            return false;
+        }
+    };
+    match &n.namespace {
+        Some(ns) => reach.contains(ns),
+        None => !reach.is_empty(),
+    }
 }
 
 pub(crate) async fn environment_name(state: &AppState, id: Option<i64>) -> Option<String> {
@@ -124,7 +167,16 @@ async fn send(
 ) -> Result<(), String> {
     let url = channel_url(state, c).await.map_err(|e| format!("reading the channel URL: {e}"))?;
     let body = payload(&c.format, n, env_name);
-    let res = client()?
+    // Project channels are set up by team leaders, not administrators: they may only
+    // reach public addresses (no cluster, loopback or cloud metadata endpoints).
+    let pinned;
+    let http = if c.project_id.is_some() {
+        pinned = public_client(&url).await?;
+        &pinned
+    } else {
+        client()?
+    };
+    let res = http
         .post(url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body.to_string())
@@ -134,6 +186,65 @@ async fn send(
         .map_err(|e| describe(&e))?;
     let status = res.status();
     if status.is_success() { Ok(()) } else { Err(format!("HTTP {}", status.as_u16())) }
+}
+
+/// A client for `url` pinned to its resolved addresses, refusing any that is not public.
+async fn public_client(url: &str) -> Result<reqwest::Client, String> {
+    let u = url::Url::parse(url).map_err(|_| "invalid URL".to_owned())?;
+    let host = u.host_str().ok_or("URL without a host")?.trim_matches(['[', ']']).to_owned();
+    let port = u.port_or_known_default().ok_or("URL without a port")?;
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
+        .await
+        .map_err(|_| "the host does not resolve".to_owned())?
+        .collect();
+    if addrs.is_empty() || addrs.iter().any(|a| !public_ip(a.ip())) {
+        return Err("the host resolves to a private address".into());
+    }
+    let mut b = reqwest::Client::builder()
+        .timeout(DELIVERY_TIMEOUT)
+        .connect_timeout(DELIVERY_TIMEOUT)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .user_agent(concat!("container-crane/", env!("CARGO_PKG_VERSION")));
+    if host.parse::<std::net::IpAddr>().is_err() {
+        b = b.resolve_to_addrs(&host, &addrs);
+    }
+    b.build().map_err(|e| e.to_string())
+}
+
+/// Whether `ip` is a public unicast address.
+pub fn public_ip(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    match ip {
+        IpAddr::V4(v) => {
+            let o = v.octets();
+            !(v.is_private()
+                || v.is_loopback()
+                || v.is_link_local()
+                || v.is_broadcast()
+                || v.is_documentation()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || o[0] == 0
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                || o[0] >= 240)
+        }
+        IpAddr::V6(v) => {
+            if let Some(v4) = v.to_ipv4_mapped() {
+                return public_ip(IpAddr::V4(v4));
+            }
+            let s = v.segments();
+            !(v.is_loopback()
+                || v.is_unspecified()
+                || v.is_multicast()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || (s[0] == 0x2001 && s[1] == 0x0db8)
+                || (s[0] == 0x64 && s[1] == 0xff9b))
+        }
+    }
 }
 
 fn describe(e: &reqwest::Error) -> String {
@@ -235,6 +346,28 @@ mod tests {
             message: message.into(),
             environment_id: Some(2),
             link: Some("/environments".into()),
+            project_id: None,
+            namespace: None,
+        }
+    }
+
+    #[test]
+    fn only_public_addresses_pass() {
+        for ip in [
+            "10.0.0.1",
+            "127.0.0.1",
+            "169.254.169.254",
+            "100.64.0.1",
+            "192.168.1.1",
+            "::1",
+            "fd00::1",
+            "::ffff:10.0.0.1",
+            "0.0.0.0",
+        ] {
+            assert!(!public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["142.250.184.10", "2a00:1450:4003::200e"] {
+            assert!(public_ip(ip.parse().unwrap()), "{ip}");
         }
     }
 
