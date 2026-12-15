@@ -304,7 +304,10 @@ async fn mock_kube_api() -> String {
             get(|| async {
                 // Streamed, so it goes out chunked like a real API server's list.
                 let list = json!({"kind": "PodList", "items": [
-                    {"metadata": {"name": "a1", "namespace": "team-a"}},
+                    {"metadata": {"name": "a1", "namespace": "team-a"},
+                     "spec": {"containers": [{"name": "web", "image": "registry.example.com/web:1.4.2"}]},
+                     "status": {"phase": "Running", "containerStatuses": [
+                        {"name": "web", "ready": true, "restartCount": 0, "imageID": "registry.example.com/web@sha256:abc"}]}},
                     {"metadata": {"name": "b1", "namespace": "team-b"}},
                     {"metadata": {"name": "d1", "namespace": "default"}}
                 ]})
@@ -1371,6 +1374,12 @@ async fn mcp_tools_act_as_the_caller() {
     // No header credential: 401 (the UI cookie does not count).
     let (s, _) = mcp(&t, &[], "tools/list", json!({})).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+    // A wrong key fails at connection time, not on the first tool call.
+    let init0 =
+        json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}});
+    for bad in [("x-api-key", "ccr_made-up-key"), ("authorization", "Bearer not-a-token")] {
+        assert_eq!(mcp(&t, &[bad], "initialize", init0.clone()).await.0, StatusCode::UNAUTHORIZED, "{bad:?}");
+    }
     let cookie = format!("crane_session={}", t.admin);
     assert_eq!(mcp(&t, &[("cookie", cookie.as_str())], "tools/list", json!({})).await.0, StatusCode::UNAUTHORIZED);
 
@@ -1980,5 +1989,36 @@ async fn projects_are_listed_to_users_who_reach_their_namespaces() {
     assert_eq!(
         call(&t.router, Method::DELETE, &format!("/api/crane/projects/{pid}"), &t.admin, None).await.0,
         StatusCode::NO_CONTENT
+    );
+}
+
+#[tokio::test]
+async fn mcp_pods_show_what_each_container_runs() {
+    let t = setup().await;
+    let kc = mock_kube_api().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "k", "kind": "kubernetes_kubeconfig", "url": "", "kubeconfig": kc})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let bearer = format!("Bearer {}", t.admin);
+    let (_, r) = mcp(
+        &t,
+        &[("authorization", bearer.as_str())],
+        "tools/call",
+        json!({"name": "list_pods", "arguments": {"environment_id": id}}),
+    )
+    .await;
+    let text = r["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    let pods: Value = serde_json::from_str(text).unwrap_or(Value::Null);
+    let a1 = pods.as_array().and_then(|p| p.iter().find(|p| p["name"] == "a1")).cloned().unwrap_or(Value::Null);
+    assert_eq!(
+        a1["containers"],
+        json!([{"name": "web", "image": "registry.example.com/web:1.4.2", "image_id": "registry.example.com/web@sha256:abc"}]),
+        "{r}"
     );
 }

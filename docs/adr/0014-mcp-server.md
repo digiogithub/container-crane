@@ -17,7 +17,10 @@ must never get more power than the person who connects it.
 - **Authentication**: an API key (`X-API-Key`, or `Authorization: Bearer <key>`) or a
   JWT in `Authorization`. The UI session cookie is not accepted on `/mcp`, so a web
   page cannot drive it from a browser (no CSRF or DNS-rebinding path); hence rmcp's
-  Host allow-list is not needed and is disabled. Requests without a credential get 401.
+  Host allow-list is not needed and is disabled. Requests without a credential get 401,
+  and so do requests whose credential the API refuses (amended 2026-12-15: checked
+  against `/api/users/me` before the exchange, so a client with a wrong key fails to
+  connect instead of connecting and failing on every tool).
 - **Authorization by construction**: every tool calls our own HTTP API in process
   (the same axum router) with the caller's credential. RBAC, environment and namespace
   scoping, resource ownership, security settings and the activity log apply exactly as

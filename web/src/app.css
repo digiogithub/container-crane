@@ -213,6 +213,9 @@ textarea.input {
 /* Sub-navigation tabs (links or buttons). */
 .tabs {
 	display: flex;
+	/* Pages are flex columns: with overflow set, the bar's minimum height would be 0 and a
+	   tall panel would squeeze it away. */
+	flex-shrink: 0;
 	gap: 2px;
 	margin-bottom: 14px;
 	border-bottom: 1px solid var(--border);

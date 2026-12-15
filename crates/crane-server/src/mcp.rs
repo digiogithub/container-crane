@@ -35,6 +35,7 @@ const MAX_LOG_BYTES: usize = 256 * 1024;
 /// The `/mcp` service: checks that a header credential is present (the UI cookie is not
 /// accepted), then hands the request to the MCP transport.
 pub fn router(state: AppState, api: Router) -> Router {
+    let probe = api.clone();
     let service = StreamableHttpService::new(
         move || Ok(CraneMcp { api: api.clone() }),
         Arc::new(LocalSessionManager::default()),
@@ -44,11 +45,13 @@ pub fn router(state: AppState, api: Router) -> Router {
             .with_sse_keep_alive(None)
             .disable_allowed_hosts(),
     );
-    Router::new().route_service("/mcp", service).layer(axum::middleware::from_fn_with_state(state, gate))
+    Router::new().route_service("/mcp", service).layer(axum::middleware::from_fn_with_state((state, probe), gate))
 }
 
+/// Checks the credential before any MCP exchange, so a client given a wrong key fails to
+/// connect instead of connecting and failing on every tool.
 async fn gate(
-    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::State((state, api)): axum::extract::State<(AppState, Router)>,
     req: Request<Body>,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -56,12 +59,33 @@ async fn gate(
     if !state.runtime_settings().await.mcp_enabled.unwrap_or(true) {
         return (StatusCode::NOT_FOUND, "MCP is disabled on this server").into_response();
     }
-    if credential(req.headers()).is_empty() {
-        let mut res = (StatusCode::UNAUTHORIZED, "An API key (X-API-Key) or bearer token is required").into_response();
+    let unauthorized = |msg: &'static str| {
+        let mut res = (StatusCode::UNAUTHORIZED, msg).into_response();
         res.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return res;
+        res
+    };
+    let cred = credential(req.headers());
+    if cred.is_empty() {
+        return unauthorized("An API key (X-API-Key) or bearer token is required");
+    }
+    if !authenticates(&api, &cred).await {
+        return unauthorized("Invalid or expired API key or token");
     }
     next.run(req).await
+}
+
+/// Whether the API accepts `cred` (the same check every tool call goes through).
+async fn authenticates(api: &Router, cred: &[(header::HeaderName, HeaderValue)]) -> bool {
+    use tower::ServiceExt;
+    let mut req = Request::builder().method(Method::GET).uri("/api/users/me");
+    for (n, v) in cred {
+        req = req.header(n, v);
+    }
+    let Ok(req) = req.body(Body::empty()) else { return false };
+    match api.clone().oneshot(req).await {
+        Ok(res) => res.status() != StatusCode::UNAUTHORIZED && res.status() != StatusCode::FORBIDDEN,
+        Err(_) => false,
+    }
 }
 
 /// The headers that authenticate the caller: `Authorization` and `X-API-Key`.
@@ -411,7 +435,7 @@ const TOOLS: &[Def] = &[
     },
     Def {
         name: "list_pods",
-        description: "List Kubernetes pods with phase, readiness, restarts and node.",
+        description: "List Kubernetes pods with phase, readiness, restarts, node, and each container's image and running image digest.",
         schema: || {
             obj(
                 json!({"environment_id": p_env(), "namespace": {"type": "string", "description": "Omit for all namespaces you can access"}}),
@@ -996,9 +1020,19 @@ impl CraneMcp {
                 let restarts: i64 = st.iter().filter_map(|s| s["restartCount"].as_i64()).sum();
                 let waiting: Vec<&str> =
                     st.iter().filter_map(|s| s["state"]["waiting"]["reason"].as_str()).collect();
+                // What runs: the image each container asks for and, once pulled, its digest.
+                let containers: Vec<Value> = p["spec"]["containers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|ct| {
+                        let digest = st.iter().find(|s| s["name"] == ct["name"]).map(|s| s["imageID"].clone());
+                        json!({"name": ct["name"], "image": ct["image"], "image_id": digest.unwrap_or(Value::Null)})
+                    })
+                    .collect();
                 json!({"namespace": p["metadata"]["namespace"], "name": p["metadata"]["name"], "phase": p["status"]["phase"],
                     "ready": format!("{ready}/{}", st.len()), "restarts": restarts, "waiting": waiting,
-                    "node": p["spec"]["nodeName"], "started": p["status"]["startTime"]})
+                    "node": p["spec"]["nodeName"], "started": p["status"]["startTime"], "containers": containers})
             })
             .collect();
         Ok(pretty(&Value::Array(out)))

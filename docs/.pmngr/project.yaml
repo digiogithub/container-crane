@@ -43,7 +43,7 @@ id_allocation:
   counters:
     milestone: 5
     epic: 11
-    story: 78
+    story: 80
     task: 6
 priorities:
   - critical
