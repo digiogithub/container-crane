@@ -2,6 +2,6 @@ apiVersion: v2
 name: container-crane
 description: Container management platform for Docker, Swarm and Kubernetes (installs on k3s by default).
 type: application
-version: 1.0.0
-appVersion: "1.0.0"
+version: 1.1.0
+appVersion: "1.1.0"
 license: MIT
