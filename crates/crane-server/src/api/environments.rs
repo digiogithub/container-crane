@@ -1005,8 +1005,12 @@ pub async fn kubernetes_proxy(
             .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, "Kubernetes response too large", e.to_string()))?;
         let filtered = crane_kube::scope::filter_list(&bytes, &allowed, by_name)
             .ok_or_else(|| ApiError::new(StatusCode::BAD_GATEWAY, "Unexpected Kubernetes response", ""))?;
+        // The body is rebuilt in full: drop the framing headers of the original
+        // (API servers answer lists chunked; a stale `Transfer-Encoding` makes the
+        // response invalid and the connection is closed without a reply).
         parts.headers.remove(header::CONTENT_LENGTH);
         parts.headers.remove(header::CONTENT_ENCODING);
+        parts.headers.remove(header::TRANSFER_ENCODING);
         return Ok(Response::from_parts(parts, Body::from(filtered)));
     }
     Ok(res.map(Body::new))

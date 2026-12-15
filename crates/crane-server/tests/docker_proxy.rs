@@ -302,11 +302,15 @@ async fn mock_kube_api() -> String {
         .route(
             "/api/v1/pods",
             get(|| async {
-                axum::Json(json!({"kind": "PodList", "items": [
+                // Streamed, so it goes out chunked like a real API server's list.
+                let list = json!({"kind": "PodList", "items": [
                     {"metadata": {"name": "a1", "namespace": "team-a"}},
                     {"metadata": {"name": "b1", "namespace": "team-b"}},
                     {"metadata": {"name": "d1", "namespace": "default"}}
-                ]}))
+                ]})
+                .to_string();
+                let chunks = vec![Ok::<_, std::io::Error>(list)];
+                ([(header::CONTENT_TYPE, "application/json")], Body::from_stream(futures_util::stream::iter(chunks)))
             }),
         )
         .route("/api/v1/namespaces/team-a/pods", get(|| async { axum::Json(json!({"kind": "PodList", "items": []})) }));
@@ -440,6 +444,14 @@ async fn kubernetes_namespace_access_for_standard_users() {
     .await;
     let dev = login(&t.router, "dev", "dev-password-123").await;
     let k = |p: &str| format!("/api/endpoints/{id}/kubernetes{p}");
+
+    // A filtered list is rebuilt whole: the upstream's chunked framing must not leak
+    // into the response, or the server closes the connection without a reply.
+    let req =
+        Request::get(k("/api/v1/pods")).header("Authorization", format!("Bearer {dev}")).body(Body::empty()).unwrap();
+    let res = t.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(res.headers().get(header::TRANSFER_ENCODING).is_none(), "{:?}", res.headers());
 
     // Before any grant: only `default`.
     assert_eq!(

@@ -224,7 +224,9 @@ pub async fn own(state: &AppState, auth: &Auth, k: i64, id: &str) {
 
 /// Buffers a response body (lists, create results), keeping status and headers.
 pub async fn buffer(res: axum::http::Response<Body>) -> ApiResult<(axum::http::response::Parts, Vec<u8>)> {
-    let (parts, body) = res.into_parts();
+    let (mut parts, body) = res.into_parts();
+    // The body is returned whole: chunked framing no longer applies.
+    parts.headers.remove(axum::http::header::TRANSFER_ENCODING);
     let bytes = body
         .collect()
         .await
