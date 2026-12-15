@@ -40,17 +40,19 @@
 			</li>
 		{/each}
 	</ul>
-	<p class="group">Demos</p>
-	<ul>
-		{#each demoNav as item (item.id)}
-			<li>
-				<a href={item.href} aria-current={active(item) ? 'page' : undefined}>
-					<Icon path={item.icon} />
-					<span>{item.label}</span>
-				</a>
-			</li>
-		{/each}
-	</ul>
+	{#if demoNav.length}
+		<p class="group">Demos</p>
+		<ul>
+			{#each demoNav as item (item.id)}
+				<li>
+					<a href={item.href} aria-current={active(item) ? 'page' : undefined}>
+						<Icon path={item.icon} />
+						<span>{item.label}</span>
+					</a>
+				</li>
+			{/each}
+		</ul>
+	{/if}
 </nav>
 
 <style>

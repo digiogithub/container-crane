@@ -82,7 +82,7 @@
 
 <div class="fill">
 	{#if loaded}
-		<DataTable rows={visible} {columns} key={(s) => s.Id} label="Stacks" filterPlaceholder="Filter stacks…">
+		<DataTable rows={visible} {columns} key={(s) => s.Id} label="Stacks" filterPlaceholder="Filter stacks…" emptyText={rows.length ? "No stacks in this environment." : "No stacks yet. Deploy one with “Add stack”."}>
 			{#snippet toolbar()}
 				<label class="sr-only" for="stacks-env">Environment</label>
 				<select id="stacks-env" class="input" bind:value={envFilter}>

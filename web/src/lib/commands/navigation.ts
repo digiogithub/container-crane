@@ -106,7 +106,8 @@ export const mainNav: NavItem[] = [
 /** Every item including sub-pages (for the command palette and shortcuts). */
 export const allNav: NavItem[] = mainNav.flatMap((item) => [item, ...(item.children ?? [])]);
 
-export const demoNav: NavItem[] = [
+/** Component demos: listed only in development builds (`pnpm dev`). */
+export const demoNav: NavItem[] = !import.meta.env.DEV ? [] : [
 	{ id: 'demo-table', label: 'Table demo (100k rows)', href: '/demo/table', icon: 'M4 5h16v14H4zM4 10h16M4 15h16M10 5v14' },
 	{ id: 'demo-logs', label: 'Log viewer demo', href: '/demo/logs', icon: 'M5 4h14v16H5zM8 8h8M8 12h8M8 16h5' },
 	{ id: 'demo-terminal', label: 'Terminal demo', href: '/demo/terminal', icon: 'M4 5h16v14H4zM7 10l3 2-3 2M12 15h5' }

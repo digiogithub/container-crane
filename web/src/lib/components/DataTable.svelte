@@ -15,9 +15,11 @@
 		cell?: Snippet<[T, Column<T>]>;
 		/** Optional controls rendered next to the filter. */
 		toolbar?: Snippet;
+		/** Shown when there are no rows at all (as opposed to none matching the filter). */
+		emptyText?: string;
 	}
 
-	let { rows, columns, key, label, rowHeight = 34, filterPlaceholder = 'Filter…', cell, toolbar }: Props = $props();
+	let { rows, columns, key, label, rowHeight = 34, filterPlaceholder = 'Filter…', cell, toolbar, emptyText = 'Nothing here yet.' }: Props = $props();
 
 	const uid = $props.id();
 	let query = $state('');
@@ -118,7 +120,9 @@
 					</div>
 				{/each}
 			</div>
-			{#if view.length === 0}
+			{#if rows.length === 0}
+				<p class="empty muted">{emptyText}</p>
+			{:else if view.length === 0}
 				<p class="empty muted">No rows match “{query}”.</p>
 			{/if}
 		</div>
