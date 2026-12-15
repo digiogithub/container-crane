@@ -19,7 +19,9 @@ data compatibility to replace an existing Portainer installation in place.
 > - Persistent notifications (environment down/up, failed stack deployments, auto-updates and
 >   scheduled backups) under the bell, forwarded to Slack/Discord/generic webhooks.
 > - Import of an existing `portainer.db`/`.edb` on first start; HTTPS on 9443.
-> - Web UI (PWA) for all of the above.
+> - Projects: a sidebar section per application (namespaces of a Kubernetes environment)
+>   with its workloads, pods, URLs and warnings, shown to the users who can reach those namespaces.
+> - Web UI (PWA) for all of the above; each user can fold sidebar sections and hide entries (kept in the browser).
 > - Kubernetes application form (Deployment/StatefulSet/DaemonSet with Service, Ingress,
 >   env, volumes, resources, probes) and YAML editing, both validated with a server dry run
 >   and previewed as a live-vs-new diff computed in a WebAssembly worker; cluster settings

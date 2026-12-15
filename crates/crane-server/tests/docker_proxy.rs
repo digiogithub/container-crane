@@ -1883,3 +1883,102 @@ async fn endpoint_relations_update_groups_and_tags_atomically() {
     .await;
     assert_eq!(s, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn projects_are_listed_to_users_who_reach_their_namespaces() {
+    let t = setup().await;
+    let kc = mock_kube_api().await;
+    let (_, env) = call(
+        &t.router,
+        Method::POST,
+        "/api/crane/environments",
+        &t.admin,
+        Some(json!({"name": "k", "kind": "kubernetes_kubeconfig", "url": "", "kubeconfig": kc})),
+    )
+    .await;
+    let id = env["id"].as_i64().unwrap();
+    let project = json!({
+        "name": " Meritus ",
+        "description": "Recruiting app",
+        "environment_id": id,
+        "namespaces": ["meritus", "meritus-jobs", "meritus"],
+        "links": [{"label": "App", "url": "https://meritus.example.com"}]
+    });
+    let (s, p) = call(&t.router, Method::POST, "/api/crane/projects", &t.admin, Some(project.clone())).await;
+    assert_eq!(s, StatusCode::CREATED, "{p}");
+    assert_eq!(p["name"], "Meritus");
+    assert_eq!(p["namespaces"], json!(["meritus", "meritus-jobs"]));
+    let pid = p["id"].as_i64().unwrap();
+    assert_eq!(
+        call(&t.router, Method::POST, "/api/crane/projects", &t.admin, Some(project)).await.0,
+        StatusCode::CONFLICT
+    );
+    for bad in [
+        json!({"name": "x", "environment_id": id, "namespaces": []}),
+        json!({"name": "x", "environment_id": id, "namespaces": ["Bad_NS"]}),
+        json!({"name": "x", "environment_id": id, "namespaces": ["a"], "links": [{"label": "l", "url": "javascript:alert(1)"}]}),
+        json!({"name": "", "environment_id": id, "namespaces": ["a"]}),
+        json!({"name": "x", "environment_id": 999, "namespaces": ["a"]}),
+    ] {
+        let (s, b) = call(&t.router, Method::POST, "/api/crane/projects", &t.admin, Some(bad.clone())).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST, "{bad} -> {b}");
+    }
+
+    // A standard user restricted to namespaces: sees the project once granted one of them,
+    // and only the namespaces granted.
+    let (_, u) = call(
+        &t.router,
+        Method::POST,
+        "/api/users",
+        &t.admin,
+        Some(json!({"Username": "dev", "Password": "dev-password-123", "Role": 2})),
+    )
+    .await;
+    let uid = u["Id"].as_i64().unwrap();
+    call(
+        &t.router,
+        Method::POST,
+        "/api/crane/role-bindings",
+        &t.admin,
+        Some(json!({"subject": {"kind": "user", "id": uid}, "scope": {"kind": "environment", "id": id}, "role": "standard_user"})),
+    )
+    .await;
+    let dev = login(&t.router, "dev", "dev-password-123").await;
+    let (s, list) = call(&t.router, Method::GET, "/api/crane/projects", &dev, None).await;
+    assert_eq!((s, list), (StatusCode::OK, json!([])));
+    assert_eq!(
+        call(&t.router, Method::GET, &format!("/api/crane/projects/{pid}"), &dev, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/crane/environments/{id}/namespaces/meritus/access"),
+        &t.admin,
+        Some(json!({"users": [uid]})),
+    )
+    .await;
+    let (_, list) = call(&t.router, Method::GET, "/api/crane/projects", &dev, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["namespaces"], json!(["meritus"]));
+    let (s, one) = call(&t.router, Method::GET, &format!("/api/crane/projects/{pid}"), &dev, None).await;
+    assert_eq!((s, &one["name"]), (StatusCode::OK, &json!("Meritus")));
+    // Only administrators change projects.
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/crane/projects/{pid}"), &dev, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (s, upd) = call(
+        &t.router,
+        Method::PUT,
+        &format!("/api/crane/projects/{pid}"),
+        &t.admin,
+        Some(json!({"name": "Meritus", "environment_id": id, "namespaces": ["meritus"]})),
+    )
+    .await;
+    assert_eq!((s, upd["links"].clone()), (StatusCode::OK, json!([])));
+    assert_eq!(
+        call(&t.router, Method::DELETE, &format!("/api/crane/projects/{pid}"), &t.admin, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+}

@@ -1032,7 +1032,7 @@ pub async fn compat_snapshot_all(State(state): State<AppState>, auth: Auth) -> A
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn valid_namespace(ns: &str) -> bool {
+pub(crate) fn valid_namespace(ns: &str) -> bool {
     !ns.is_empty()
         && ns.len() <= 63
         && ns.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')

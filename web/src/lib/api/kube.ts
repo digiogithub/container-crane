@@ -36,6 +36,12 @@ export interface Deployment {
 	status?: { replicas?: number; readyReplicas?: number; updatedReplicas?: number; availableReplicas?: number };
 }
 
+export interface StatefulSet {
+	metadata: ObjectMeta;
+	spec?: { replicas?: number };
+	status?: { replicas?: number; readyReplicas?: number; updatedReplicas?: number };
+}
+
 export interface Service {
 	metadata: ObjectMeta;
 	spec?: { type?: string; clusterIP?: string; ports?: { name?: string; port: number; targetPort?: number | string; nodePort?: number; protocol?: string }[] };
@@ -107,6 +113,7 @@ export function kube(env: number) {
 		namespaces: (o?: RequestOptions) => list<Namespace>('/api/v1/namespaces', o),
 		pods: (ns?: string, o?: RequestOptions) => list<Pod>(nsPath('/api/v1', 'pods', ns), o),
 		deployments: (ns?: string, o?: RequestOptions) => list<Deployment>(nsPath('/apis/apps/v1', 'deployments', ns), o),
+		statefulSets: (ns?: string, o?: RequestOptions) => list<StatefulSet>(nsPath('/apis/apps/v1', 'statefulsets', ns), o),
 		services: (ns?: string, o?: RequestOptions) => list<Service>(nsPath('/api/v1', 'services', ns), o),
 		nodes: (o?: RequestOptions) => list<Node>('/api/v1/nodes', o),
 		events: (ns?: string, o?: RequestOptions) => list<KubeEvent>(nsPath('/api/v1', 'events', ns), o),
@@ -122,6 +129,13 @@ export function kube(env: number) {
 			http.patch<unknown>(
 				`${base}/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/deployments/${encodeURIComponent(name)}/scale`,
 				{ spec: { replicas } },
+				{ headers: { 'Content-Type': 'application/merge-patch+json' } }
+			),
+		/** Rolling restart, as `kubectl rollout restart` does: stamps the pod template. */
+		restart: (kind: 'deployments' | 'statefulsets', ns: string, name: string) =>
+			http.patch<unknown>(
+				`${base}/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/${kind}/${encodeURIComponent(name)}`,
+				{ spec: { template: { metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } } } } },
 				{ headers: { 'Content-Type': 'application/merge-patch+json' } }
 			),
 		podLogs: (ns: string, name: string, options: { container?: string; tailLines?: number; signal?: AbortSignal } = {}) =>

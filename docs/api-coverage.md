@@ -223,6 +223,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET/POST/DELETE | `/api/crane/environments[/{id}]` | kinds `docker_edge_agent`/`kubernetes_edge_agent`: create with `url` (server URL for agents), optional `tunnel_addr`, `checkin_interval`, `edge_id` (a UUID; default random); read `edge {edge_key, edge_id (administrators only), associated, checkin_interval, last_check_in, heartbeat, tunnel, agent_version, server_url, tunnel_addr}` | `docker_proxy.rs::*`, `src/tunnel/e2e.rs::edge_environment_through_the_tunnel` |
 | POST | `/api/crane/environments/{id}/nodes/{node}/{cordon,uncordon,drain}` | environment manage | |
 | GET/PUT | `/api/crane/environments/{id}/namespaces/{ns}/access` | admin | `docker_proxy.rs::kubernetes_namespace_access_for_standard_users` |
+| GET/POST/PUT/DELETE | `/api/crane/projects[/{id}]` | ADR 0018; reads: the projects whose namespaces the caller reaches (namespace-restricted users get only their granted namespaces, 404 otherwise); writes admin: `{name, description, environment_id (Kubernetes), namespaces (1..50), links [{label, url (http/https)}] (≤ 20)}`, names unique | `docker_proxy.rs::projects_are_listed_to_users_who_reach_their_namespaces` |
 | GET/POST/DELETE | `/api/crane/role-bindings[/{id}]` | admin | `docker_proxy.rs::rbac_limits_standard_users` |
 | POST | `/api/crane/teams` | admin | |
 | GET/POST/DELETE | `/api/crane/sso/identities[/{id}]` | admin allow-list | `sso.rs::*` |

@@ -14,6 +14,8 @@ import type {
 	EndpointGroup,
 	EndpointUpdate,
 	NamespaceAccess,
+	Project,
+	ProjectInput,
 	InstanceSettings,
 	LdapSettingsInput,
 	Registry,
@@ -134,6 +136,14 @@ export const namespaceAccess = {
 	get: (env: number, ns: string) => http.get<NamespaceAccess>(`/api/crane/environments/${env}/namespaces/${encodeURIComponent(ns)}/access`),
 	put: (env: number, ns: string, access: NamespaceAccess) =>
 		http.put<NamespaceAccess>(`/api/crane/environments/${env}/namespaces/${encodeURIComponent(ns)}/access`, access)
+};
+
+export const projects = {
+	list: (o?: RequestOptions) => http.get<Project[]>('/api/crane/projects', o),
+	get: (id: number) => http.get<Project>(`/api/crane/projects/${id}`),
+	create: (p: ProjectInput) => http.post<Project>('/api/crane/projects', p),
+	update: (id: number, p: ProjectInput) => http.put<Project>(`/api/crane/projects/${id}`, p),
+	remove: (id: number) => http.delete<unknown>(`/api/crane/projects/${id}`)
 };
 
 export type NodeAction = 'cordon' | 'uncordon' | 'drain';

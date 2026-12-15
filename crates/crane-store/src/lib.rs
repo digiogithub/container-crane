@@ -14,6 +14,7 @@ mod mcp;
 mod namespaces;
 mod notifications;
 mod ownership;
+mod projects;
 mod rbac;
 mod registries;
 mod secrets;
@@ -45,6 +46,7 @@ pub use notifications::{
     NOTIFICATION_KEEP_MAX, NOTIFICATION_RETENTION_SECS, NewNotification, NewNotificationChannel, Notification,
     NotificationChannel, NotificationFilter, NotificationLevel, NotificationScope,
 };
+pub use projects::{Project, ProjectLink};
 pub use registries::{NewRegistry, RegistryAccess, RegistryRecord};
 pub use snapshots::Snapshot;
 pub use sso::{SsoDomainRule, SsoIdentity, SsoPending};

@@ -15,6 +15,7 @@
 	import Teams from './Teams.svelte';
 	import GroupsTags from './GroupsTags.svelte';
 	import NamespaceAccess from './NamespaceAccess.svelte';
+	import Projects from './Projects.svelte';
 	import Activity from './Activity.svelte';
 	import NotificationChannels from './NotificationChannels.svelte';
 	import SignIns from './SignIns.svelte';
@@ -35,6 +36,7 @@
 		{ id: 'sso', label: 'Authentication', admin: true },
 		{ id: 'access', label: 'Access control', admin: true },
 		{ id: 'namespaces', label: 'Namespace access', admin: true },
+		{ id: 'projects', label: 'Projects', admin: true },
 		{ id: 'groups', label: 'Groups & tags', admin: true },
 		{ id: 'registries', label: 'Registries', admin: true },
 		{ id: 'backup', label: 'Backup', admin: true },
@@ -132,6 +134,8 @@
 		<Access />
 	{:else if tab === 'namespaces'}
 		<NamespaceAccess />
+	{:else if tab === 'projects'}
+		<Projects />
 	{:else if tab === 'groups'}
 		<GroupsTags />
 	{:else if tab === 'registries'}

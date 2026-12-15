@@ -23,3 +23,4 @@ the old one's status to `Superseded by NNNN`), never by silently editing it.
 | [0015](0015-metrics-aggregation-worker.md) | Usage metrics: TypeScript aggregation in a web worker | Accepted |
 | [0016](0016-notifications.md) | Persistent notifications and outbound channels | Accepted |
 | [0017](0017-gitops-sources-workflows.md) | GitOps sources and workflows | Accepted |
+| [0018](0018-projects-and-sidebar.md) | Projects and a per-user sidebar | Accepted |

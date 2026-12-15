@@ -385,6 +385,19 @@ export interface NamespaceAccess {
   teams: number[];
 }
 
+/** A named view over namespaces of a Kubernetes environment (ADR 0018). */
+export interface Project {
+  id: number;
+  name: string;
+  description: string;
+  environment_id: number;
+  namespaces: string[];
+  links: { label: string; url: string }[];
+  created_at: number;
+}
+
+export type ProjectInput = Omit<Project, 'id' | 'created_at'>;
+
 export interface DrainReport {
   evicted: string[];
   skipped: string[];

@@ -23,6 +23,7 @@ pub(crate) mod ldap;
 pub(crate) mod mcp_access;
 mod notifications;
 mod ownership;
+mod projects;
 mod registries;
 mod registry_browse;
 mod security;
@@ -186,6 +187,8 @@ fn api_router(state: AppState) -> Router {
         .route("/api/crane/activity/export", get(activity::export))
         .route("/api/crane/auth-log", get(activity::auth_log))
         .route("/api/crane/auth-log/export", get(activity::auth_log_export))
+        .route("/api/crane/projects", get(projects::list).post(projects::create))
+        .route("/api/crane/projects/{id}", get(projects::get).put(projects::update).delete(projects::delete))
         .route(
             "/api/crane/environments/{id}/namespaces/{ns}/access",
             get(environments::get_namespace_access).put(environments::put_namespace_access),
