@@ -73,5 +73,12 @@ mod tests {
         assert_eq!(p(Method::PATCH, "/api/v1/nodes/n1"), EnvironmentManage);
         assert_eq!(p(Method::POST, "/apis/rbac.authorization.k8s.io/v1/clusterrolebindings"), Create);
         assert_eq!(p(Method::GET, "/version"), ResourceRead);
+        // StatefulSet, CronJob and Job pages.
+        assert_eq!(p(Method::PATCH, "/apis/apps/v1/namespaces/a/statefulsets/db/scale"), Operate);
+        assert_eq!(p(Method::PATCH, "/apis/apps/v1/namespaces/a/statefulsets/db"), Create);
+        assert_eq!(p(Method::PATCH, "/apis/batch/v1/namespaces/a/cronjobs/c"), Create);
+        assert_eq!(p(Method::POST, "/apis/batch/v1/namespaces/a/jobs"), Create);
+        assert_eq!(p(Method::DELETE, "/apis/batch/v1/namespaces/a/jobs/j"), Delete);
+        assert_eq!(p(Method::GET, "/apis/batch/v1/jobs"), ResourceRead);
     }
 }

@@ -7,7 +7,17 @@ export interface ObjectMeta {
 	uid: string;
 	creationTimestamp?: string;
 	labels?: Record<string, string>;
-	ownerReferences?: { kind: string; name: string }[];
+	annotations?: Record<string, string>;
+	ownerReferences?: OwnerReference[];
+}
+
+export interface OwnerReference {
+	kind: string;
+	name: string;
+	apiVersion?: string;
+	uid?: string;
+	controller?: boolean;
+	blockOwnerDeletion?: boolean;
 }
 
 export interface KubeList<T> {
@@ -33,7 +43,7 @@ export interface Pod {
 /** Pod selector and template labels shared by the workload kinds. */
 interface WorkloadSpec {
 	selector?: { matchLabels?: Record<string, string> };
-	template?: { metadata?: { labels?: Record<string, string> } };
+	template?: { metadata?: { labels?: Record<string, string> }; spec?: { containers?: { name: string; image: string }[] } };
 }
 
 export interface Deployment {
@@ -56,8 +66,28 @@ export interface DaemonSet {
 
 export interface CronJob {
 	metadata: ObjectMeta;
-	spec?: { schedule?: string; suspend?: boolean };
-	status?: { lastScheduleTime?: string; lastSuccessfulTime?: string; active?: unknown[] };
+	spec?: {
+		schedule?: string;
+		suspend?: boolean;
+		timeZone?: string;
+		jobTemplate?: { metadata?: { labels?: Record<string, string>; annotations?: Record<string, string> }; spec?: Record<string, unknown> };
+	};
+	status?: { lastScheduleTime?: string; lastSuccessfulTime?: string; active?: { name?: string }[] };
+}
+
+export interface Job {
+	apiVersion?: string;
+	kind?: string;
+	metadata: ObjectMeta;
+	spec?: Record<string, unknown> & { completions?: number; parallelism?: number; suspend?: boolean; template?: WorkloadSpec['template'] };
+	status?: {
+		active?: number;
+		succeeded?: number;
+		failed?: number;
+		startTime?: string;
+		completionTime?: string;
+		conditions?: { type: string; status: string; reason?: string; message?: string; lastTransitionTime?: string }[];
+	};
 }
 
 export interface Service {
@@ -135,6 +165,10 @@ export function kube(env: number) {
 		statefulSets: (ns?: string, o?: RequestOptions) => list<StatefulSet>(nsPath('/apis/apps/v1', 'statefulsets', ns), o),
 		daemonSets: (ns?: string, o?: RequestOptions) => list<DaemonSet>(nsPath('/apis/apps/v1', 'daemonsets', ns), o),
 		cronJobs: (ns?: string, o?: RequestOptions) => list<CronJob>(nsPath('/apis/batch/v1', 'cronjobs', ns), o),
+		jobs: (ns?: string, o?: RequestOptions) => list<Job>(nsPath('/apis/batch/v1', 'jobs', ns), o),
+		/** Pods of one namespace matching a label selector (`a=b,c=d`). */
+		podsMatching: (ns: string, labelSelector: string, o?: RequestOptions) =>
+			http.get<KubeList<Pod>>(`${base}${nsPath('/api/v1', 'pods', ns)}`, { timeout: 15_000, ...o, query: { labelSelector } }),
 		services: (ns?: string, o?: RequestOptions) => list<Service>(nsPath('/api/v1', 'services', ns), o),
 		nodes: (o?: RequestOptions) => list<Node>('/api/v1/nodes', o),
 		events: (ns?: string, o?: RequestOptions) => list<KubeEvent>(nsPath('/api/v1', 'events', ns), o),
@@ -146,9 +180,9 @@ export function kube(env: number) {
 		/** Any object by API path (e.g. `/api/v1/namespaces/x/pods/y`). */
 		get: <T = unknown>(path: string, o?: RequestOptions) => http.get<T>(`${base}${path}`, { timeout: 15_000, ...o }),
 		deletePod: (ns: string, name: string) => http.delete<unknown>(`${base}/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(name)}`),
-		scale: (ns: string, name: string, replicas: number) =>
+		scale: (ns: string, name: string, replicas: number, kind: 'deployments' | 'statefulsets' = 'deployments') =>
 			http.patch<unknown>(
-				`${base}/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/deployments/${encodeURIComponent(name)}/scale`,
+				`${base}/apis/apps/v1/namespaces/${encodeURIComponent(ns)}/${kind}/${encodeURIComponent(name)}/scale`,
 				{ spec: { replicas } },
 				{ headers: { 'Content-Type': 'application/merge-patch+json' } }
 			),
@@ -159,6 +193,18 @@ export function kube(env: number) {
 				{ spec: { template: { metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': new Date().toISOString() } } } } },
 				{ headers: { 'Content-Type': 'application/merge-patch+json' } }
 			),
+		suspendCronJob: (ns: string, name: string, suspend: boolean) =>
+			http.patch<CronJob>(
+				`${base}/apis/batch/v1/namespaces/${encodeURIComponent(ns)}/cronjobs/${encodeURIComponent(name)}`,
+				{ spec: { suspend } },
+				{ headers: { 'Content-Type': 'application/merge-patch+json' } }
+			),
+		createJob: (ns: string, job: unknown) => http.post<Job>(`${base}/apis/batch/v1/namespaces/${encodeURIComponent(ns)}/jobs`, job),
+		/** Deletes a Job and, in the background, its pods (the API default would orphan them). */
+		deleteJob: (ns: string, name: string) =>
+			http.delete<unknown>(`${base}/apis/batch/v1/namespaces/${encodeURIComponent(ns)}/jobs/${encodeURIComponent(name)}`, {
+				query: { propagationPolicy: 'Background' }
+			}),
 		podLogs: (ns: string, name: string, options: { container?: string; tailLines?: number; signal?: AbortSignal } = {}) =>
 			send('GET', `${base}/api/v1/namespaces/${encodeURIComponent(ns)}/pods/${encodeURIComponent(name)}/log`, {
 				signal: options.signal,
@@ -170,8 +216,30 @@ export function kube(env: number) {
 }
 
 /** API path of an object, for the YAML view. */
-export function objectPath(kind: 'pods' | 'deployments' | 'services' | 'ingresses' | 'configmaps' | 'secrets' | 'persistentvolumeclaims' | 'nodes' | 'namespaces', meta: Pick<ObjectMeta, 'name' | 'namespace'>): string {
-	const group = kind === 'deployments' ? '/apis/apps/v1' : kind === 'ingresses' ? '/apis/networking.k8s.io/v1' : '/api/v1';
+export type ObjectKind =
+	| 'pods'
+	| 'deployments'
+	| 'statefulsets'
+	| 'cronjobs'
+	| 'jobs'
+	| 'services'
+	| 'ingresses'
+	| 'configmaps'
+	| 'secrets'
+	| 'persistentvolumeclaims'
+	| 'nodes'
+	| 'namespaces';
+
+const GROUP: Partial<Record<ObjectKind, string>> = {
+	deployments: '/apis/apps/v1',
+	statefulsets: '/apis/apps/v1',
+	cronjobs: '/apis/batch/v1',
+	jobs: '/apis/batch/v1',
+	ingresses: '/apis/networking.k8s.io/v1'
+};
+
+export function objectPath(kind: ObjectKind, meta: Pick<ObjectMeta, 'name' | 'namespace'>): string {
+	const group = GROUP[kind] ?? '/api/v1';
 	const ns = meta.namespace && kind !== 'nodes' && kind !== 'namespaces' ? `/namespaces/${encodeURIComponent(meta.namespace)}` : '';
 	return `${group}${ns}/${kind}/${encodeURIComponent(meta.name)}`;
 }

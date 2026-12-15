@@ -28,6 +28,9 @@ data compatibility to replace an existing Portainer installation in place.
 >   env, volumes, resources, probes) and YAML editing, both validated with a server dry run
 >   and previewed as a live-vs-new diff computed in a WebAssembly worker; cluster settings
 >   (allowed ingress classes, default storage class).
+> - Kubernetes workload pages: Deployments, StatefulSets (scale, rolling restart, pods),
+>   CronJobs (suspend/resume, run now, last result) and Jobs (status, duration, owner,
+>   pod logs, delete), limited to the namespaces each user can reach.
 > - Web kubectl shell (per-user pod and ServiceAccount) and import from a running
 >   instance through its API.
 >

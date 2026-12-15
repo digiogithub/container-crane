@@ -7,6 +7,9 @@ describe('kube object helpers', () => {
 		expect(objectPath('deployments', { name: 'web', namespace: 'apps' })).toBe('/apis/apps/v1/namespaces/apps/deployments/web');
 		expect(objectPath('ingresses', { name: 'i', namespace: 'a' })).toBe('/apis/networking.k8s.io/v1/namespaces/a/ingresses/i');
 		expect(objectPath('nodes', { name: 'n1' })).toBe('/api/v1/nodes/n1');
+		expect(objectPath('statefulsets', { name: 'db', namespace: 'a' })).toBe('/apis/apps/v1/namespaces/a/statefulsets/db');
+		expect(objectPath('cronjobs', { name: 'c', namespace: 'a' })).toBe('/apis/batch/v1/namespaces/a/cronjobs/c');
+		expect(objectPath('jobs', { name: 'j', namespace: 'a' })).toBe('/apis/batch/v1/namespaces/a/jobs/j');
 	});
 
 	it('builds the pod websocket URL and validates commands', () => {

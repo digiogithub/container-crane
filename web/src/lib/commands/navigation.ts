@@ -39,6 +39,9 @@ export const navVisible = (item: NavItem, swarmManager: boolean): boolean => !it
 export const kubeNav: NavItem[] = [
 	{ id: 'pods', label: 'Pods', href: '/kubernetes/pods', keys: 'g p', icon: DOT },
 	{ id: 'deployments', label: 'Deployments', href: '/kubernetes/deployments', keys: 'g d', icon: DOT },
+	{ id: 'statefulsets', label: 'StatefulSets', href: '/kubernetes/statefulsets', icon: DOT },
+	{ id: 'cronjobs', label: 'CronJobs', href: '/kubernetes/cronjobs', icon: DOT },
+	{ id: 'jobs', label: 'Jobs', href: '/kubernetes/jobs', icon: DOT },
 	{ id: 'services', label: 'Services', href: '/kubernetes/services', icon: DOT },
 	{ id: 'ingresses', label: 'Ingresses', href: '/kubernetes/ingresses', icon: DOT },
 	{ id: 'configmaps', label: 'ConfigMaps', href: '/kubernetes/configmaps', icon: DOT },
