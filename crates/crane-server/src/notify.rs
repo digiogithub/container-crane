@@ -20,7 +20,7 @@ pub mod kinds {
 }
 
 /// Channel formats.
-pub const FORMATS: [&str; 3] = ["generic", "slack", "discord"];
+pub const FORMATS: [&str; 4] = ["generic", "slack", "discord", "google_chat"];
 
 /// How long one delivery may take.
 const DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -179,11 +179,25 @@ pub fn chat_text(n: &Notification, env_name: Option<&str>) -> String {
     truncate(&t, CHAT_TEXT_MAX)
 }
 
+/// Chat text with the headline in Google Chat bold. Asterisks inside the headline would
+/// end the bold early: they are replaced by a similar character.
+fn google_chat_text(n: &Notification, env_name: Option<&str>) -> String {
+    let text = chat_text(n, env_name);
+    let (head, rest) = text.split_once('\n').map_or((text.as_str(), None), |(h, r)| (h, Some(r)));
+    let head = head.replace('*', "∗");
+    match rest {
+        Some(r) => format!("*{head}*\n{r}"),
+        None => format!("*{head}*"),
+    }
+}
+
 /// Request body for a channel format.
 pub fn payload(format: &str, n: &Notification, env_name: Option<&str>) -> Value {
     match format {
         "slack" => json!({ "text": chat_text(n, env_name) }),
         "discord" => json!({ "content": chat_text(n, env_name) }),
+        // Google Chat incoming webhooks: `{"text"}`, first line in bold (`*...*`).
+        "google_chat" => json!({ "text": google_chat_text(n, env_name) }),
         _ => json!({
             "id": n.id,
             "time": n.ts,
@@ -236,6 +250,11 @@ mod tests {
             json!({"text": "[ERROR] Environment prod is down (staging)"})
         );
         assert_eq!(payload("discord", &n(""), None), json!({"content": "[ERROR] Environment prod is down"}));
+        assert_eq!(payload("google_chat", &n(""), None), json!({"text": "*[ERROR] Environment prod is down*"}));
+        assert_eq!(
+            payload("google_chat", &n("connection refused"), Some("prod")),
+            json!({"text": "*[ERROR] Environment prod is down*\nconnection refused"})
+        );
         let g = payload("generic", &n("x"), Some("prod"));
         assert_eq!(
             (g["kind"].as_str(), g["environmentName"].as_str(), g["id"].as_i64()),

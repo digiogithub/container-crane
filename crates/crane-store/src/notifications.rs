@@ -118,7 +118,7 @@ pub struct NotificationChannel {
     pub url_secret: i64,
     /// What may be shown of the URL (scheme and host).
     pub url_hint: String,
-    /// `generic`, `slack` or `discord`.
+    /// `generic`, `slack`, `discord` or `google_chat`.
     pub format: String,
     pub min_level: NotificationLevel,
     /// Empty: every kind.

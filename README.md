@@ -17,7 +17,7 @@ data compatibility to replace an existing Portainer installation in place.
 >   from the editor or from git (webhooks, auto-update; file stacks get webhooks too); registries with pull
 >   credentials and browsing (repositories, tags, manifests, tag deletion); node cordon/drain; snapshots; activity log.
 > - Persistent notifications (environment down/up, failed stack deployments, auto-updates and
->   scheduled backups) under the bell, forwarded to Slack/Discord/generic webhooks.
+>   scheduled backups) under the bell, forwarded to Slack/Discord/Google Chat/generic webhooks.
 > - Import of an existing `portainer.db`/`.edb` on first start; HTTPS on 9443.
 > - Projects: a sidebar section per application (namespaces of a Kubernetes environment)
 >   with its workloads, pods, URLs and warnings, shown to the users who can reach those namespaces.

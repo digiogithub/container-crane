@@ -203,7 +203,7 @@ async fn merge(
     }
     let format = p.format.or_else(|| current.map(|c| c.format.clone())).unwrap_or_else(|| "generic".into());
     if !notify::FORMATS.contains(&format.as_str()) {
-        return Err(ApiError::bad_request("Format must be generic, slack or discord"));
+        return Err(ApiError::bad_request("Format must be generic, slack, discord or google_chat"));
     }
     let min_level = p.min_level.or(current.map(|c| c.min_level)).unwrap_or(NotificationLevel::Warning);
     let kinds: Vec<String> = match p.kinds {

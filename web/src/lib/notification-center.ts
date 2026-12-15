@@ -1,7 +1,7 @@
 // Pure helpers of the server notification centre (ADR 0016).
 
 export type NotificationLevel = 'info' | 'warning' | 'error';
-export type ChannelFormat = 'generic' | 'slack' | 'discord';
+export type ChannelFormat = 'generic' | 'slack' | 'discord' | 'google_chat';
 
 /** `GET /api/crane/notifications` entry. */
 export interface ServerNotification {
@@ -61,7 +61,8 @@ export const LEVELS: { id: NotificationLevel; label: string }[] = [
 export const FORMATS: { id: ChannelFormat; label: string; hint: string }[] = [
 	{ id: 'generic', label: 'Generic JSON', hint: 'The whole notification as a JSON object.' },
 	{ id: 'slack', label: 'Slack-compatible', hint: '{"text": …} for Slack, Mattermost and Rocket.Chat incoming webhooks.' },
-	{ id: 'discord', label: 'Discord-compatible', hint: '{"content": …} for Discord webhooks.' }
+	{ id: 'discord', label: 'Discord-compatible', hint: '{"content": …} for Discord webhooks.' },
+	{ id: 'google_chat', label: 'Google Chat', hint: '{"text": …} with a bold headline, for Google Chat space webhooks (Apps & integrations → Webhooks).' }
 ];
 
 /** Event kinds the server produces. */

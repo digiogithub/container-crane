@@ -43,8 +43,8 @@ server log, the stack status or the backup status. Operators also want them in a
   `POST /notifications/read {"upTo": id}` (or `{}` for all), and administrator CRUD on
   `/notification-channels[/{id}]` plus `POST /notification-channels/{id}/test`.
 - **Channels** (administrator-managed webhooks): name, URL, format (`generic` JSON with
-  every field, `slack` `{"text"}`, `discord` `{"content"}`, chat text capped at 1,900
-  characters), minimum level, optional kinds filter (empty: all), enabled, and the last
+  every field, `slack` `{"text"}`, `discord` `{"content"}`, `google_chat` `{"text"}` with the
+  headline in bold (amended 2026-12-15), chat text capped at 1,900 characters), minimum level, optional kinds filter (empty: all), enabled, and the last
   delivery time, success and error. Delivery is a POST with a 10 s timeout, no redirects,
   run in spawned tasks; failures are logged with `tracing` and stored on the channel.
   The error text never includes the URL.

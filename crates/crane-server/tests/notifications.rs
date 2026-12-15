@@ -236,7 +236,7 @@ async fn channels_mask_the_url_and_deliver_each_format() {
     let t = setup().await;
     let (base, got) = mock_receiver().await;
     let mut ids = Vec::new();
-    for format in ["generic", "slack", "discord"] {
+    for format in ["generic", "slack", "discord", "google_chat"] {
         let (s, c) = call(
             &t.router,
             Method::POST,
@@ -251,7 +251,7 @@ async fn channels_mask_the_url_and_deliver_each_format() {
         ids.push(c["id"].as_i64().unwrap());
     }
     let (_, list) = call(&t.router, Method::GET, "/api/crane/notification-channels", &t.admin, None).await;
-    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert_eq!(list.as_array().unwrap().len(), 4);
     assert!(!list.to_string().contains("secret-token"));
     // The URL is encrypted at rest.
     for id in &ids {
@@ -278,13 +278,15 @@ async fn channels_mask_the_url_and_deliver_each_format() {
     let mut n = notify::new(NotificationLevel::Error, "environment.down", "Environment one is down");
     n.message = "connection refused".into();
     notify::notify(&t.state, n).await.unwrap();
-    let v = wait_for(&got, 3).await;
-    assert_eq!(v.len(), 3, "{v:?}");
+    let v = wait_for(&got, 4).await;
+    assert_eq!(v.len(), 4, "{v:?}");
     assert_eq!(v[0].0, "/discord/secret-token-discord");
     assert_eq!(v[0].1, json!({"content": "[ERROR] Environment one is down\nconnection refused"}));
     assert_eq!(v[1].0, "/generic/secret-token-generic");
     assert_eq!((v[1].1["kind"].as_str(), v[1].1["level"].as_str()), (Some("environment.down"), Some("error")));
-    assert_eq!(v[2].1, json!({"text": "[ERROR] Environment one is down\nconnection refused"}));
+    assert_eq!(v[2].0, "/google_chat/secret-token-google_chat");
+    assert_eq!(v[2].1, json!({"text": "*[ERROR] Environment one is down*\nconnection refused"}));
+    assert_eq!(v[3].1, json!({"text": "[ERROR] Environment one is down\nconnection refused"}));
     for _ in 0..50 {
         let (_, list) = call(&t.router, Method::GET, "/api/crane/notification-channels", &t.admin, None).await;
         if list.as_array().unwrap().iter().all(|c| c["lastDeliveryOk"] == true) {
@@ -347,7 +349,7 @@ async fn channels_mask_the_url_and_deliver_each_format() {
         call(&t.router, Method::DELETE, &format!("/api/crane/notification-channels/{generic}"), &t.admin, None).await;
     assert_eq!(s, StatusCode::NO_CONTENT);
     let (_, list) = call(&t.router, Method::GET, "/api/crane/notification-channels", &t.admin, None).await;
-    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list.as_array().unwrap().len(), 3);
 }
 
 /// A Docker engine on a unix socket whose `/info` fails while `up` is false.

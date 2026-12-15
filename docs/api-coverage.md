@@ -237,7 +237,7 @@ Legend: ✅ implemented · 🟡 partial (see notes) · ⬜ planned (milestone)
 | GET | `/api/crane/notifications?before=&limit=&unread=true&level=` | any user; newest first, `limit` ≤ 200, `level` is a minimum; scoped to the user's environments, environment-less events for admins only (ADR 0016) | `notifications.rs::visibility_follows_environment_access`, `notifications.rs::read_state_unread_count_and_filters` |
 | GET | `/api/crane/notifications/unread-count` | any user; `{unread, lastReadId}` | `notifications.rs::read_state_unread_count_and_filters` |
 | POST | `/api/crane/notifications/read` | `{"upTo": id}` or `{}` (all); the mark never moves backwards | `notifications.rs::read_state_unread_count_and_filters` |
-| GET/POST/PUT/DELETE | `/api/crane/notification-channels[/{id}]` | admin; webhooks (`generic`, `slack`, `discord`), min level, kinds, enabled; the URL is encrypted and returned masked | `notifications.rs::channels_mask_the_url_and_deliver_each_format` |
+| GET/POST/PUT/DELETE | `/api/crane/notification-channels[/{id}]` | admin; webhooks (`generic`, `slack`, `discord`, `google_chat`), min level, kinds, enabled; the URL is encrypted and returned masked | `notifications.rs::channels_mask_the_url_and_deliver_each_format` |
 | POST | `/api/crane/notification-channels/{id}/test` | admin; sends a test message now, returns `{ok, error, channel}` | `notifications.rs::channels_mask_the_url_and_deliver_each_format` |
 | GET | `/api/crane/system/info` | | |
 
